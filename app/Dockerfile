@@ -19,8 +19,9 @@ COPY app/src ./src
 RUN npm run build
 
 # write .br/.gz next to every text asset now, so the runtime never brotli-
-# compresses the 1.5MB entry bundle on a request
-COPY app/server.mjs ./server.mjs
+# compresses the 1.5MB entry bundle on a request. The precompress boots the
+# server, which imports ./identity.mjs — the module has to travel with it.
+COPY app/server.mjs app/identity.mjs ./
 RUN node server.mjs --precompress dist
 
 # ---- runtime -----------------------------------------------------------------
@@ -43,7 +44,8 @@ ENV NODE_ENV=production \
     BUILD_DATE=${BUILD_DATE}
 
 WORKDIR /srv
-COPY app/server.mjs ./
+# same pair as the build stage: server.mjs imports ./identity.mjs
+COPY app/server.mjs app/identity.mjs ./
 COPY --from=build /app/dist ./dist
 # the websocket server needs `ws`; it ships without dependencies of its own, so
 # copying the one folder keeps the runtime image from carrying the whole tree
