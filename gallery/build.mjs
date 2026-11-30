@@ -403,9 +403,12 @@ function renderPage(entries, generatedAt) {
           ? [entry.groupId]
           : [];
       // data-weight only drives the bento spans; every other view ignores it.
+      // data-elements is what the packer ranks a section's tiles by, so the big
+      // tile goes to the busiest board in that section rather than to a board
+      // that happens to clear a fixed threshold.
       return `      <article class="card" data-slug="${escapeHtml(entry.slug)}" data-weight="${escapeHtml(
         entry.weight || "small",
-      )}" data-group="${escapeHtml(
+      )}" data-elements="${escapeHtml(String(entry.elements ?? 0))}" data-group="${escapeHtml(
         entry.groupId || "",
       )}" data-groups="${escapeHtml(groupHints.join(" "))}" data-search="${escapeHtml(
         `${entry.title} ${entry.subtitle} ${entry.slug}`.toLowerCase(),
@@ -958,10 +961,27 @@ try {
   body[data-view="list"] .group-pick { grid-area: pick; margin-top: 0; min-width: 118px; max-width: 190px; }
   body[data-view="list"] .actions { grid-area: actions; margin-top: 0; flex-wrap: nowrap; }
   /* -------------------------------------------------------- bento view ----- */
+  /* An even column count per breakpoint, never auto-fill: a 2-column tile in an
+     odd (or simply mismatched) grid leaves one column empty at the end of the
+     row, which is what used to stop the tiles two thirds of the way across.
+     The client packer (see syncBento) reads the resolved count from here, so
+     these numbers stay the only place columns are decided. */
   body[data-view="bento"] .grid {
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     grid-auto-rows: 132px;
     grid-auto-flow: dense;
+  }
+  @media (max-width: 1199px) {
+    body[data-view="bento"] .grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-auto-rows: 148px;
+    }
+  }
+  @media (max-width: 809px) {
+    body[data-view="bento"] .grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-auto-rows: 160px;
+    }
   }
   body[data-view="bento"] .card { position: relative; overflow: visible; border-radius: 15px; }
   body[data-view="bento"] .card .shot {
@@ -993,6 +1013,10 @@ try {
   body[data-view="bento"] .card[data-weight="large"] .meta {
     display: block; grid-area: 2 / 1 / 3 / 3; margin-top: 3px; font-size: 10.5px;
   }
+  /* the packer knows the tile it actually painted: a board that is "large" by
+     its own weight can still land in a one-column tile, where the count would
+     be cut off halfway */
+  body[data-view="bento"] .card[data-tile="narrow"] .meta { display: none; }
   body[data-view="bento"] .card .group-pick {
     position: absolute; top: 8px; right: 8px; z-index: 2;
     margin: 0; min-width: 0; max-width: calc(100% - 16px);
@@ -1502,6 +1526,9 @@ ${cards}
     else collapsed.add(key);
     saveCollapsed();
     applyCollapsed(section);
+    // a collapsed section has no box to measure, so its tiles are packed when
+    // it comes back
+    syncBento();
   }
 
   function safeId(id) {
@@ -1916,7 +1943,153 @@ ${cards}
     updateEmpty(shown);
     // the folded bar mirrors the chip row: filter dot, or the group name itself
     syncBarChrome();
+    // how many tiles a section is left with decides the spans, so every path
+    // that can change what is visible ends here
+    syncBento();
   }
+
+  /* ----------------------------------------------------------- bento tiles */
+  /* The CSS picks an even column count; how many tiles a section actually has
+     is only known here. Spans are written inline and always add up to the
+     whole grid: an odd leftover is stretched over the band that is missing
+     it, which is what keeps a section's rows from stopping short of the right
+     edge. Card and list view never carry a span (the fallback spans stay in
+     the CSS for the no-JS case). */
+  const BENTO_RATIO = 2.5; // a tile is never wider than this × its own height
+
+  function bentoMetrics(grid) {
+    const style = getComputedStyle(grid);
+    const columns = style.gridTemplateColumns.split(" ").filter((part) => part.endsWith("px")).length;
+    const gap = parseFloat(style.columnGap) || 0;
+    const rowHeight = parseFloat(style.gridAutoRows) || 0;
+    const width = grid.clientWidth;
+    if (columns < 2 || !rowHeight || !width) return null;
+    return { columns, gap, rowHeight, cell: (width - gap * (columns - 1)) / columns };
+  }
+
+  // big tiles are the widest third of the section: relative, so twelve boards all
+  // above the "large" threshold do not become twelve 2×2 tiles. The build's own
+  // weight comes first (it already says which boards deserve room, and the CSS
+  // fallback reads it too); the element count only breaks ties inside a weight,
+  // so a board of four big rectangles cannot outrank a full-width canvas
+  const BENTO_WEIGHT_RANK = { large: 3, wide: 2, tall: 1, small: 0 };
+  function bentoBig(cards) {
+    const order = new Map(cards.map((card, index) => [card, index]));
+    const ranked = cards.slice().sort((a, b) => {
+      const byWeight = (BENTO_WEIGHT_RANK[b.dataset.weight] || 0) - (BENTO_WEIGHT_RANK[a.dataset.weight] || 0);
+      if (byWeight) return byWeight;
+      const byElements = (Number(b.dataset.elements) || 0) - (Number(a.dataset.elements) || 0);
+      return byElements || order.get(a) - order.get(b);
+    });
+    const take = Math.max(1, Math.round(cards.length / 3));
+    return new Set(ranked.slice(0, take));
+  }
+
+  function bentoBands(cards, metrics) {
+    const { columns, gap, rowHeight, cell } = metrics;
+    const big = bentoBig(cards);
+    const bands = [];
+    let band = null;
+    for (const card of cards) {
+      const width = big.has(card) ? 2 : 1;
+      // only start a new band once this tile would not fit in the current one
+      if (!band || band.sum + width > columns) {
+        band = { cards: [], widths: [], sum: 0 };
+        bands.push(band);
+      }
+      band.cards.push(card);
+      band.widths.push(width);
+      band.sum += width;
+    }
+    // a last band holding a single tile would be one wide banner under a wall of
+    // tiles, so tiles come down from the band above while it can spare them (the
+    // bands keep DOM order, the moved tile just changes band). Only a lone tile
+    // is worth breaking up: a pair of tiles is a legitimate last row, and
+    // splitting more than that flattens the whole section into one tile size
+    const minTiles = 2;
+    for (let i = bands.length - 1; i > 0; i -= 1) {
+      const last = bands[i];
+      const before = bands[i - 1];
+      while (last.cards.length < minTiles && before.cards.length > minTiles) {
+        const width = before.widths.pop();
+        before.sum -= width;
+        last.cards.unshift(before.cards.pop());
+        last.widths.unshift(width);
+        last.sum += width;
+      }
+    }
+    // a band that came up short of the column count is scaled up until it fills
+    // the row exactly: every tile keeps its share of the row and the largest
+    // remainder takes the columns that rounding leaves over, so a 2-column tile
+    // still reads about twice as wide as a 1-column one after the stretch
+    // instead of every tile drifting towards the same size
+    for (const b of bands) {
+      if (b.sum === columns) continue;
+      const scaled = b.widths.map((width) => (width * columns) / b.sum);
+      const widths = scaled.map((value) => Math.floor(value));
+      let left = columns - widths.reduce((sum, value) => sum + value, 0);
+      const byRemainder = scaled
+        .map((value, index) => ({ index, rest: value - Math.floor(value) }))
+        .sort((a, b) => b.rest - a.rest || a.index - b.index);
+      for (const item of byRemainder) {
+        if (left <= 0) break;
+        widths[item.index] += 1;
+        left -= 1;
+      }
+      // rounding hands out at most one column per tile, but a band of one or two
+      // tiles can still come short of the row, so the rest goes round robin
+      for (let index = 0; left > 0; index = (index + 1) % widths.length) {
+        widths[index] += 1;
+        left -= 1;
+      }
+      b.widths = widths;
+      b.sum = columns;
+    }
+    return bands.map((b) => {
+      const widest = Math.max(...b.widths);
+      const tileWidth = widest * cell + (widest - 1) * gap;
+      const rows = Math.max(1, Math.ceil((tileWidth / BENTO_RATIO + gap) / (rowHeight + gap)));
+      return { cards: b.cards, widths: b.widths, rows };
+    });
+  }
+
+  // "this tile missed the packer" — cheap enough to redo on every rebuild and
+  // every resize, and it never touches the data-weight the card CSS is built on
+  function syncBento() {
+    const bento = currentView() === "bento";
+    for (const grid of boardsEl.querySelectorAll(".grid")) {
+      // spans from the previous column count would themselves create implicit
+      // columns, so the grid is measured with none of them in place: clearing
+      // and re-measuring is one reflow, and the repaint after it is the only
+      // one the reader ever sees
+      for (const card of grid.children) {
+        if (!card.style.gridColumn) continue;
+        card.style.gridColumn = "";
+        card.style.gridRow = "";
+        delete card.dataset.tile;
+      }
+      if (!bento) continue;
+      const shown = [...grid.children].filter((node) => node.classList?.contains("card") && !node.hidden);
+      const metrics = shown.length ? bentoMetrics(grid) : null;
+      if (!metrics) continue;
+      for (const band of bentoBands(shown, metrics)) {
+        band.cards.forEach((card, index) => {
+          const width = band.widths[index];
+          card.style.gridColumn = "span " + width;
+          card.style.gridRow = "span " + band.rows;
+          card.dataset.tile = width > 1 ? "wide" : "narrow";
+        });
+      }
+    }
+  }
+
+  // the spans depend on the column count the media queries resolve to, which a
+  // resize can change under a layout that is otherwise fine
+  let bentoTimer = 0;
+  window.addEventListener("resize", () => {
+    clearTimeout(bentoTimer);
+    bentoTimer = setTimeout(syncBento, 120);
+  });
 
   function fmtSize(bytes) {
     if (bytes > 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + " MB";
@@ -2050,6 +2223,8 @@ ${cards}
       }
     }
     paintViewSwitch();
+    // the spans belong to bento only; the other two views keep their own grid
+    syncBento();
   }
 
   if (viewSwitch) {
@@ -2881,6 +3056,7 @@ ${cards}
           card.className = "card";
           card.dataset.slug = board.id;
           card.dataset.weight = weightFor(board.elements);
+          card.dataset.elements = String(board.elements ?? 0);
           card.dataset.group = "";
           card.dataset.groups = "";
           card.dataset.search = (board.id + " " + (board.title || "")).toLowerCase();
