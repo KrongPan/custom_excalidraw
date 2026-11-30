@@ -12,7 +12,8 @@
  *
  *   DATA_DIR/<id>/scene.excalidraw           the scene the editor reads/writes
  *   DATA_DIR/<id>/meta.json                  optional title/subtitle/tags
- *   DATA_DIR/<id>/history/<stamp>.excalidraw snapshots, pruned oldest first
+ *   DATA_DIR/<id>/history/changes/<stamp>.excalidraw.gz    every Nth save
+ *   DATA_DIR/<id>/history/daily/<YYYY-MM-DD>.excalidraw.gz one per editing day
  *
  *   DATA_DIR     board folders             (default ./gallery/scenes)
  *   APP_DIR      built SPA                 (default ./app/dist)
@@ -20,7 +21,11 @@
  *   GALLERY_BUILD path to gallery/build.mjs; when set, the catalogue is
  *                rewritten after every board write/rename/delete (default off)
  *   PORT         listen port               (default 5002)
- *   HISTORY_KEEP snapshots kept per board  (default 100)
+ *   HISTORY_EVERY snapshot every Nth save  (default 30)
+ *   HISTORY_KEEP  change snapshots kept    (default 50; 0 = history off)
+ *   HISTORY_DAYS  daily snapshots kept     (default 30)
+ *   HISTORY_MIGRATE 0 = skip the boot conversion of old flat history
+ *   TZ           zone that splits one editing day (default Asia/Bangkok)
  *   BUILD_COMMIT build stamp shown by /api/health (default "dev")
  *   BUILD_DATE   build stamp shown by /api/health (default "dev")
  *
@@ -37,7 +42,7 @@ import { randomBytes } from "node:crypto";
 import { copyFile, mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { brotliCompress, constants as zlib, gzip } from "node:zlib";
+import { brotliCompress, constants as zlib, gzip, gunzip } from "node:zlib";
 import { WebSocketServer } from "ws";
 
 const PORT = Number(process.env.PORT || 5002);
@@ -45,11 +50,21 @@ const DATA_DIR = resolve(process.env.DATA_DIR || "./gallery/scenes");
 const APP_DIR = resolve(process.env.APP_DIR || "./app/dist");
 const GALLERY_DIR = resolve(process.env.GALLERY_DIR || "./gallery/site");
 const GALLERY_BUILD = process.env.GALLERY_BUILD ? resolve(process.env.GALLERY_BUILD) : "";
-/* 100 snapshots is the shipped default; an operator can lower or raise it. */
-const HISTORY_KEEP = (() => {
-  const raw = Number(process.env.HISTORY_KEEP);
-  return Number.isInteger(raw) && raw >= 0 ? raw : 100;
-})();
+/*
+ * History is two tiers of gzip snapshots, not one copy per save: autosave made
+ * 100 uncompressed copies cover barely two hours of a 2.5 MB board. An
+ * operator can retune all three windows; HISTORY_KEEP=0 turns history off.
+ */
+const intEnv = (raw, fallback, min) => {
+  const value = Number(raw);
+  return Number.isInteger(value) && value >= min ? value : fallback;
+};
+const HISTORY_EVERY = intEnv(process.env.HISTORY_EVERY, 30, 1);
+const HISTORY_KEEP = intEnv(process.env.HISTORY_KEEP, 50, 0);
+const HISTORY_DAYS = intEnv(process.env.HISTORY_DAYS, 30, 0);
+const HISTORY_MIGRATE = process.env.HISTORY_MIGRATE !== "0";
+/* Day boundaries follow the server's TZ; the shipped default is Bangkok. */
+const HISTORY_TZ = process.env.TZ || "Asia/Bangkok";
 const MAX_BODY = 32 * 1024 * 1024;
 
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
@@ -90,6 +105,8 @@ const COMPRESS_CACHE_MAX = 64 * 1024 * 1024;
 const BUILD = { commit: process.env.BUILD_COMMIT || "dev", date: process.env.BUILD_DATE || "dev" };
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
+const formatBytes = (n) =>
+  n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1024 * 1024)).toFixed(1)} MB`;
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -122,6 +139,7 @@ function within(root, relPath) {
 
 const brotli = promisify(brotliCompress);
 const gzipped = promisify(gzip);
+const gunzipped = promisify(gunzip);
 /* "<path>|<mtime>|<encoding>" -> Buffer. The SPA entry is 1.4MB and every visit
  * asks for it, so the work must happen once per file version, not per request. */
 const compressed = new Map();
@@ -392,49 +410,279 @@ async function migrateLegacy(id) {
   return true;
 }
 
-/** Snapshot files of a board, newest first, folder and legacy dirs merged. */
-async function historyFiles(id) {
-  const byName = new Map();
-  for (const [dir, priority] of [
-    [historyDir(id), 1],
-    [legacyHistoryDir(id), 0],
-  ]) {
-    let names;
-    try {
-      names = await readdir(dir);
-    } catch {
-      continue;
-    }
-    for (const name of names) {
-      if (name.startsWith(".") || !SCENE_RE.test(name)) continue;
-      const path = join(dir, name);
-      const info = await stat(path).catch(() => null);
-      if (!info?.isFile()) continue;
-      const seen = byName.get(name);
-      if (seen && seen.priority > priority) continue;
-      byName.set(name, { name, path, priority, bytes: info.size, mtimeMs: info.mtimeMs });
-    }
+/* ----------------------------------------------------------------- history */
+
+/*
+ * Two tiers of gzip snapshots live under `<id>/history/`:
+ *
+ *   changes/<ISO stamp>.excalidraw.gz   the scene replaced on every
+ *                                       HISTORY_EVERY-th save (default 30)
+ *   daily/<YYYY-MM-DD>.excalidraw.gz    the last scene of a previous editing
+ *                                       day, taken on the first save of a new
+ *                                       day and dated by that file's mtime day
+ *
+ * The save counter in history/.counter is on disk, so the 30th save is still
+ * the 30th after a restart. Both tiers skip a snapshot whose bytes equal the
+ * newest snapshot they already hold; pruning keeps HISTORY_KEEP changes and
+ * HISTORY_DAYS dailies. Snapshots are written tmp+rename and every failure is
+ * swallowed: history may never block the save itself.
+ */
+const changesDir = (id) => join(historyDir(id), "changes");
+const dailyDir = (id) => join(historyDir(id), "daily");
+const counterPath = (id) => join(historyDir(id), ".counter");
+
+/* These patterns are also the download route's whitelist: no `/`, no `..`,
+ * nothing that could walk out of the tier directory. */
+const CHANGE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{3}Z(?:-[0-9]+)?\.excalidraw\.gz$/;
+const DAILY_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}\.excalidraw\.gz$/;
+
+const dayFormat = (() => {
+  const options = { year: "numeric", month: "2-digit", day: "2-digit" };
+  try {
+    return new Intl.DateTimeFormat("en-CA", { ...options, timeZone: HISTORY_TZ });
+  } catch {
+    return new Intl.DateTimeFormat("en-CA", options); // unknown TZ: fall back to the host
   }
-  // newest first; ISO-ish stamp names break ties so the order is stable
-  return [...byName.values()].sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+})();
+/** Local calendar day (`YYYY-MM-DD`) of a timestamp, in HISTORY_TZ. */
+const dayOf = (ms) => dayFormat.format(new Date(ms));
+
+/** Timestamp inside a flat snapshot name (`2026-11-25T03-38-26-351Z.excalidraw`), or NaN. */
+function stampMsOf(name) {
+  const ms = Date.parse(`${name.slice(0, 10)}T${name.slice(11, 19).replace(/-/g, ":")}Z`);
+  return Number.isFinite(ms) ? ms : NaN;
 }
 
-/** Keep only the newest HISTORY_KEEP snapshots; oldest go first. */
-async function pruneHistory(id) {
-  const files = await historyFiles(id);
-  for (const old of files.slice(HISTORY_KEEP)) {
+/** Files of one tier that pass the name whitelist, in the order given. */
+async function tierFiles(dir, pattern, order) {
+  let names;
+  try {
+    names = await readdir(dir);
+  } catch {
+    return [];
+  }
+  const files = [];
+  for (const name of names) {
+    if (!pattern.test(name)) continue;
+    const info = await stat(join(dir, name)).catch(() => null);
+    if (!info?.isFile()) continue;
+    files.push({ name, path: join(dir, name), bytes: info.size, mtimeMs: info.mtimeMs });
+  }
+  return files.sort(order);
+}
+const listChanges = (id) =>
+  tierFiles(changesDir(id), CHANGE_RE, (a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+const listDaily = (id) => tierFiles(dailyDir(id), DAILY_RE, (a, b) => b.name.localeCompare(a.name));
+
+async function readSaveCount(id) {
+  try {
+    const count = Number((await readFile(counterPath(id), "utf8")).trim());
+    return Number.isInteger(count) && count >= 0 ? count : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Count this save before deciding what to snapshot; the count lives on disk. */
+async function bumpSaveCount(id) {
+  const count = (await readSaveCount(id)) + 1;
+  await mkdir(historyDir(id), { recursive: true });
+  await writeAtomic(counterPath(id), `${count}\n`);
+  return count;
+}
+
+async function writeSnapshot(dir, name, bytes) {
+  await mkdir(dir, { recursive: true });
+  const packed = await gzipped(bytes, { level: 6 });
+  await writeAtomic(join(dir, name), packed);
+  return packed.length;
+}
+
+/** True when `entry` already holds exactly `bytes` (gzip output is not comparable raw). */
+async function sameBytes(entry, bytes) {
+  if (!entry) return false;
+  try {
+    return (await gunzipped(await readFile(entry.path))).equals(bytes);
+  } catch {
+    return false;
+  }
+}
+
+/** `<ISO stamp>.excalidraw.gz`, with a counter when two saves land in one ms. */
+async function changeName(id, stamp) {
+  let name = `${stamp}.excalidraw.gz`;
+  for (let i = 1; await fileExists(join(changesDir(id), name)); i += 1) {
+    name = `${stamp}-${i}.excalidraw.gz`;
+  }
+  return name;
+}
+
+async function pruneChanges(id) {
+  for (const old of (await listChanges(id)).slice(HISTORY_KEEP)) {
     await unlink(old.path).catch(() => {});
   }
 }
 
-/** `<ISO stamp>.excalidraw`, with a counter when two saves land in one ms. */
-async function snapshotName(id) {
-  const base = new Date().toISOString().replace(/[:.]/g, "-");
-  let name = `${base}.excalidraw`;
-  for (let i = 1; await fileExists(join(historyDir(id), name)); i += 1) {
-    name = `${base}-${i}.excalidraw`;
+async function pruneDaily(id) {
+  for (const old of (await listDaily(id)).slice(HISTORY_DAYS)) {
+    await unlink(old.path).catch(() => {});
   }
-  return name;
+}
+
+/** Change tier: keep the scene this save is about to replace. */
+async function changeSnapshot(id, bytes) {
+  if (await sameBytes((await listChanges(id))[0], bytes)) return false; // the scene did not move
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  await writeSnapshot(changesDir(id), await changeName(id, stamp), bytes);
+  await pruneChanges(id);
+  return true;
+}
+
+/**
+ * Daily tier: the first save of a new local day keeps the scene it replaced,
+ * i.e. the last state of the day before. A day without edits leaves no file,
+ * and a day whose content duplicates the newest daily is skipped.
+ */
+async function dailySnapshot(id, day, bytes) {
+  const name = `${day}.excalidraw.gz`;
+  if (await fileExists(join(dailyDir(id), name))) return false; // that day is already on disk
+  if (await sameBytes((await listDaily(id))[0], bytes)) return false;
+  await writeSnapshot(dailyDir(id), name, bytes);
+  await pruneDaily(id);
+  return true;
+}
+
+/**
+ * Convert the pre-tier history (uncompressed `<stamp>.excalidraw` files right
+ * in history/) once: the newest file of each local day becomes a daily, the
+ * newest HISTORY_KEEP of the rest become changes, and the rest is deleted.
+ * Days are the local day (HISTORY_TZ) of each file's mtime, never of its name.
+ * Idempotent, so boot can run it on every start; a board that was still on the
+ * flat layout gets the same treatment on its first write.
+ */
+async function migrateHistoryBoard(id) {
+  if (HISTORY_KEEP === 0) return null; // history off: leave the disk alone
+  let names;
+  try {
+    names = await readdir(historyDir(id));
+  } catch {
+    return null;
+  }
+  const old = [];
+  for (const name of names) {
+    if (name.startsWith(".") || !SCENE_RE.test(name)) continue;
+    const info = await stat(join(historyDir(id), name)).catch(() => null);
+    if (!info?.isFile()) continue;
+    old.push({ name, path: join(historyDir(id), name), bytes: info.size, mtimeMs: info.mtimeMs });
+  }
+  if (!old.length) return null;
+  old.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+  const bytesBefore = old.reduce((sum, file) => sum + file.bytes, 0);
+
+  /* the newest snapshot of each local day, retention window newest days first */
+  const byDay = new Map();
+  for (const file of old) {
+    const day = dayOf(file.mtimeMs);
+    if (!byDay.has(day)) byDay.set(day, file);
+  }
+  const days = [...byDay.keys()].sort().reverse().slice(0, HISTORY_DAYS);
+  /* a copy/restore that reset every mtime collapses the days silently; the
+     name stamps still tell the real span, so say it out loud */
+  const nameDays = new Set(
+    old.map((file) => stampMsOf(file.name)).filter((ms) => Number.isFinite(ms)).map(dayOf),
+  );
+  const crushed = days.length === 1 && nameDays.size > 1 ? ` (mtimes all ${days[0]}, but the snapshot names span ${nameDays.size} days — did a copy drop the mtimes?)` : "";
+  const keptDays = new Set(days);
+  let daily = 0;
+  for (const day of days) {
+    if (await fileExists(join(dailyDir(id), `${day}.excalidraw.gz`))) continue;
+    await writeSnapshot(dailyDir(id), `${day}.excalidraw.gz`, await readFile(byDay.get(day).path));
+    daily += 1;
+  }
+
+  /* the newest remaining files become change snapshots, duplicates skipped */
+  let changes = 0;
+  let newest = (await listChanges(id))[0] || null;
+  for (const file of old) {
+    if (changes >= HISTORY_KEEP) break;
+    const day = dayOf(file.mtimeMs);
+    if (keptDays.has(day) && byDay.get(day) === file) continue; // already a daily
+    const bytes = await readFile(file.path);
+    if (await sameBytes(newest, bytes)) continue;
+    const name = await changeName(id, new Date(file.mtimeMs).toISOString().replace(/[:.]/g, "-"));
+    await writeSnapshot(changesDir(id), name, bytes);
+    newest = { name, path: join(changesDir(id), name), bytes: 0 };
+    changes += 1;
+  }
+
+  for (const file of old) await unlink(file.path).catch(() => {});
+  await pruneDaily(id);
+  await pruneChanges(id);
+  const kept = (await listChanges(id)).reduce((sum, file) => sum + file.bytes, 0);
+  const dailyBytes = (await listDaily(id)).reduce((sum, file) => sum + file.bytes, 0);
+  const removed = old.length - daily - changes;
+  log(
+    `history migrate ${id}: ${old.length} old -> ${daily} daily + ${changes} changes (${removed} removed), ` +
+      `${formatBytes(bytesBefore)} -> ${formatBytes(kept + dailyBytes)}${crushed}`,
+  );
+  return { id, old: old.length, daily, changes, removed, bytesBefore, bytesAfter: kept + dailyBytes };
+}
+
+/** Boot-time conversion of every board's flat history; runs before listen. */
+async function migrateAllHistories() {
+  if (!HISTORY_MIGRATE) {
+    log("history migrate skipped (HISTORY_MIGRATE=0)");
+    return;
+  }
+  let names;
+  try {
+    names = await readdir(DATA_DIR);
+  } catch {
+    return;
+  }
+  let boards = 0;
+  let before = 0;
+  let after = 0;
+  for (const name of names) {
+    if (name.startsWith(".") || !ID_RE.test(name)) continue;
+    const summary = await migrateHistoryBoard(name).catch((error) => {
+      log("history migrate failed", name, error?.message);
+      return null;
+    });
+    if (!summary) continue;
+    boards += 1;
+    before += summary.bytesBefore;
+    after += summary.bytesAfter;
+  }
+  if (boards) log(`history migrate: ${boards} board(s), ${formatBytes(before)} -> ${formatBytes(after)}`);
+}
+
+/**
+ * Keep the scene this save is about to overwrite, in whichever tier is due.
+ * Never throws: a full disk or a corrupt snapshot must not cost the edit.
+ */
+async function recordHistory(id) {
+  if (HISTORY_KEEP === 0) return; // history is off: no dir, no counter, no snapshots
+  try {
+    await migrateHistoryBoard(id); // a board that still had flat snapshots converts now
+    const source = await sceneFile(id);
+    if (!source) return;
+    const info = await stat(source);
+    if (!info.isFile() || info.size === 0) return;
+    const saves = await bumpSaveCount(id);
+    const replacedDay = dayOf(info.mtimeMs);
+    const changeDue = saves % HISTORY_EVERY === 0;
+    const dailyDue =
+      HISTORY_DAYS > 0 &&
+      replacedDay < dayOf(Date.now()) &&
+      !(await fileExists(join(dailyDir(id), `${replacedDay}.excalidraw.gz`)));
+    if (!changeDue && !dailyDue) return;
+    const bytes = await readFile(source);
+    if (dailyDue) await dailySnapshot(id, replacedDay, bytes);
+    if (changeDue) await changeSnapshot(id, bytes);
+  } catch (error) {
+    log("history snapshot failed", id, error?.message);
+  }
 }
 
 function emptyScene() {
@@ -465,21 +713,6 @@ async function uniqueId(wanted) {
     if (!(await boardExists(id))) return id;
   }
   return `${base}-${Date.now().toString(36)}`;
-}
-
-/** Keep the previous copy of a board before overwriting it. */
-async function snapshot(id) {
-  try {
-    const source = await sceneFile(id);
-    if (!source) return;
-    const info = await stat(source);
-    if (info.size === 0) return;
-    await mkdir(historyDir(id), { recursive: true });
-    await copyFile(source, join(historyDir(id), await snapshotName(id)));
-    await pruneHistory(id);
-  } catch {
-    /* first save: nothing to snapshot */
-  }
 }
 
 /*
@@ -533,11 +766,11 @@ async function writeAtomic(path, contents) {
   await rename(tmp, path);
 }
 
-/** Write a board: keep the old copy, then atomically replace the file. */
+/** Write a board: keep the old copy in history, then atomically replace the file. */
 async function saveScene(id, scene) {
   await mkdir(DATA_DIR, { recursive: true });
   await migrateLegacy(id); // a legacy flat board moves into its folder on the first write
-  await snapshot(id);
+  await recordHistory(id);
   await mkdir(boardDir(id), { recursive: true });
   await sweepSceneTemps(boardDir(id)); // leftovers of a crashed writer, before adding another
   await writeAtomic(scenePath(id), `${JSON.stringify(scene, null, 2)}\n`);
@@ -1198,19 +1431,46 @@ async function apiDelete(res, id) {
 /* ----------------------------------------------------------------- history */
 
 /*
- * GET /api/boards/:id/history — the snapshots this server actually keeps on
- * disk, newest first. File names only: a client has no business learning where
+ * GET /api/boards/:id/history — both tiers this server keeps on disk, newest
+ * first. File names and sizes only: a client has no business learning where
  * DATA_DIR is. Excalidraw's own undo stack lives in the tab's memory and is
  * never written anywhere; these snapshots are the only persisted history.
  */
 async function apiHistory(res, id) {
   if (!(await boardExists(id))) return fail(res, 404, `board not found: ${id}`);
-  const history = (await historyFiles(id)).map(({ name, bytes, mtimeMs }) => ({
+  const entry = ({ name, bytes, mtimeMs }) => ({
     name,
     bytes,
     savedAt: new Date(mtimeMs).toISOString(),
-  }));
-  json(res, 200, { id, keep: HISTORY_KEEP, history });
+  });
+  const changes = (await listChanges(id)).map(entry);
+  const daily = (await listDaily(id)).map((file) => ({ ...entry(file), date: file.name.slice(0, 10) }));
+  json(res, 200, { id, every: HISTORY_EVERY, keep: HISTORY_KEEP, days: HISTORY_DAYS, changes, daily });
+}
+
+/*
+ * GET /api/boards/:id/history/<tier>/<name> — one snapshot, decompressed.
+ * `tier` and `name` are matched against the same patterns that produced the
+ * files, so a crafted name can never leave the tier directory.
+ */
+async function apiHistoryFile(res, id, tier, name) {
+  if (!(await boardExists(id))) return fail(res, 404, `board not found: ${id}`);
+  const pattern = tier === "changes" ? CHANGE_RE : tier === "daily" ? DAILY_RE : null;
+  if (!pattern) return fail(res, 404, `unknown history tier: ${tier}`);
+  if (!pattern.test(name)) return fail(res, 400, "invalid history snapshot name");
+  let packed;
+  try {
+    packed = await readFile(join(tier === "changes" ? changesDir(id) : dailyDir(id), name));
+  } catch {
+    return fail(res, 404, `history snapshot not found: ${name}`);
+  }
+  let scene;
+  try {
+    scene = await gunzipped(packed);
+  } catch {
+    return fail(res, 500, `history snapshot is corrupt: ${name}`);
+  }
+  send(res, 200, scene, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
 }
 
 /* -------------------------------------------------------------------- live */
@@ -1433,6 +1693,14 @@ const server = createServer(async (req, res) => {
       return fail(res, 405, "method not allowed");
     }
 
+    const historyFileMatch = path.match(/^\/api\/boards\/([^/]+)\/history\/(changes|daily)\/([^/]+)$/);
+    if (historyFileMatch) {
+      const [, id, tier, name] = historyFileMatch;
+      if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
+      if (method === "GET") return await apiHistoryFile(res, id, tier, name);
+      return fail(res, 405, "method not allowed");
+    }
+
     const historyMatch = path.match(/^\/api\/boards\/([^/]+)\/history$/);
     if (historyMatch) {
       const id = historyMatch[1];
@@ -1581,6 +1849,8 @@ async function boot() {
   log(`build ${BUILD.commit} (${BUILD.date})`);
   // a crashed writer's temps must go before anything lists or saves boards
   await sweepAllSceneTemps().catch((error) => log("temp sweep failed:", error?.message));
+  // flat history from older releases becomes the two gzip tiers, once
+  await migrateAllHistories().catch((error) => log("history migrate failed:", error?.message));
   server.listen(PORT, "0.0.0.0", () => {
     log(`boards server on :${PORT}`);
     log(`data   ${DATA_DIR}`);

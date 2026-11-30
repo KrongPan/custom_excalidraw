@@ -3,7 +3,7 @@
  * scripts/test-board-storage.mjs — one run for the per-board folder layout.
  *
  * Proves, against a throwaway DATA_DIR (never gallery/scenes):
- *   create -> save twice -> two snapshots -> newest-first history
+ *   create -> save twice -> two change snapshots -> newest-first history
  *   -> meta round-trip -> raw /scenes/<id>.excalidraw download
  *   -> a pre-seeded legacy flat board is listed, read and migrated on save
  *   -> DELETE removes the whole folder
@@ -19,6 +19,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
+import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -193,7 +194,7 @@ let server = null;
 try {
   /* ---------------------------------------------------------- folder layout */
 
-  server = await startServer(dataDir);
+  server = await startServer(dataDir, { HISTORY_EVERY: "1" });
   const { base } = server;
   process.stdout.write(`storage tests — ${base}, DATA_DIR=${dataDir}\n`);
 
@@ -209,31 +210,35 @@ try {
     await assert.rejects(stat(join(dataDir, `${id}.excalidraw`)), "no flat scene file should exist");
   });
 
-  await step("two saves leave two snapshots in <id>/history/", async () => {
+  await step("two saves leave two change snapshots in <id>/history/changes/", async () => {
     const first = await api(base, `/api/boards/${id}`, jsonInit("PUT", sceneWith([rect("a", 1)])));
     assert.equal(first.status, 200);
     await sleep(10);
     const second = await api(base, `/api/boards/${id}`, jsonInit("PUT", sceneWith([rect("a", 2)])));
     assert.equal(second.status, 200);
-    const snapshots = (await readdir(join(dataDir, id, "history"))).filter((f) => f.endsWith(".excalidraw"));
+    const dir = join(dataDir, id, "history", "changes");
+    const snapshots = (await readdir(dir)).filter((f) => f.endsWith(".excalidraw.gz"));
     assert.equal(snapshots.length, 2, `expected 2 snapshots, saw ${snapshots.join(", ")}`);
     const newest = JSON.parse(await readFile(join(dataDir, id, "scene.excalidraw"), "utf8"));
     assert.equal(newest.elements[0].version, 2, "the live scene should be the last save");
-    const snap = JSON.parse(await readFile(join(dataDir, id, "history", snapshots.sort()[1]), "utf8"));
+    const snap = JSON.parse(gunzipSync(await readFile(join(dir, snapshots.sort()[1]))).toString("utf8"));
     assert.equal(snap.elements[0].version, 1, "a snapshot should hold the previous save");
   });
 
-  await step("GET history is newest-first, keeps 100 by default, leaks no paths", async () => {
+  await step("GET history is newest-first, keeps 50 by default, leaks no paths", async () => {
     const res = await api(base, `/api/boards/${id}/history`);
     assert.equal(res.status, 200);
     assert.equal(res.body.id, id);
-    assert.equal(res.body.keep, 100, "default HISTORY_KEEP should be 100");
-    assert.equal(res.body.history.length, 2);
-    const [newest, oldest] = res.body.history;
-    for (const entry of res.body.history) {
+    assert.equal(res.body.every, 1, "this server was started with HISTORY_EVERY=1");
+    assert.equal(res.body.keep, 50, "default HISTORY_KEEP should be 50");
+    assert.equal(res.body.days, 30);
+    assert.equal(res.body.changes.length, 2);
+    assert.deepEqual(res.body.daily, [], "two saves on one day need no daily snapshot");
+    const [newest, oldest] = res.body.changes;
+    for (const entry of res.body.changes) {
       assert.deepEqual(Object.keys(entry).sort(), ["bytes", "name", "savedAt"]);
       assert.ok(entry.bytes > 0, "snapshot should report its size");
-      assert.match(entry.name, /^\d{4}-\d{2}-\d{2}T.*\.excalidraw$/, `unexpected snapshot name ${entry.name}`);
+      assert.match(entry.name, /^\d{4}-\d{2}-\d{2}T.*\.excalidraw\.gz$/, `unexpected snapshot name ${entry.name}`);
       assert.ok(Date.parse(entry.savedAt) > 0, `unexpected savedAt ${entry.savedAt}`);
     }
     assert.ok(Date.parse(newest.savedAt) >= Date.parse(oldest.savedAt), "history should be newest first");
@@ -260,9 +265,11 @@ try {
     const onDisk = await fetch(`${base}/scenes/${id}/scene.excalidraw`, { redirect: "manual" });
     assert.equal(onDisk.status, 301);
     assert.equal(onDisk.headers.get("location"), `/scenes/${id}.excalidraw`);
-    const history = (await api(base, `/api/boards/${id}/history`)).body.history;
-    const leak = await api(base, `/scenes/${id}/history/${history[0].name}`);
+    const history = (await api(base, `/api/boards/${id}/history`)).body.changes;
+    const leak = await api(base, `/scenes/${id}/history/changes/${history[0].name}`);
     assert.equal(leak.status, 404, "snapshots must not be downloadable");
+    const oldLeak = await api(base, `/scenes/${id}/history/${history[0].name}`);
+    assert.equal(oldLeak.status, 404, "the pre-tier path must not be downloadable either");
   });
 
   /* --------------------------------------------------------------- legacy */
@@ -285,9 +292,12 @@ try {
     assert.equal(scene.status, 200);
     assert.equal(scene.body.elements[0].id, "old");
 
+    // a pre-folder board keeps its snapshots in .history/<id> until that board
+    // is saved once; only then do they become tiers of its own history folder
     const history = await api(base, "/api/boards/legacy-board/history");
     assert.equal(history.status, 200);
-    assert.deepEqual(history.body.history.map((entry) => entry.name), ["2026-01-01T00-00-00-000Z.excalidraw"]);
+    assert.deepEqual(history.body.changes, []);
+    assert.deepEqual(history.body.daily, []);
 
     const raw = await api(base, "/scenes/legacy-board.excalidraw");
     assert.equal(raw.status, 200);
@@ -306,9 +316,12 @@ try {
     await assert.rejects(stat(join(dataDir, "legacy-board.meta.json")), "the flat sidecar should be gone");
     await assert.rejects(stat(join(dataDir, ".history", "legacy-board")), "the legacy history dir should be gone");
 
-    const snapshots = (await readdir(join(dataDir, "legacy-board", "history"))).sort();
-    assert.equal(snapshots.length, 2, `legacy snapshot + save snapshot, saw ${snapshots.join(", ")}`);
-    assert.ok(snapshots.includes("2026-01-01T00-00-00-000Z.excalidraw"), "the old snapshot should survive the move");
+    const tiers = join(dataDir, "legacy-board", "history");
+    const daily = (await readdir(join(tiers, "daily"))).filter((f) => f.endsWith(".excalidraw.gz"));
+    const changes = (await readdir(join(tiers, "changes"))).filter((f) => f.endsWith(".excalidraw.gz"));
+    assert.equal(daily.length, 1, `the old snapshot should survive as one daily, saw ${daily.join(", ")}`);
+    assert.equal(changes.length, 1, `the save snapshot, saw ${changes.join(", ")}`);
+    assert.equal(gunzipSync(await readFile(join(tiers, "daily", daily[0]))).toString("utf8").includes('"elements": []'), true);
 
     const read = await api(base, "/api/boards/legacy-board");
     assert.equal(read.body.elements[0].id, "new");
@@ -348,8 +361,8 @@ try {
 
   /* -------------------------------------------------------------- retention */
 
-  await step("HISTORY_KEEP=3 keeps the three newest snapshots", async () => {
-    server = await startServer(dataDir, { HISTORY_KEEP: "3" });
+  await step("HISTORY_KEEP=3 keeps the three newest change snapshots", async () => {
+    server = await startServer(dataDir, { HISTORY_KEEP: "3", HISTORY_EVERY: "1" });
     const created = await api(server.base, "/api/boards", jsonInit("POST", { name: "prune-me" }));
     assert.equal(created.status, 201);
 
@@ -358,19 +371,19 @@ try {
       await sleep(10);
       const saved = await api(server.base, `/api/boards/${created.body.id}`, jsonInit("PUT", sceneWith([rect("a", version)])));
       assert.equal(saved.status, 200);
-      previous = (await api(server.base, `/api/boards/${created.body.id}/history`)).body.history.map((entry) => entry.name);
+      previous = (await api(server.base, `/api/boards/${created.body.id}/history`)).body.changes.map((entry) => entry.name);
     }
 
     const history = await api(server.base, `/api/boards/${created.body.id}/history`);
     assert.equal(history.body.keep, 3);
-    assert.equal(history.body.history.length, 3, `expected 3 snapshots, saw ${history.body.history.length}`);
+    assert.equal(history.body.changes.length, 3, `expected 3 snapshots, saw ${history.body.changes.length}`);
     assert.deepEqual(
-      history.body.history.map((entry) => entry.name),
+      history.body.changes.map((entry) => entry.name),
       previous.slice(0, 3),
       "the kept snapshots should be the newest three",
     );
-    assert.deepEqual(
-      (await readdir(join(dataDir, "prune-me", "history"))).filter((f) => f.endsWith(".excalidraw")).length,
+    assert.equal(
+      (await readdir(join(dataDir, "prune-me", "history", "changes"))).filter((f) => f.endsWith(".excalidraw.gz")).length,
       3,
       "the pruned snapshots should be gone from disk",
     );

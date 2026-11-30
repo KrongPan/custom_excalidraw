@@ -148,7 +148,14 @@ const dataDir = await mkdtemp(join(tmpdir(), "live-save-"));
 const server = spawn(process.execPath, [SERVER], {
   cwd: ROOT,
   stdio: "ignore",
-  env: { ...process.env, PORT: String(port), DATA_DIR: join(dataDir, "scenes"), GALLERY_DIR: join(dataDir, "site"), APP_DIR: join(ROOT, "app", "dist") },
+  env: {
+    ...process.env,
+    PORT: String(port),
+    DATA_DIR: join(dataDir, "scenes"),
+    GALLERY_DIR: join(dataDir, "site"),
+    APP_DIR: join(ROOT, "app", "dist"),
+    HISTORY_EVERY: "1", // one change snapshot per save: the write probe below
+  },
 });
 const debugPort = await freePort();
 const profile = await mkdtemp(join(tmpdir(), "live-save-chrome-"));
@@ -205,7 +212,7 @@ try {
 
   const newest = async () => {
     const history = await (await fetch(`${base}/api/boards/${board.id}/history`)).json();
-    return (history.history || [])[0]?.name || "";
+    return (history.changes || [])[0]?.name || "";
   };
 
   await step("both tabs settle on saved before anything happens", async () => {
