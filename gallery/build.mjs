@@ -810,14 +810,24 @@ try {
     transform: translateY(-2px);
     box-shadow: var(--card-hover-shadow);
   }
+  /* The preview owns its whole box: cover crops whatever overflows instead of
+     letterboxing a wide board into a thin strip between glass bands. Top
+     center is where a board usually starts (the drawing grows down from its
+     first element); a board taller than the box keeps that top strip while its
+     middle columns stay in view. */
   .shot {
     display: flex; align-items: center; justify-content: center; text-decoration: none;
-    aspect-ratio: 16 / 10; padding: 10px; overflow: hidden;
+    aspect-ratio: 16 / 10; padding: 0; overflow: hidden;
     background: linear-gradient(180deg, var(--shot-a), var(--shot-b));
     border-bottom: 1px solid var(--shot-line);
   }
-  .shot img { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; }
-  .placeholder { color: var(--muted); font-size: 12px; }
+  .shot img {
+    width: 100%; height: 100%; max-width: none; max-height: none;
+    object-fit: cover; object-position: center top;
+  }
+  /* the empty state still needs breathing room now that .shot has no padding;
+     max-width keeps the bare list thumbnail (96px) from clipping the words */
+  .placeholder { color: var(--muted); font-size: 12px; padding: 0 8px; max-width: 100%; text-align: center; }
   .body { display: flex; flex-direction: column; gap: 3px; padding: 12px 13px 13px; }
   /* long board names should wrap inside the card, not get sliced at its edge */
   h2 { margin: 0; font-size: 14.5px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
@@ -943,7 +953,7 @@ try {
   body[data-view="list"] .grid { display: flex; flex-direction: column; gap: 10px; }
   body[data-view="list"] .card { flex-direction: row; align-items: center; border-radius: 14px; }
   body[data-view="list"] .shot {
-    flex: 0 0 132px; width: 132px; height: 86px; aspect-ratio: auto; padding: 6px;
+    flex: 0 0 132px; width: 132px; height: 86px; aspect-ratio: auto;
     border-bottom: 0; border-right: 1px solid var(--shot-line);
     border-radius: 13px 0 0 13px;
   }
@@ -994,6 +1004,8 @@ try {
      the pick can anchor to the tile itself. */
   body[data-view="bento"] .card .shot img {
     width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover;
+    /* bento has always centred its crop; keep that look untouched */
+    object-position: center;
   }
   body[data-view="bento"] .card .body {
     margin-top: auto; padding: 20px 10px 8px;
@@ -1110,7 +1122,7 @@ try {
   @media (max-width: 640px) {
     /* a phone row has no room for a side column, so the text stacks under the
        title and the actions keep the full width of the body */
-    body[data-view="list"] .shot { flex: 0 0 96px; width: 96px; height: 64px; padding: 5px; align-self: center; }
+    body[data-view="list"] .shot { flex: 0 0 96px; width: 96px; height: 64px; align-self: center; }
     body[data-view="list"] .body {
       display: flex; flex-direction: column; align-items: stretch;
       gap: 3px; padding: 9px 11px;

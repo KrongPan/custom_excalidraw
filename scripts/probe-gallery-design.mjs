@@ -20,6 +20,9 @@
  *   - every small control grows a >= 40px hit area (44px card actions on phones)
  *   - no visible text under 12px on a phone (.meta is 13px)
  *   - thumbnails: first 3 eager/high priority, all lazy below, all sized
+ *   - every card/list preview covers its .shot box edge to edge at 1400 and
+ *     393 in both themes: the img box matches within 1px, object-fit is
+ *     cover, and .shot carries no padding (bento keeps its own cover check)
  *   - card metadata is Thai and the theme-color meta follows the theme
  *   - the sticky phone bar is frosted, not see-through, in both themes
  *   - the card title is a real link and the card controls never navigate
@@ -65,6 +68,8 @@ const SHOTS = "/tmp/fix-design";
 // mid-animation stills, kept apart from the design shots on purpose
 const FOLD_SHOTS = "/tmp/fix-fold";
 const BENTO_SHOTS = "/tmp/fix-bento2";
+// card/list preview evidence for the cover fix; before/after copies live here
+const COVER_SHOTS = "/tmp/fix-cover";
 
 const GROUPS = [
   { id: "grp_aaaaaaaa", name: "งาน", color: "violet" },
@@ -646,6 +651,35 @@ const THUMBS = `(() => {
   }));
 })()`;
 
+const COVER = `(() => {
+  const edges = (el) => {
+    const rect = el.getBoundingClientRect();
+    return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+  };
+  return [...document.querySelectorAll(".card")]
+    .filter((card) => !card.hidden && card.getClientRects().length > 0)
+    .map((card) => {
+      const shot = card.querySelector("a.shot");
+      const img = shot ? shot.querySelector("img") : null;
+      if (!shot || !img) return { slug: card.dataset.slug || "", missing: true };
+      const shotStyle = getComputedStyle(shot);
+      const imgStyle = getComputedStyle(img);
+      return {
+        slug: card.dataset.slug || "",
+        shot: edges(shot),
+        img: edges(img),
+        fit: imgStyle.objectFit,
+        position: imgStyle.objectPosition,
+        padding: [
+          shotStyle.paddingTop,
+          shotStyle.paddingRight,
+          shotStyle.paddingBottom,
+          shotStyle.paddingLeft,
+        ],
+      };
+    });
+})()`;
+
 const META = `(() => {
   const el = document.querySelector(".meta");
   const imgs = [...document.querySelectorAll(".card")].slice(0, 6).map((card) => ({
@@ -1142,6 +1176,76 @@ async function measureContrast(page) {
       row.missing ? "no gradient parsed" : `${row.min.toFixed(2)}:1`,
     );
   }
+}
+
+async function setGalleryView(page, view) {
+  await page.eval(`(() => {
+    const button = document.querySelector('.view-btn[data-view="${view}"]');
+    if (button) button.click();
+  })()`);
+  await sleep(160);
+  return page.eval('document.body.dataset.view || ""');
+}
+
+// The preview is the card's picture, so it must meet the .shot edges instead
+// of floating inside them: same box on all four sides (a 1px border is the
+// only slack allowed), cover as the fit, and no padding left on the box.
+async function measurePreviewCover(page, width, theme) {
+  await page.eval(`Promise.all([...document.querySelectorAll(".shot img")].map(
+    (img) => (img.decode ? img.decode().catch(() => null) : null)
+  ))`);
+  const was = await page.eval('document.body.dataset.view || "card"');
+  const shots = {};
+  for (const view of ["card", "list"]) {
+    const tag = `preview cover ${view} @${width} ${theme}`;
+    const mode = await setGalleryView(page, view);
+    check(mode === view, `${tag}: view switches on`, mode);
+    const rows = await page.eval(COVER);
+    check(rows.length >= 4, `${tag}: cards to measure`, `${rows.length}`);
+    const gaps = [];
+    const fits = [];
+    const padded = [];
+    for (const row of rows) {
+      if (row.missing) {
+        gaps.push(`${row.slug}: no thumb`);
+        continue;
+      }
+      if (row.fit !== "cover") fits.push(`${row.slug}: ${row.fit}`);
+      if (row.padding.some((value) => parseFloat(value) !== 0)) {
+        padded.push(`${row.slug}: ${row.padding.join(" ")}`);
+      }
+      const sides = [
+        ["left", row.img.left - row.shot.left],
+        ["top", row.img.top - row.shot.top],
+        ["right", row.shot.right - row.img.right],
+        ["bottom", row.shot.bottom - row.img.bottom],
+      ];
+      for (const [side, value] of sides) {
+        if (Math.abs(value) > 1.01) {
+          gaps.push(`${row.slug} ${side} ${Math.round(value * 10) / 10}px`);
+        }
+      }
+    }
+    check(
+      gaps.length === 0,
+      `${tag}: the img fills the .shot box within 1px`,
+      gaps.length ? gaps.slice(0, 4).join("; ") : `${rows.length} image(s)`,
+    );
+    check(
+      fits.length === 0,
+      `${tag}: computed object-fit is cover`,
+      fits.length ? fits.join("; ") : `object-position ${rows[0] ? rows[0].position : "-"}`,
+    );
+    check(
+      padded.length === 0,
+      `${tag}: .shot has no padding`,
+      padded.length ? padded.join("; ") : "0px on every side",
+    );
+    shots[view] = await page.shot(`preview-${width}-${theme}-${view}`, COVER_SHOTS);
+  }
+  // the checks that follow were written for the card grid
+  await setGalleryView(page, was === "list" || was === "bento" ? was : "card");
+  return shots;
 }
 
 async function measureThumbs(page) {
@@ -2358,6 +2462,7 @@ async function main() {
     await measureThumbs(page);
     await measureMeta(page);
     await measureFrost(page, 393);
+    const phoneLightPreview = await measurePreviewCover(page, 393, "light");
     const lightShot = await page.shot("gallery-393-light");
     await page.scrollTo(260);
     const scrolledShot = await page.shot("gallery-393-light-scrolled");
@@ -2378,6 +2483,7 @@ async function main() {
     await measureContrast(page);
     await measureSticky(page, 393);
     await measureFrost(page, 393);
+    const phoneDarkPreview = await measurePreviewCover(page, 393, "dark");
     const darkShot = await page.shot("gallery-393-dark");
     await page.scrollTo(260);
     const darkScrolled = await page.shot("gallery-393-dark-scrolled");
@@ -2402,6 +2508,7 @@ async function main() {
     await measureRows(page, 1400);
     await measureContrast(page);
     await measureFrost(page, 1400);
+    const desktopLightPreview = await measurePreviewCover(page, 1400, "light");
     await measureLinks(page, base);
     await measureModals(page);
     await measureToast(page, false);
@@ -2416,10 +2523,18 @@ async function main() {
     await sleep(200);
     await measureThemeColor(page, "dark");
     await measureContrast(page);
+    const desktopDarkPreview = await measurePreviewCover(page, 1400, "dark");
     await measureModals(page);
     folds.push(await measureBarFold(page, base, 1400, "dark"));
     const desktopDark = await page.shot("gallery-1400-dark");
     summary.desktop = { desktopLight, desktopDark };
+    // card/list preview stills for the cover fix, both themes at both widths
+    summary.preview = {
+      phoneLight: phoneLightPreview,
+      phoneDark: phoneDarkPreview,
+      desktopLight: desktopLightPreview,
+      desktopDark: desktopDarkPreview,
+    };
     await page.close();
 
     // ------------------------------------------------------------ bento ------
