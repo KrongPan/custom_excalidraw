@@ -576,9 +576,12 @@ async function openEditor(boardId = BOARD) {
         appBar: !!document.querySelector(".bar"),
       };
     })()`);
+    // the board remembers its room, so the way back goes to that room's
+    // catalogue: "/?room=<id>" is right, a bare "/" is only right without rooms
+    const roomHref = typeof backButton.href === "string" && /^\/\?room=room_[0-9a-f]{8}$/.test(backButton.href);
     check(
       "back button links to the catalogue",
-      backButton.exists && backButton.href === "/" && !backButton.appBar &&
+      backButton.exists && (backButton.href === "/" || roomHref) && !backButton.appBar &&
         backButton.left <= 16 && backButton.top <= 16,
       JSON.stringify(backButton),
     );

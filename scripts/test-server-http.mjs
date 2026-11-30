@@ -197,10 +197,16 @@ try {
   });
 
   await step("the catalogue html is compressed too", async () => {
+    // The catalogue is rendered per request now, so the identity bytes are the
+    // reference; the static gallery/index.html is only the build's snapshot.
+    const identity = await raw("/");
+    assert.equal(identity.status, 200);
     const response = await raw("/", { "accept-encoding": "br" });
     assert.equal(response.status, 200);
     assert.equal(response.headers["content-encoding"], "br");
-    assert.equal(brotliDecompressSync(response.body).toString(), html);
+    assert.match(String(response.headers.vary), /Accept-Encoding/);
+    assert.equal(response.body.length, Number(response.headers["content-length"]));
+    assert.equal(brotliDecompressSync(response.body).toString(), identity.body.toString());
   });
 
   await step("png is never compressed", async () => {
@@ -291,10 +297,11 @@ try {
     assert.equal(response.headers.etag, undefined);
   });
 
-  await step("a rewritten file gets a new ETag", async () => {
-    const file = join(galleryDir, "index.html");
-    await writeFile(file, `${html}\n<!-- v2 -->`);
-    await utimes(file, new Date(), new Date(Date.now() + 2000));
+  await step("a rewritten manifest gets a new ETag", async () => {
+    // / is rendered from the manifest, not from gallery/index.html, so the
+    // render input has to change for the page (and its validator) to change.
+    const file = join(galleryDir, "manifest.json");
+    await writeFile(file, JSON.stringify({ boards: ["board-a"], generatedAt: "rewritten" }));
     const response = await raw("/", { "if-none-match": homeEtag });
     assert.equal(response.status, 200);
     assert.notEqual(response.headers.etag, homeEtag);

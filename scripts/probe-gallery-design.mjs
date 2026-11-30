@@ -46,10 +46,13 @@
  *     title box spans the tile and the title itself stays on one line
  *   - on a phone the gap under the group chip panel is empty: hiding the panel
  *     changes no pixel there, so nothing (no clipped shadow) paints a band
+ *   - no painted text node says `undefined`, `null`, `NaN` or `[object Object]`
+ *     — on the page, in the delete/rename/group dialogs, in a card's group
+ *     popover, in the room switcher and in the room dialog
  */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -1087,6 +1090,101 @@ async function waitForNode(predicate, label, tries = 50) {
     await sleep(100);
   }
   throw new Error("timed out waiting for " + label);
+}
+
+/**
+ * Runs in the page: every text node a person could actually read, wherever it
+ * is painted — cards, open menus, popovers, dialogs and the footer. A missing
+ * field, an icon that is not in the map or a stringified object shows up here
+ * as "undefined" / "null" / "NaN" / "[object Object]", which is exactly the
+ * class of bug an API test cannot see. Hidden subtrees, scripts and zero-size
+ * ranges are skipped, so closed menus do not count as text.
+ */
+function scanJunkText() {
+  const junk = /\bundefined\b|\bnull\b|\bNaN\b|\[object [A-Za-z]+\]/;
+  const skip = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/;
+  const found = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = (node.nodeValue || "").trim();
+    if (!text || !junk.test(text)) continue;
+    const el = node.parentElement;
+    if (!el || skip.test(el.tagName) || el.closest("[hidden]")) continue;
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+      continue;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    let painted = false;
+    for (const rect of range.getClientRects()) {
+      if (rect.width > 1 && rect.height > 1) {
+        painted = true;
+        break;
+      }
+    }
+    if (!painted) continue;
+    const classes =
+      typeof el.className === "string" ? el.className.trim().split(/\s+/).join(".") : "";
+    found.push({
+      text: text.slice(0, 120),
+      at: el.tagName.toLowerCase() + (classes ? "." + classes : "") + (el.id ? "#" + el.id : ""),
+    });
+  }
+  return found;
+}
+const JUNK_TEXT_SCAN = `(${scanJunkText.toString()})()`;
+
+async function checkJunkText(page, label) {
+  const found = await page.eval(JUNK_TEXT_SCAN);
+  const list = Array.isArray(found) ? found : [];
+  check(list.length === 0, `ui: no undefined/null/NaN text with ${label}`, list.length ? JSON.stringify(list.slice(0, 4)) : "");
+}
+
+/**
+ * The junk-text rule in every surface that paints text: the page as painted,
+ * the delete/rename dialogs, the group dialog and the card popover. Then the
+ * same rule where the page was built with rooms — the switcher menu and the
+ * room dialog — because those two do not exist in a fixture without rooms.
+ */
+async function measureJunkText(page, base, roomsBase, theme) {
+  await openThemed(page, base, theme);
+  await waitForPage(page, 'document.querySelectorAll(".card").length > 0', "cards for the junk-text scan");
+  await checkJunkText(page, "the catalogue painted");
+
+  for (const [label, opener] of [
+    ["the delete dialog open", 'document.querySelector(".card .del").click()'],
+    ["the rename dialog open", 'document.querySelector(".card .rename").click()'],
+    ["the group dialog open", 'document.getElementById("group-new").click()'],
+  ]) {
+    await page.eval(opener);
+    await sleep(200);
+    await checkJunkText(page, label);
+    await page.key("Escape");
+    await sleep(200);
+  }
+
+  await waitForPage(
+    page,
+    '!!document.querySelector(".card .group-pick") && !document.querySelector(".card .group-pick").hidden',
+    "a visible group control",
+  );
+  await page.eval('document.querySelector(".card .card-group").click()');
+  await sleep(220);
+  await checkJunkText(page, "a card group popover open");
+  await page.key("Escape");
+  await sleep(200);
+
+  await openThemed(page, roomsBase, theme);
+  await waitForPage(page, '!!document.getElementById("room-btn")', "the room switcher");
+  await page.eval('document.getElementById("room-btn").click()');
+  await sleep(220);
+  await checkJunkText(page, "the room switcher open");
+  await page.eval('document.getElementById("room-new").click()');
+  await sleep(260);
+  await checkJunkText(page, "the room dialog open");
+  await page.key("Escape");
+  await sleep(200);
 }
 
 function approx(a, b, tolerance) {
@@ -2837,6 +2935,8 @@ async function main() {
   const emptySite = path.join(TMP_ROOT, "empty-site");
   const zeroData = path.join(TMP_ROOT, "zero-group-data");
   const zeroSite = path.join(TMP_ROOT, "zero-group-site");
+  const roomsData = path.join(TMP_ROOT, "rooms-data");
+  const roomsSite = path.join(TMP_ROOT, "rooms-site");
   await mkdir(FIRST_SHOTS, { recursive: true });
   await seed(dataDir);
   await seedEmpty(emptyData);
@@ -2845,6 +2945,24 @@ async function main() {
   await buildSite(dataDir, siteDir);
   await buildSite(emptyData, emptySite);
   await buildSite(zeroData, zeroSite);
+
+  // The room switcher and the room dialog only exist where the build found a
+  // rooms file, so the junk-text rule gets a fixture that has one: the seeded
+  // boards plus the store the API would write.
+  await cp(dataDir, roomsData, { recursive: true });
+  const stamp = new Date().toISOString();
+  await writeFile(
+    path.join(roomsData, ".rooms.json"),
+    `${JSON.stringify({
+      version: 1,
+      rooms: [
+        { id: "room_00000001", name: "ทั่วไป", color: "blue", everyone: true, members: [], createdAt: stamp },
+        { id: "room_00000002", name: "ห้องดีไซน์", color: "violet", everyone: false, members: [], createdAt: stamp },
+      ],
+    })}\n`,
+  );
+  // Layout only: the text rule measures the menu, not the previews.
+  await buildSite(roomsData, roomsSite, ["--no-render"]);
 
   console.log(`building ${BENTO_MIXES.length * BENTO_COUNTS.length} bento catalogues…`);
   const bentoFixtures = [];
@@ -2879,14 +2997,16 @@ async function main() {
 
   const state = { boards: "ok", groups: "ok" };
   const zeroState = { boards: "ok", groups: "ok" };
-  const [httpPort, debugPort, emptyPort, zeroPort] = await freePorts(4);
+  const [httpPort, debugPort, emptyPort, zeroPort, roomsPort] = await freePorts(5);
   const server = await serve(siteDir, dataDir, httpPort, state);
   const emptyServer = await serve(emptySite, emptyData, emptyPort);
   const zeroServer = await serve(zeroSite, zeroData, zeroPort, zeroState);
+  const roomsServer = await serve(roomsSite, roomsData, roomsPort);
   const cdp = await launchChrome(debugPort, path.join(TMP_ROOT, "chrome"));
   const base = `http://127.0.0.1:${httpPort}/`;
   const emptyBase = `http://127.0.0.1:${emptyPort}/`;
   const zeroBase = `http://127.0.0.1:${zeroPort}/`;
+  const roomsBase = `http://127.0.0.1:${roomsPort}/`;
   const summary = {};
   // heights sampled while the bar folds and unfolds, per width and theme
   const folds = [];
@@ -2920,6 +3040,7 @@ async function main() {
     await measureZeroBoards(page, emptyBase, base);
     await measureFirstGroup(page, zeroBase, zeroState, 393, "light", false);
     await measureFirstGroup(page, zeroBase, zeroState, 393, "light", true);
+    await measureJunkText(page, base, roomsBase, "light");
     folds.push(await measureBarFold(page, base, 393, "light"));
 
     console.log("\n393x852, dark");
@@ -2966,6 +3087,7 @@ async function main() {
     await measureZeroBoards(page, emptyBase, base);
     await measureFirstGroup(page, zeroBase, zeroState, 1400, "light", false);
     await measureFirstGroup(page, zeroBase, zeroState, 1400, "light", true);
+    await measureJunkText(page, base, roomsBase, "light");
     folds.push(await measureBarFold(page, base, 1400, "light"));
     const desktopLight = await page.shot("gallery-1400-light");
 
@@ -3041,6 +3163,7 @@ async function main() {
     await new Promise((resolve) => server.close(resolve));
     await new Promise((resolve) => emptyServer.close(resolve));
     await new Promise((resolve) => zeroServer.close(resolve));
+    await new Promise((resolve) => roomsServer.close(resolve));
     for (const listener of bentoServers) {
       await new Promise((resolve) => listener.close(resolve));
     }
