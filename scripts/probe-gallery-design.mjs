@@ -47,6 +47,8 @@ const CHROME =
 const KEEP = process.argv.includes("--keep");
 const TMP_ROOT = path.join(os.tmpdir(), `gallery-design-${process.pid}`);
 const SHOTS = "/tmp/fix-design";
+// mid-animation stills, kept apart from the design shots on purpose
+const FOLD_SHOTS = "/tmp/fix-fold";
 
 const GROUPS = [
   { id: "grp_aaaaaaaa", name: "งาน", color: "violet" },
@@ -416,10 +418,27 @@ async function newPage(cdp, url) {
         mobile,
       });
     },
-    async emulateMedia(scheme) {
+    async emulateMedia(scheme, extra = []) {
       await send("Emulation.setEmulatedMedia", {
-        features: [{ name: "prefers-color-scheme", value: scheme }],
+        features: [{ name: "prefers-color-scheme", value: scheme }, ...extra],
       });
+    },
+    // runs before any page script on every following navigation, which is the
+    // only way to see what the very first painted frame looks like
+    async addInitScript(source) {
+      const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", { source });
+      return identifier;
+    },
+    async removeInitScript(identifier) {
+      await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    },
+    // a background tab reports document.visibilityState "hidden", and a hidden
+    // page runs neither rAF nor CSS transitions: something earlier in the run
+    // leaves the tab in the background, so the animation checks bring it back
+    async activate() {
+      await send("Page.bringToFront").catch(() => {});
+      await sleep(120);
+      return page.eval("document.visibilityState");
     },
     async key(name, options = {}) {
       const codes = { Tab: 9, Escape: 27, Enter: 13, " ": 32 };
@@ -438,10 +457,10 @@ async function newPage(cdp, url) {
       await page.eval(`window.scrollTo(0, ${Math.max(0, Math.round(y))})`);
       await sleep(120);
     },
-    async shot(name) {
+    async shot(name, dir = SHOTS) {
       const { data } = await send("Page.captureScreenshot", { format: "png" });
-      await mkdir(SHOTS, { recursive: true });
-      const file = path.join(SHOTS, `${name}.png`);
+      await mkdir(dir, { recursive: true });
+      const file = path.join(dir, `${name}.png`);
       await writeFile(file, Buffer.from(data, "base64"));
       return file;
     },
@@ -751,6 +770,134 @@ const TOAST = `(() => {
 })()`;
 
 // ---------------------------------------------------------------------------
+// The collapsible bar. Its height lives on #groupwrap (the single-cell grid
+// whose row goes 1fr -> 0fr); #groupbar itself keeps its full box inside the
+// clipped row, so the wrapper is what has to be sampled.
+// ---------------------------------------------------------------------------
+
+const BAR_STATE = `(() => {
+  const wrap = document.getElementById("groupwrap");
+  const bar = document.getElementById("groupbar");
+  const header = document.querySelector("header");
+  const card = document.querySelector(".card");
+  const toggle = document.getElementById("bar-toggle");
+  const round = (value) => Math.round(value * 100) / 100;
+  return {
+    wrap: Boolean(wrap),
+    wrapHeight: wrap ? round(wrap.getBoundingClientRect().height) : null,
+    rows: wrap ? getComputedStyle(wrap).gridTemplateRows : null,
+    barHidden: bar ? bar.hidden : null,
+    barVisibility: bar ? getComputedStyle(bar).visibility : null,
+    barOpacity: bar ? Number(getComputedStyle(bar).opacity) : null,
+    inert: wrap ? wrap.inert : null,
+    dataBar: document.documentElement.getAttribute("data-bar"),
+    anim: document.documentElement.getAttribute("data-bar-anim"),
+    expanded: toggle ? toggle.getAttribute("aria-expanded") : null,
+    toggleHidden: toggle ? toggle.hidden : null,
+    stored: (() => {
+      try {
+        return localStorage.getItem("boards-bar");
+      } catch {
+        return null;
+      }
+    })(),
+    headerHeight: header ? round(header.getBoundingClientRect().height) : null,
+    cardTop: card ? round(card.getBoundingClientRect().top + window.scrollY) : null,
+    chips: [...document.querySelectorAll("#groupbar .chip, #groupbar #group-new")].length,
+    transitions: document.getAnimations().filter((a) => a.constructor.name === "CSSTransition")
+      .length,
+  };
+})()`;
+
+// The layout the page has to land on when the bar is folded: hide the wrapper
+// for one measurement and put it straight back, which is the old display:none
+// box without any of the animation.
+const BAR_SNAP_REF = `(() => {
+  const wrap = document.getElementById("groupwrap");
+  const header = document.querySelector("header");
+  const card = document.querySelector(".card");
+  const round = (value) => Math.round(value * 100) / 100;
+  const before = wrap.style.display;
+  wrap.style.display = "none";
+  const snapped = {
+    headerHeight: header ? round(header.getBoundingClientRect().height) : null,
+    cardTop: card ? round(card.getBoundingClientRect().top + window.scrollY) : null,
+  };
+  wrap.style.display = before;
+  wrap.getBoundingClientRect();
+  return snapped;
+})()`;
+
+// 40ms is the cadence the fold is judged at: dense enough to see a 240ms slide
+// as several distinct heights, sparse enough to stay cheap.
+const BAR_SAMPLE_START = `(() => {
+  const wrap = document.getElementById("groupwrap");
+  const header = document.querySelector("header");
+  const card = document.querySelector(".card");
+  const round = (value) => Math.round(value * 100) / 100;
+  window.__barFrames = [];
+  const started = performance.now();
+  window.__barTimer = setInterval(() => {
+    window.__barFrames.push({
+      t: Math.round(performance.now() - started),
+      h: wrap ? round(wrap.getBoundingClientRect().height) : -1,
+      hh: header ? round(header.getBoundingClientRect().height) : 0,
+      ct: card ? round(card.getBoundingClientRect().top + window.scrollY) : null,
+      running: document.getAnimations().filter((a) => a.constructor.name === "CSSTransition")
+        .length,
+    });
+  }, 40);
+  return true;
+})()`;
+
+const BAR_SAMPLE_STOP = `(() => {
+  clearInterval(window.__barTimer);
+  return window.__barFrames || [];
+})()`;
+
+// Frame-by-frame instead of a timer: a fold that is supposed to be instant has
+// to be caught inside a single frame.
+const BAR_FRAME_START = `(() => {
+  const wrap = document.getElementById("groupwrap");
+  const round = (value) => Math.round(value * 100) / 100;
+  window.__barFrames = [];
+  const started = performance.now();
+  const tick = () => {
+    window.__barFrames.push({
+      t: Math.round(performance.now() - started),
+      h: wrap ? round(wrap.getBoundingClientRect().height) : -1,
+      running: document.getAnimations().filter((a) => a.constructor.name === "CSSTransition")
+        .length,
+    });
+    if (performance.now() - started < 400) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  return true;
+})()`;
+
+// Installed before any page script: the first frame of a page that boots folded
+// must already be folded, with no transition running. Frames before the wrapper
+// exists say nothing about the bar, so they are not recorded.
+const BAR_BOOT_SOURCE = `(() => {
+  window.__barBoot = [];
+  const tick = () => {
+    const wrap = document.getElementById("groupwrap");
+    if (wrap) {
+      window.__barBoot.push({
+        t: Math.round(performance.now()),
+        h: Math.round(wrap.getBoundingClientRect().height * 100) / 100,
+        bar: document.documentElement.getAttribute("data-bar"),
+        anim: document.documentElement.getAttribute("data-bar-anim"),
+        running: document.getAnimations().filter((a) => a.constructor.name === "CSSTransition")
+          .length,
+      });
+    }
+    if ((window.__barBoot.length < 8) && performance.now() < 4000) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+})()`;
+
+// ---------------------------------------------------------------------------
 // Assertions.
 // ---------------------------------------------------------------------------
 
@@ -768,6 +915,40 @@ function check(ok, label, detail = "") {
 
 function approx(a, b, tolerance) {
   return Math.abs(a - b) <= tolerance;
+}
+
+// Heights strictly between the two ends of a fold, de-duplicated: one value
+// means the bar snapped, three or more means it slid.
+function intermediates(frames, from, to, tolerance = 0.5) {
+  const low = Math.min(from, to) + tolerance;
+  const high = Math.max(from, to) - tolerance;
+  const values = frames
+    .map((frame) => Math.round(frame.h * 10) / 10)
+    .filter((height) => height > low && height < high);
+  return [...new Set(values)];
+}
+
+// Walks the tab order and says where focus landed each time, so the assertion
+// can be "nothing inside the bar" rather than "the bar looked hidden".
+async function tabThrough(page, presses) {
+  const seen = [];
+  for (let i = 0; i < presses; i += 1) {
+    await page.key("Tab");
+    seen.push(
+      await page.eval(`(() => {
+        const el = document.activeElement;
+        if (!el) return null;
+        const label = (el.getAttribute("aria-label") || el.textContent || "").trim();
+        return {
+          tag: el.tagName,
+          id: el.id || "",
+          label: label.slice(0, 18),
+          inBar: Boolean(el.closest && el.closest("#groupwrap")),
+        };
+      })()`),
+    );
+  }
+  return seen;
 }
 
 async function measureSticky(page, width) {
@@ -1347,6 +1528,245 @@ async function measureZeroBoards(page, emptyBase, base) {
 }
 
 // ---------------------------------------------------------------------------
+// The fold itself: sampled heights while it runs, the resting layout at both
+// ends, the tab order on both sides, a page that boots folded, a reduced-motion
+// user, and clicks that interrupt each other.
+// ---------------------------------------------------------------------------
+
+const FOLD_WALK = 12;
+
+async function measureBarFold(page, base, width, theme) {
+  const at = `${width} ${theme}`;
+  const phone = width <= 640;
+  await page.viewport(width, phone ? 852 : 900, phone);
+  await page.emulateMedia(theme);
+  await page.eval('localStorage.setItem("boards-bar", "open")');
+  await page.goto(base);
+  const visibility = await page.activate();
+  check(
+    visibility === "visible",
+    `${at}: the page is visible, so the animation clock runs`,
+    `document.visibilityState=${visibility}`,
+  );
+  await page.scrollTo(0);
+
+  const open = await page.eval(BAR_STATE);
+  check(
+    open.wrap && open.chips > 0 && open.expanded === "true" && open.barHidden === false,
+    `${at}: the bar starts open with its chips`,
+    `wrap=${open.wrap} chips=${open.chips} aria-expanded=${open.expanded} groupbar.hidden=${open.barHidden}`,
+  );
+  check(
+    open.anim === "1" && open.transitions === 0,
+    `${at}: the fold transition is armed and idle after the first paint`,
+    `data-bar-anim=${open.anim} running=${open.transitions}`,
+  );
+  check(open.wrapHeight > 20, `${at}: the open bar has a height to lose`, `${open.wrapHeight}px`);
+
+  // where the page has to land once the bar is out of the flow
+  const snapped = await page.eval(BAR_SNAP_REF);
+  check(
+    snapped.cardTop !== null && snapped.cardTop < open.cardTop - 5,
+    `${at}: the open bar takes layout space`,
+    `card top ${open.cardTop}px open, ${snapped.cardTop}px without the bar`,
+  );
+
+  await page.eval(BAR_SAMPLE_START);
+  await page.eval('document.getElementById("bar-toggle").click()');
+  await sleep(520);
+  const foldFrames = await page.eval(BAR_SAMPLE_STOP);
+  const foldMid = intermediates(foldFrames, open.wrapHeight, 0);
+  check(
+    foldMid.length >= 3,
+    `${at}: folding slides through intermediate heights`,
+    `${foldMid.length} distinct: ${foldMid.join(", ")}px`,
+  );
+  check(
+    foldFrames.length >= 8,
+    `${at}: the fold stayed long enough to be sampled`,
+    `${foldFrames.length} samples, last at ${foldFrames[foldFrames.length - 1]?.t ?? 0}ms`,
+  );
+
+  const folded = await page.eval(BAR_STATE);
+  check(
+    approx(folded.wrapHeight, 0, 1) && approx(folded.cardTop, snapped.cardTop, 1),
+    `${at}: the folded page lands exactly on the bar-less layout`,
+    `bar ${folded.wrapHeight}px, card top ${folded.cardTop}px (expected ${snapped.cardTop}px)`,
+  );
+  check(
+    phone || approx(folded.headerHeight, snapped.headerHeight, 1),
+    `${at}: the header ends at its folded height`,
+    `${folded.headerHeight}px (expected ${snapped.headerHeight}px)`,
+  );
+  check(
+    folded.expanded === "false" && folded.stored === "folded" && folded.dataBar === "folded",
+    `${at}: aria-expanded and the saved choice follow the fold`,
+    `aria-expanded=${folded.expanded} boards-bar=${folded.stored} data-bar=${folded.dataBar}`,
+  );
+  check(
+    folded.inert === true && folded.barVisibility === "hidden" && folded.barHidden === false,
+    `${at}: a folded bar keeps its DOM but leaves the a11y tree`,
+    `inert=${folded.inert} visibility=${folded.barVisibility} groupbar.hidden=${folded.barHidden}`,
+  );
+  check(
+    folded.transitions === 0 && folded.barOpacity === 0,
+    `${at}: nothing is left running after the fold`,
+    `running=${folded.transitions} opacity=${folded.barOpacity}`,
+  );
+
+  await page.eval('document.getElementById("bar-toggle").focus()');
+  const foldedWalk = await tabThrough(page, FOLD_WALK);
+  const foldedInBar = foldedWalk.filter((step) => step && step.inBar);
+  check(
+    foldedInBar.length === 0,
+    `${at}: no chip is a Tab stop while the bar is folded`,
+    foldedWalk
+      .slice(0, 8)
+      .map((step) => (step ? step.id || step.tag : "null"))
+      .join(" → "),
+  );
+
+  await page.eval(BAR_SAMPLE_START);
+  await page.eval('document.getElementById("bar-toggle").click()');
+  await sleep(520);
+  const openFrames = await page.eval(BAR_SAMPLE_STOP);
+  const openMid = intermediates(openFrames, folded.wrapHeight, open.wrapHeight);
+  check(
+    openMid.length >= 3,
+    `${at}: unfolding slides through intermediate heights`,
+    `${openMid.length} distinct: ${openMid.join(", ")}px`,
+  );
+  const reopened = await page.eval(BAR_STATE);
+  check(
+    approx(reopened.wrapHeight, open.wrapHeight, 1) && reopened.expanded === "true",
+    `${at}: unfolding returns to the exact open height`,
+    `${reopened.wrapHeight}px (expected ${open.wrapHeight}px), aria-expanded=${reopened.expanded}`,
+  );
+  check(
+    reopened.transitions === 0 && reopened.inert === false && reopened.barVisibility === "visible",
+    `${at}: the open bar is interactive again`,
+    `running=${reopened.transitions} inert=${reopened.inert} visibility=${reopened.barVisibility}`,
+  );
+  await page.eval('document.getElementById("bar-toggle").focus()');
+  const openWalk = await tabThrough(page, FOLD_WALK);
+  const openInBar = openWalk.filter((step) => step && step.inBar);
+  check(
+    openInBar.length >= 3,
+    `${at}: the open chips are Tab stops again`,
+    `${openInBar.length}/${FOLD_WALK} presses: ${openInBar.map((step) => step.id || step.label).join(", ")}`,
+  );
+
+  // two clicks 50ms apart have to end on a whole bar, not half of one
+  await page.eval('document.getElementById("bar-toggle").click()');
+  await sleep(50);
+  await page.eval('document.getElementById("bar-toggle").click()');
+  await sleep(600);
+  const doubleState = await page.eval(BAR_STATE);
+  check(
+    doubleState.expanded === "true" &&
+      approx(doubleState.wrapHeight, open.wrapHeight, 1) &&
+      doubleState.transitions === 0,
+    `${at}: two clicks 50ms apart end unfolded at full height`,
+    `aria-expanded=${doubleState.expanded} bar ${doubleState.wrapHeight}px running=${doubleState.transitions}`,
+  );
+  // and a fold that interrupts an unfold still has to settle shut
+  await page.eval('document.getElementById("bar-toggle").click()');
+  await sleep(120);
+  await page.eval('document.getElementById("bar-toggle").click()');
+  await sleep(40);
+  await page.eval('document.getElementById("bar-toggle").click()');
+  await sleep(600);
+  const interrupted = await page.eval(BAR_STATE);
+  check(
+    interrupted.expanded === "false" &&
+      approx(interrupted.wrapHeight, 0, 1) &&
+      interrupted.transitions === 0,
+    `${at}: a fold that interrupts an unfold still settles shut`,
+    `aria-expanded=${interrupted.expanded} bar ${interrupted.wrapHeight}px running=${interrupted.transitions}`,
+  );
+
+  // a page that boots folded must be folded on its first frame
+  const initId = await page.addInitScript(BAR_BOOT_SOURCE);
+  await page.eval('localStorage.setItem("boards-bar", "folded")');
+  await page.goto(base);
+  const boot = await page.eval("window.__barBoot || []");
+  await page.removeInitScript(initId);
+  const first = boot[0] || null;
+  check(
+    Boolean(first) && approx(first.h, 0, 0.5) && first.running === 0 && first.bar === "folded",
+    `${at}: a page that boots folded is folded on the first frame`,
+    first
+      ? `frame 1 at ${first.t}ms: ${first.h}px, data-bar=${first.bar}, transitions=${first.running}`
+      : "no first frame recorded",
+  );
+  const bootState = await page.eval(BAR_STATE);
+  check(
+    approx(bootState.wrapHeight, 0, 1) &&
+      bootState.expanded === "false" &&
+      bootState.barVisibility === "hidden",
+    `${at}: the folded boot stays folded`,
+    `bar ${bootState.wrapHeight}px, aria-expanded=${bootState.expanded}, visibility=${bootState.barVisibility}`,
+  );
+
+  // reduced motion: the same fold, without a single in-between frame
+  await page.eval('localStorage.setItem("boards-bar", "open")');
+  await page.emulateMedia(theme, [{ name: "prefers-reduced-motion", value: "reduce" }]);
+  await page.goto(base);
+  const calmOpen = await page.eval(BAR_STATE);
+  await page.eval(BAR_FRAME_START);
+  await page.eval('document.getElementById("bar-toggle").click()');
+  await sleep(400);
+  const calmFrames = await page.eval(BAR_SAMPLE_STOP);
+  const calmBefore = calmFrames.filter((frame) => frame.h > 0.5);
+  const calmAfter = calmFrames.filter((frame) => frame.h <= 0.5);
+  check(
+    calmBefore.length <= 1 &&
+      calmAfter.length >= 2 &&
+      calmFrames.every((frame) => frame.running === 0),
+    `${at}: reduced motion folds in a single frame`,
+    `${calmFrames.length} frames: ${calmBefore.length} open, ${calmAfter.length} shut, heights ${calmFrames
+      .slice(0, 6)
+      .map((frame) => Math.round(frame.h))
+      .join(", ")}`,
+  );
+  const calmState = await page.eval(BAR_STATE);
+  check(
+    approx(calmState.wrapHeight, 0, 1) && calmState.expanded === "false",
+    `${at}: reduced motion still folds all the way`,
+    `bar ${calmState.wrapHeight}px, aria-expanded=${calmState.expanded}`,
+  );
+
+  // back to a normal motion preference, and stills taken mid-slide
+  await page.emulateMedia(theme);
+  await page.eval('localStorage.setItem("boards-bar", "open")');
+  await page.goto(base);
+  await mkdir(FOLD_SHOTS, { recursive: true });
+  await page.eval('document.getElementById("bar-toggle").click()');
+  await sleep(70);
+  const foldShot = await page.shot(`fold-mid-${width}-${theme}`, FOLD_SHOTS);
+  await sleep(400);
+  await page.eval('document.getElementById("bar-toggle").click()');
+  await sleep(70);
+  const openShot = await page.shot(`unfold-mid-${width}-${theme}`, FOLD_SHOTS);
+  await sleep(400);
+  const settled = await page.eval(BAR_STATE);
+  check(
+    approx(settled.wrapHeight, open.wrapHeight, 1),
+    `${at}: the page is left open for the next measurement`,
+    `${settled.wrapHeight}px, stills ${path.basename(foldShot)} + ${path.basename(openShot)}`,
+  );
+
+  return {
+    at,
+    openHeight: open.wrapHeight,
+    foldedHeight: folded.wrapHeight,
+    fold: foldMid,
+    unfold: openMid,
+    shots: [foldShot, openShot],
+  };
+}
+
+// ---------------------------------------------------------------------------
 
 async function openThemed(page, base, theme) {
   await page.goto(base);
@@ -1378,6 +1798,8 @@ async function main() {
   const base = `http://127.0.0.1:${httpPort}/`;
   const emptyBase = `http://127.0.0.1:${emptyPort}/`;
   const summary = {};
+  // heights sampled while the bar folds and unfolds, per width and theme
+  const folds = [];
 
   try {
     // ---------------------------------------------------------- phone ------
@@ -1404,6 +1826,7 @@ async function main() {
     await measureEmpty(page);
     await measureBanners(page, base, state);
     await measureZeroBoards(page, emptyBase, base);
+    folds.push(await measureBarFold(page, base, 393, "light"));
 
     console.log("\n393x852, dark");
     await page.goto(base);
@@ -1423,6 +1846,7 @@ async function main() {
     // The pre-paint script must put the dark theme-color back on a reload.
     await page.goto(base);
     await measureThemeColor(page, "dark");
+    folds.push(await measureBarFold(page, base, 393, "dark"));
     summary.phone = { lightShot, scrolledShot, darkShot, darkScrolled };
     await page.close();
 
@@ -1442,6 +1866,7 @@ async function main() {
     await measureEmpty(page);
     await measureBanners(page, base, state);
     await measureZeroBoards(page, emptyBase, base);
+    folds.push(await measureBarFold(page, base, 1400, "light"));
     const desktopLight = await page.shot("gallery-1400-light");
 
     console.log("\n1400x900, dark");
@@ -1450,6 +1875,7 @@ async function main() {
     await measureThemeColor(page, "dark");
     await measureContrast(page);
     await measureModals(page);
+    folds.push(await measureBarFold(page, base, 1400, "dark"));
     const desktopDark = await page.shot("gallery-1400-dark");
     summary.desktop = { desktopLight, desktopDark };
     await page.close();
@@ -1464,7 +1890,7 @@ async function main() {
   );
   await writeFile(
     path.join(SHOTS, "probe.json"),
-    JSON.stringify({ passed, failures, shots: summary }, null, 2),
+    JSON.stringify({ passed, failures, shots: summary, folds }, null, 2),
   );
   if (!KEEP) await rm(TMP_ROOT, { recursive: true, force: true });
   if (failures.length) process.exitCode = 1;
