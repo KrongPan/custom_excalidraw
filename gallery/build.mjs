@@ -966,22 +966,20 @@ try {
      row, which is what used to stop the tiles two thirds of the way across.
      The client packer (see syncBento) reads the resolved count from here, so
      these numbers stay the only place columns are decided. */
+  /* One row unit at every width, and the packer never asks for more than two of
+     them: a tile tops out at 2 × 175 + 15 = 365px tall, while a single-row tile
+     is a 175px strip instead of the 132px sliver it used to be. Only the column
+     count changes between breakpoints. */
   body[data-view="bento"] .grid {
     grid-template-columns: repeat(6, minmax(0, 1fr));
-    grid-auto-rows: 132px;
+    grid-auto-rows: 175px;
     grid-auto-flow: dense;
   }
   @media (max-width: 1199px) {
-    body[data-view="bento"] .grid {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      grid-auto-rows: 148px;
-    }
+    body[data-view="bento"] .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   }
   @media (max-width: 809px) {
-    body[data-view="bento"] .grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      grid-auto-rows: 160px;
-    }
+    body[data-view="bento"] .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   body[data-view="bento"] .card { position: relative; overflow: visible; border-radius: 15px; }
   body[data-view="bento"] .card .shot {
@@ -1039,6 +1037,23 @@ try {
   body[data-view="bento"] .card .actions .grow { display: none; }
   body[data-view="bento"] .card .iconbtn { height: 25px; padding: 0 6px; }
   body[data-view="bento"] .card .iconbtn span { display: none; }
+  /* A tile narrower than BENTO_NARROW (see syncBento) has no room for three
+     buttons beside its name: they drop under it, so the title keeps the tile's
+     whole width and stays on one line with an ellipsis instead of wrapping into
+     a second line against the buttons. */
+  body[data-view="bento"] .card[data-fit="stack"] .body {
+    grid-template-columns: minmax(0, 1fr); row-gap: 6px;
+  }
+  body[data-view="bento"] .card[data-fit="stack"] .body h2 {
+    grid-area: 1 / 1 / 2 / 2; display: block;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  body[data-view="bento"] .card[data-fit="stack"] .title-link {
+    display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  body[data-view="bento"] .card[data-fit="stack"] .actions {
+    grid-area: 2 / 1 / 3 / 2; justify-content: flex-end;
+  }
   body[data-view="bento"] .card[data-weight="large"] { grid-column: span 2; grid-row: span 2; }
   body[data-view="bento"] .card[data-weight="wide"] { grid-column: span 2; }
   body[data-view="bento"] .card[data-weight="tall"] { grid-row: span 2; }
@@ -1070,7 +1085,11 @@ try {
       border: 1px solid var(--glass-line); border-radius: 14px;
       background: linear-gradient(180deg, var(--sticky-a), var(--sticky-b));
       backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
-      box-shadow: var(--shadow);
+      /* The fold wrapper clips this panel (that is what makes the fold work), so
+         an outer shadow cannot fade out below it: it stops dead at the wrapper's
+         edge and reads as a translucent band in the gap under the bar. The bar
+         keeps the light line on its top edge instead. */
+      box-shadow: inset 0 1px 0 var(--glass-line);
     }
   }
   /* On a phone the header is three rows: title and count, then the layout
@@ -1955,7 +1974,15 @@ ${cards}
      it, which is what keeps a section's rows from stopping short of the right
      edge. Card and list view never carry a span (the fallback spans stay in
      the CSS for the no-JS case). */
-  const BENTO_RATIO = 2.5; // a tile is never wider than this × its own height
+  // A tile is never wider than this × its own height. 3.2 instead of 2.5 keeps
+  // every row full without turning each one into a 470px wall of preview.
+  const BENTO_RATIO = 3.2;
+  // Two row units is the tallest a tile ever gets, so a row stays readable no
+  // matter what a section holds; the row unit itself is set in the bento CSS.
+  const BENTO_MAX_ROWS = 2;
+  // Under this width three card buttons cannot sit beside the name without
+  // squeezing it, so the CSS stacks them under it ([data-fit="stack"]).
+  const BENTO_NARROW = 300;
 
   function bentoMetrics(grid) {
     const style = getComputedStyle(grid);
@@ -2048,7 +2075,14 @@ ${cards}
     return bands.map((b) => {
       const widest = Math.max(...b.widths);
       const tileWidth = widest * cell + (widest - 1) * gap;
-      const rows = Math.max(1, Math.ceil((tileWidth / BENTO_RATIO + gap) / (rowHeight + gap)));
+      // A section holding a single board is a banner row, not a full-height
+      // poster: it keeps the whole width but only one row of height. Everything
+      // else takes as many rows as the flattest allowed shape needs, up to two.
+      const wanted =
+        b.cards.length === 1
+          ? 1
+          : Math.ceil((tileWidth / BENTO_RATIO + gap) / (rowHeight + gap));
+      const rows = Math.min(BENTO_MAX_ROWS, Math.max(1, wanted));
       return { cards: b.cards, widths: b.widths, rows };
     });
   }
@@ -2067,6 +2101,7 @@ ${cards}
         card.style.gridColumn = "";
         card.style.gridRow = "";
         delete card.dataset.tile;
+        delete card.dataset.fit;
       }
       if (!bento) continue;
       const shown = [...grid.children].filter((node) => node.classList?.contains("card") && !node.hidden);
@@ -2075,9 +2110,14 @@ ${cards}
       for (const band of bentoBands(shown, metrics)) {
         band.cards.forEach((card, index) => {
           const width = band.widths[index];
+          const tileWidth = width * metrics.cell + (width - 1) * metrics.gap;
           card.style.gridColumn = "span " + width;
           card.style.gridRow = "span " + band.rows;
           card.dataset.tile = width > 1 ? "wide" : "narrow";
+          // the words are laid out from the width the tile actually got, not from
+          // its column count: one column is 274px on a wide page and 203px on a
+          // narrow one, and only the second has to stack its buttons
+          if (tileWidth < BENTO_NARROW) card.dataset.fit = "stack";
         });
       }
     }
