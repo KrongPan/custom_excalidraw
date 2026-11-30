@@ -21,7 +21,7 @@
  */
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -153,10 +153,15 @@ async function seedBeforeRooms(dataDir) {
       2,
     )}\n`,
   );
+  // the catalogue on disk is a real build: since phase B the page is rendered
+  // per request from the manifest, so a hand-written stub would prove nothing
   const gallery = join(dataDir, "gallery");
   await mkdir(join(gallery, "thumbs"), { recursive: true });
-  await writeFile(join(gallery, "index.html"), "<!doctype html><title>catalogue</title>ทุกกระดาน\n");
-  await writeFile(join(gallery, "manifest.json"), `${JSON.stringify({ boards: ["board-a", "board-b"] })}\n`);
+  const built = spawnSync(process.execPath, [join(ROOT, "gallery", "build.mjs"), "--no-render"], {
+    env: { ...process.env, SCENES_DIR: dataDir, SITE_DIR: gallery },
+    encoding: "utf8",
+  });
+  assert.equal(built.status, 0, `gallery build failed: ${built.stderr || built.stdout}`);
   for (const id of ["board-a", "board-b"]) {
     await writeFile(join(gallery, "thumbs", `${id}.png`), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   }
@@ -309,7 +314,7 @@ try {
     assert.deepEqual((await boardIds(base, ADMIN)).sort(), ["board-a", "board-b"]);
     const page = await api(base, "/");
     assert.equal(page.status, 200);
-    assert.match(page.text, /catalogue/);
+    assert.match(page.text, /id="boards"/);
   });
 
   await step("POST /api/rooms — the creator owns it, nobody else starts inside", async () => {
@@ -391,11 +396,28 @@ try {
     assert.equal(await upgradeStatus(port, opsBoard, ALICE), 404, "no socket into a private room");
     // the shell answers 404 too: its status is an answer about the board
     assert.equal((await api(base, `/b/${opsBoard}`, { headers: ALICE })).status, 404);
-    // the catalogue is the whole library, so it is refused outright
-    assert.equal((await api(base, "/", { headers: ALICE })).status, 403);
-    assert.equal((await api(base, "/gallery/", { headers: ALICE })).status, 403);
-    assert.equal((await api(base, "/gallery/index.html", { headers: ALICE })).status, 403);
-    assert.equal((await api(base, "/gallery/manifest.json", { headers: ALICE })).status, 403);
+    // phase B: the catalogue is one room per page instead of being refused —
+    // the answer carries her rooms, and not one byte of the room she is not in
+    const page = await api(base, "/", { headers: ALICE });
+    assert.equal(page.status, 200);
+    // the page carries exactly the boards her default room's API lists
+    const ownIds = await boardIds(base, ALICE, `?room=${defaultRoom}`);
+    assert.ok(ownIds.length > 0, "she has a board of her own to look at");
+    for (const id of ownIds) assert.match(page.text, new RegExp(`data-slug="${id}"`), "her own boards are there");
+    assert.equal(page.text.includes("แผนลับ"), false, "no title from a room she cannot see");
+
+    assert.equal(page.text.includes(opsRoom), false, "nor the room the switcher cannot offer");
+    for (const path of ["/gallery/", "/gallery/index.html"]) {
+      const res = await api(base, path, { headers: ALICE });
+      assert.equal(res.status, 200);
+      assert.equal(res.text.includes("แผนลับ"), false, `${path} is her room too`);
+    }
+    const manifest = await api(base, "/gallery/manifest.json", { headers: ALICE });
+    assert.equal(manifest.status, 200);
+    // the api mints a short id from the title ("board"), so a substring test on
+    // the id would match the word "boards" in the JSON; the title is the marker
+    assert.equal(manifest.text.includes("แผนลับ"), false, "the manifest lists her room only");
+    assert.equal((await api(base, `/gallery/manifest.json?room=${opsRoom}`, { headers: ALICE })).body.roomId, defaultRoom);
     // ?room= names a room the caller cannot see: 404, not an empty list
     assert.equal((await api(base, `/api/boards?room=${opsRoom}`, { headers: ALICE })).status, 404);
     assert.equal((await api(base, `/api/groups?room=${opsRoom}`, { headers: ALICE })).status, 404);
@@ -532,17 +554,25 @@ try {
     assert.ok((await boardIds(base, ALICE)).length >= 1);
   });
 
-  await step("the catalogue opens for anyone who can see every room, and the admin", async () => {
-    // alice and mallory each miss a room: the page would show them part of the library
-    const locked = await api(base, "/", { headers: ALICE });
-    assert.equal(locked.status, 403);
-    assert.match(locked.text, /แคตตาล็อก/);
-    assert.equal((await api(base, "/", { headers: MALLORY })).status, 403);
-    // the admin sees the whole library, and so does a caller with no identity
-    assert.equal((await api(base, "/", { headers: ADMIN })).status, 200);
+  await step("the catalogue is one room per page, for the admin and for no identity too", async () => {
+    // alice and mallory each miss a room: neither page can carry it
+    assert.equal((await api(base, "/", { headers: ALICE })).status, 200);
+    assert.equal((await api(base, "/", { headers: MALLORY })).status, 200);
+    // the admin's landing page is the everyone room; ?room= reaches the rest
+    const admin = await api(base, "/", { headers: ADMIN });
+    assert.equal(admin.status, 200);
+    for (const id of await boardIds(base, ADMIN, `?room=${defaultRoom}`)) {
+      assert.match(admin.text, new RegExp(`data-slug="${id}"`), "the default room's boards are there");
+    }
+    assert.equal(admin.text.includes("แผนลับ"), false, "one room per page, even for the admin");
+    assert.match(
+      (await api(base, `/?room=${opsRoom}`, { headers: ADMIN })).text,
+      new RegExp(`data-slug="${opsBoard}"`),
+      "?room= shows that room",
+    );
     const anonymous = await api(base, "/");
     assert.equal(anonymous.status, 200, "no identity: exactly the behaviour before rooms");
-    assert.match(anonymous.text, /catalogue/);
+    assert.match(anonymous.text, /id="boards"/);
     // anonymous is not filtered either: every board, from every room
     assert.deepEqual(
       (await boardIds(base, {})).sort(),
@@ -577,8 +607,12 @@ try {
     const own = await api(base, "/api/rooms", json("POST", { name: "ห้องของมัลลอรี" }, MALLORY));
     assert.equal(own.status, 201);
     assert.equal(own.body.room.role, "owner");
-    // the catalogue is now readable for her: her own room is every room she can see
-    assert.equal((await api(base, "/", { headers: MALLORY })).status, 403, "there are still rooms she cannot see");
+    // the catalogue is hers now: her own room's page, with nothing of the room
+    // that closed on her — no refusal, because there is nothing left to hide
+    const malloryPage = await api(base, "/", { headers: MALLORY });
+    assert.equal(malloryPage.status, 200);
+    assert.match(malloryPage.text, /ห้องของมัลลอรี/, "her room is the one it shows");
+    assert.equal(malloryPage.text.includes("board-a"), false, "the closed room's boards are not on it");
   });
 
   await step("a board whose room no longer exists stays an admin's problem", async () => {

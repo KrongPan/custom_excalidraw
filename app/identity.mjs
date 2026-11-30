@@ -307,6 +307,12 @@ export function createIdentity(env = process.env) {
     mode: config.mode,
     required: config.required,
     trustedProxies: config.rules.map((rule) => rule.label),
+    /*
+     * The request headers this mode reads an identity from. A response that
+     * differs per viewer has to name them in Vary, or a proxy may hand one
+     * person's page to another; only header mode has any.
+     */
+    headerNames: config.mode === "header" ? [config.idHeader, config.nameHeader, config.emailHeader, config.rolesHeader] : [],
     /** One line for the start-up log when the proxy list is too generous. */
     warning: warningOf(config),
     resolveUser(req) {

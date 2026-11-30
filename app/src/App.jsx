@@ -325,6 +325,28 @@ function mergeElements(local, remote) {
   return { elements: merged, changed: true, extra };
 }
 
+/* The catalogue's room palette, by name: the badge next to the back button uses
+   the same dot a room has there. */
+const ROOM_HEX = {
+  violet: "#6d5bd0",
+  blue: "#2f6fd0",
+  teal: "#0f8f7e",
+  amber: "#a86a00",
+  rose: "#c0345f",
+  slate: "#59617a",
+};
+const ROOM_ID_RE = /^room_[0-9a-f]{8}$/;
+
+/** `?room=` on /new: the room the new board should be filed in. */
+function readRoomParam() {
+  try {
+    const room = new URLSearchParams(window.location.search).get("room") || "";
+    return ROOM_ID_RE.test(room) ? room : "";
+  } catch {
+    return "";
+  }
+}
+
 function readBoardId() {
   const match = window.location.pathname.match(/^\/b\/([^/]+)\/?$/);
   return match ? decodeURIComponent(match[1]) : null;
@@ -404,6 +426,9 @@ const isPhone = () => window.matchMedia("(max-width: 560px)").matches;
 
 export default function App() {
   const boardId = useRef(readBoardId()).current;
+  // the board's room, when the server knows one: the badge and the way back
+  const [roomId, setRoomId] = useState("");
+  const [room, setRoom] = useState(null);
 
   const [phase, setPhase] = useState("loading"); // loading | ready | error
   const [scene, setScene] = useState(null);
@@ -559,10 +584,13 @@ export default function App() {
 
     (async () => {
       if (window.location.pathname === "/new") {
+        // the catalogue hands over the room it is showing, so a board created
+        // from inside a room lands in it instead of the default one
+        const wanted = readRoomParam();
         const res = await fetch("/api/boards", {
           method: "POST",
           headers: { "content-type": "application/json", ...actorHeaders() },
-          body: "{}",
+          body: wanted ? JSON.stringify({ roomId: wanted }) : "{}",
           signal: AbortSignal.timeout(FETCH_TIMEOUT),
         });
         if (!res.ok) throw new Error(`สร้างกระดานไม่สำเร็จ (${res.status})`);
@@ -585,6 +613,8 @@ export default function App() {
       const meta = metaRes && metaRes.ok ? await metaRes.json().catch(() => null) : null;
       if (!alive) return;
       const loadedTitle = typeof meta?.title === "string" && meta.title.trim() ? meta.title : boardId;
+      const loadedRoom = typeof meta?.roomId === "string" && ROOM_ID_RE.test(meta.roomId) ? meta.roomId : "";
+      setRoomId(loadedRoom);
       armedAtRef.current = Date.now() + ARM_DELAY;
       lastSavedRef.current = payloadFor(data.elements || [], data.appState || {}, data.files || {});
       setSaveState({ kind: "saved", at: Date.now() });
@@ -609,6 +639,30 @@ export default function App() {
       alive = false;
     };
   }, [boardId]);
+
+  // the room's name and colour, for the badge: the id is already written in the
+  // sidecar, but names and colours change in the catalogue, so they are looked up
+  useEffect(() => {
+    if (!roomId) {
+      setRoom(null);
+      return undefined;
+    }
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/rooms", { signal: AbortSignal.timeout(FETCH_TIMEOUT) });
+        if (!res.ok) return;
+        const data = await res.json();
+        const found = Array.isArray(data?.rooms) ? data.rooms.find((entry) => entry.id === roomId) : null;
+        if (alive && found) setRoom(found);
+      } catch {
+        /* a badge is a nicety: a failed look-up must never touch the board */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [roomId]);
 
   // the tab title follows the board name (and any rename from another viewer)
   useEffect(() => {
@@ -2705,7 +2759,12 @@ export default function App() {
         onArmedChange={setLassoArmed}
         showButton={false}
       />
-      <a className="back-fab" href="/" aria-label="กลับไปหน้ารวมกระดาน" title="กลับไปหน้ารวมกระดาน">
+      <a
+        className="back-fab"
+        href={roomId ? `/?room=${encodeURIComponent(roomId)}` : "/"}
+        aria-label={room ? `กลับไปหน้ารวมกระดาน ห้อง ${room.name}` : "กลับไปหน้ารวมกระดาน"}
+        title={room ? `กลับไปห้อง ${room.name}` : "กลับไปหน้ารวมกระดาน"}
+      >
         <IconBack />
       </a>
 
@@ -2732,6 +2791,16 @@ export default function App() {
                 MainMenu replaces the built-in one, so its default items are
                 listed here in the same order to keep the menu as it was. */}
             <MainMenu>
+              {/* where this board lives: the back button's tooltip says the same
+                  thing, but the menu is where a phone can read it without a hover */}
+              {room ? (
+                <MainMenu.ItemCustom>
+                  <span className="room-line" data-testid="main-menu-room" title={`กระดานนี้อยู่ในห้อง ${room.name}`}>
+                    <i className="room-dot" style={{ background: ROOM_HEX[room.color] || ROOM_HEX.violet }} />
+                    <span className="room-line-name">{room.name}</span>
+                  </span>
+                </MainMenu.ItemCustom>
+              ) : null}
               <MainMenu.DefaultItems.LoadScene />
               <MainMenu.DefaultItems.SaveToActiveFile />
               <MainMenu.DefaultItems.Export />

@@ -683,6 +683,31 @@ body {
   outline-offset: 2px;
 }
 
+/* Which room this board lives in. It sits inside the ☰ menu rather than over
+   the canvas, so it never covers a control and a phone can read it without a
+   hover: the same dot the catalogue paints, then the name. */
+.room-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 210px;
+  padding: 2px 4px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.2;
+}
+.room-line-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.room-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
 /* -------------------------------------------------------------------- panel */
 
 .panel {

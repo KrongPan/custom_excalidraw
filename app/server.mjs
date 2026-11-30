@@ -38,10 +38,11 @@
 import { createServer } from "node:http";
 import { createReadStream, existsSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { copyFile, mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
-import { extname, join, resolve, sep } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { brotliCompress, constants as zlib, gzip, gunzip } from "node:zlib";
 import { WebSocketServer } from "ws";
 import { createIdentity, decodeHeaderValue, isAnonymous } from "./identity.mjs";
@@ -121,6 +122,14 @@ try {
   console.error(`identity: ${error.message}`);
   process.exit(1);
 }
+
+/*
+ * A rendered page depends on who is asking: the cookie picks the remembered
+ * room, and in header mode the identity headers decide which rooms exist for
+ * that caller. Vary has to say so, or a proxy cache could answer one viewer
+ * with another viewer's page.
+ */
+const IDENTITY_VARY = identity.headerNames.join(", ");
 
 /** GET /api/me: the resolved user, or the fact that nobody is signed in. */
 const meView = (user) =>
@@ -1735,21 +1744,24 @@ function roomRecord(raw) {
 /** The room store; a missing or unreadable file reads as zero rooms. */
 async function readRoomStore() {
   let raw;
+  let info = null;
   try {
+    info = await stat(ROOMS_FILE);
     raw = await readFile(ROOMS_FILE, "utf8");
   } catch {
-    return { version: ROOMS_VERSION, rooms: [] }; // no file yet: nothing to list
+    return { version: ROOMS_VERSION, rooms: [], mtimeMs: 0 }; // no file yet: nothing to list
   }
+  const mtimeMs = info?.mtimeMs || 0;
   let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
     log("rooms file is not valid JSON, treating it as empty:", error?.message);
-    return { version: ROOMS_VERSION, rooms: [] };
+    return { version: ROOMS_VERSION, rooms: [], mtimeMs };
   }
   if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.rooms)) {
     log("rooms file has no rooms array, treating it as empty");
-    return { version: ROOMS_VERSION, rooms: [] };
+    return { version: ROOMS_VERSION, rooms: [], mtimeMs };
   }
   const seen = new Set();
   const rooms = [];
@@ -1759,7 +1771,7 @@ async function readRoomStore() {
     seen.add(record.id);
     rooms.push(record);
   }
-  return { version: ROOMS_VERSION, rooms };
+  return { version: ROOMS_VERSION, rooms, mtimeMs };
 }
 
 async function writeRoomStore(rooms) {
@@ -1868,43 +1880,318 @@ async function canSeeBoard(user, id) {
   return canSeeBoardRoom(user, roomOfMeta(rooms, await readMeta(id)));
 }
 
-/**
- * The catalogue page is the whole library in one file, so it may only be served
- * to a caller who could see every room's boards anyway: AUTH_MODE=none, an admin,
- * or a lone room where every room is visible. Anybody else gets a refusal page
- * instead of other teams' titles and previews (phase B builds the per-room UI).
- */
-/* The built catalogue: one page listing every board, plus the manifest behind it. */
-const CATALOGUE_PAGES = new Set(["index.html", "manifest.json"]);
 
-async function canSeeCatalogue(user) {
-  if (!isRealUser(user) || isRoomAdmin(user)) return true;
-  const { rooms } = await readRoomStore();
-  return visibleRooms(rooms, user).length === rooms.length;
+/* ----------------------------------------------------------------- catalogue
+ * Phase B: the catalogue page shows one room. gallery/page.mjs is the template
+ * (the same file gallery/build.mjs writes from), rendered here per request, so
+ * the boards of a room the caller is not in never leave this process — not a
+ * title, not a preview URL, not a count.
+ *
+ * GALLERY_PAGE names the template explicitly; otherwise it is looked for next to
+ * GALLERY_BUILD, which is the one path the container already knows.
+ */
+const ROOM_COOKIE = "boards-room";
+const PAGE_MODULE_PATH =
+  (process.env.GALLERY_PAGE && resolve(process.env.GALLERY_PAGE)) ||
+  (GALLERY_BUILD ? join(dirname(GALLERY_BUILD), "page.mjs") : fileURLToPath(new URL("../gallery/page.mjs", import.meta.url)));
+
+let pageModule = null;
+let pageModuleError = null;
+
+/** The template, imported once; null when it is not on disk in this install. */
+async function loadPageModule() {
+  if (pageModule || pageModuleError) return pageModule;
+  try {
+    pageModule = await import(pathToFileURL(PAGE_MODULE_PATH).href);
+  } catch (error) {
+    pageModuleError = error;
+    log(`catalogue template unavailable at ${PAGE_MODULE_PATH}: ${error?.message || error}`);
+  }
+  return pageModule;
 }
 
-function catalogueLockedPage() {
+/** One cookie by name, decoded; "" when it is not there or unreadable. */
+function cookieFrom(req, name) {
+  const raw = req?.headers?.cookie;
+  if (typeof raw !== "string" || !raw) return "";
+  for (const part of raw.split(";")) {
+    const at = part.indexOf("=");
+    if (at < 0) continue;
+    if (part.slice(0, at).trim() !== name) continue;
+    try {
+      return decodeURIComponent(part.slice(at + 1).trim());
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+/*
+ * The build's manifest, cached by its own mtime: it is what the catalogue knows
+ * about titles and preview sizes, and it is rewritten after every board write.
+ */
+let manifestCache = { key: "", value: null };
+
+async function readCatalogueManifest() {
+  const file = join(GALLERY_DIR, "manifest.json");
+  let info;
+  try {
+    info = await stat(file);
+  } catch {
+    return null;
+  }
+  const key = `${info.mtimeMs}:${info.size}`;
+  if (manifestCache.key === key) return manifestCache.value;
+  try {
+    const parsed = JSON.parse(await readFile(file, "utf8"));
+    const boards = Array.isArray(parsed?.boards)
+      ? parsed.boards.filter((board) => board && typeof board.slug === "string")
+      : [];
+    const value = {
+      key,
+      generatedAt: typeof parsed?.generatedAt === "string" ? parsed.generatedAt : "",
+      boards,
+      mtimeMs: info.mtimeMs,
+    };
+    manifestCache = { key, value };
+    return value;
+  } catch (error) {
+    log("catalogue manifest is unreadable:", error?.message);
+    manifestCache = { key: "", value: null };
+    return null;
+  }
+}
+
+/** The cache-busting stamp the card puts on its preview URL. */
+async function sceneMtime(slug) {
+  for (const file of [join(DATA_DIR, slug, "scene.excalidraw"), join(DATA_DIR, `${slug}.excalidraw`)]) {
+    try {
+      return Math.round((await stat(file)).mtimeMs);
+    } catch {
+      /* try the next layout */
+    }
+  }
+  return 0;
+}
+
+/**
+ * The manifest entries that belong to one room, in the order the build sorted
+ * them. Room membership is read from each board's sidecar (not from the
+ * manifest) so a board moved a second ago is already in its new room.
+ */
+/**
+ * A card for a board the last build never saw: /api/boards writes a board and
+ * only then does the build catch up (it may be off entirely), yet the page it is
+ * about to be opened from must already list it. The picture, the preview size
+ * and the bento weight are the build's job, so this card is deliberately plain.
+ */
+function plainCatalogueEntry(slug, meta, info, elements, roomId) {
+  const title = typeof meta.title === "string" && meta.title.trim() ? meta.title : slug;
+  return {
+    id: slug,
+    slug,
+    title,
+    subtitle: typeof meta.subtitle === "string" ? meta.subtitle : "",
+    tags: Array.isArray(meta.tags) ? meta.tags : [],
+    groupId: isGroupId(meta.groupId) ? meta.groupId : null,
+    groupIds: groupIdsOf(meta),
+    elements: elements ?? 0,
+    frames: 0,
+    width: 0,
+    height: 0,
+    thumbWidth: 0,
+    thumbHeight: 0,
+    weight: "small",
+    size: info.size,
+    sizeLabel: formatBytes(info.size),
+    updated: info.mtimeMs,
+    updatedBy: null,
+    thumb: false,
+    mtime: Math.round(info.mtimeMs),
+    roomId,
+  };
+}
+
+async function catalogueEntries(boards, rooms, room) {
+  const picked = await Promise.all(
+    boards.map(async (board, index) => {
+      const meta = await readMeta(board.slug);
+      const boardRoom = roomOfMeta(rooms, meta);
+      if (!boardRoom || boardRoom.id !== room.id) return null;
+      const entry = { ...board, roomId: boardRoom.id };
+      if (typeof entry.mtime !== "number") entry.mtime = await sceneMtime(board.slug);
+      return { index, entry };
+    }),
+  );
+  const listed = picked.filter(Boolean).sort((a, b) => a.index - b.index).map((item) => item.entry);
+
+  // boards written since the build ran: without these a freshly created board
+  // would be missing from the page it is opened from
+  const known = new Set(boards.map((board) => board.slug));
+  const missing = (await listBoards()).filter(([id]) => !known.has(id));
+  const extra = await Promise.all(
+    missing.map(async ([id, path]) => {
+      try {
+        const meta = await readMeta(id);
+        const boardRoom = roomOfMeta(rooms, meta);
+        if (!boardRoom || boardRoom.id !== room.id) return null;
+        const info = await stat(path);
+        const elements = await countElements(id, path, info);
+        return plainCatalogueEntry(id, meta, info, elements, boardRoom.id);
+      } catch {
+        return null; // an unreadable board is the API's problem, not the page's
+      }
+    }),
+  );
+  return listed.concat(extra.filter(Boolean));
+}
+
+const CATALOGUE_CACHE_LIMIT = 8;
+const catalogueCache = new Map();
+
+function cacheCatalogue(key, html) {
+  catalogueCache.set(key, html);
+  while (catalogueCache.size > CATALOGUE_CACHE_LIMIT) {
+    const oldest = catalogueCache.keys().next().value;
+    catalogueCache.delete(oldest);
+  }
+}
+
+/** A signed-in caller who is in no room at all: nothing to show, and no leak. */
+function noRoomsPage() {
   return `<!doctype html>
 <html lang="th">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>แคตตาล็อกยังไม่พร้อม</title>
+<title>ยังไม่มีห้องที่คุณเข้าถึงได้</title>
 <style>
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f8f9fa; color: #1e1e1e;
     font: 16px/1.6 "Noto Sans Thai", "IBM Plex Sans Thai", system-ui, sans-serif; }
   main { max-width: 34rem; padding: 2rem; }
   h1 { font-size: 1.35rem; margin: 0 0 0.75rem; }
   p { margin: 0 0 0.75rem; color: #495057; }
-  code { background: #e9ecef; border-radius: 4px; padding: 0.1rem 0.35rem; }
 </style>
 <main>
-  <h1>แคตตาล็อกยังไม่พร้อมในโหมดที่ต้องเข้าสู่ระบบ</h1>
-  <p>หน้านี้แสดงทุกกระดานของทุกห้อง พอมีระบบห้อง (rooms) แล้วจึงเปิดให้เฉพาะคนที่เห็นได้ทุกห้อง
-     ส่วนหน้าจอแยกตามห้องจะมาในเฟสถัดไป</p>
-  <p>ตอนนี้เปิดกระดานที่รู้ id ได้ตามปกติที่ <code>/b/&lt;id&gt;</code></p>
+  <h1>ยังไม่มีห้องที่คุณเข้าถึงได้</h1>
+  <p>บัญชีนี้ยังไม่ได้เป็นสมาชิกของห้องไหนเลย — ขอให้ผู้ดูแลระบบเพิ่มคุณเข้าห้องก่อน</p>
+  <p>ถ้าเปิดกระดานจากลิงก์โดยตรง ยังทำได้ที่ <code>/b/&lt;id&gt;</code></p>
 </main>
 </html>
 `;
+}
+
+/**
+ * The board area of the catalogue, as HTML for this request. One render at a
+ * time per distinct key; the same page is reused while the manifest, the rooms
+ * and the caller's role stay put.
+ */
+async function renderCatalogue(req, res, { manifest = false } = {}) {
+  const template = await loadPageModule();
+  if (manifest) return renderManifest(req, res);
+  if (!template || typeof template.renderPage !== "function") {
+    return fail(res, 500, "catalogue template is missing");
+  }
+  const store = await readRoomStore();
+  const { rooms } = store;
+  const visible = visibleRooms(rooms, req.user);
+  if (!visible.length) {
+    return sendHtml(req, res, noRoomsPage(), { lastModified: store.mtimeMs });
+  }
+  const asked = roomQuery(req);
+  const remembered = cookieFrom(req, ROOM_COOKIE);
+  const room =
+    (typeof asked === "string" && visible.find((entry) => entry.id === asked)) ||
+    visible.find((entry) => entry.id === remembered) ||
+    defaultRoomOf(visible) ||
+    visible[0];
+  const counts = await roomBoardCounts(rooms);
+  const catalogue = {
+    rooms: visible.map((entry) =>
+      roomView(entry, { role: roomRole(entry, req.user), boardCount: counts.get(entry.id) || 0 }),
+    ),
+    roomId: room.id,
+    noneMode: !isRealUser(req.user),
+    canManage: roomRole(room, req.user) === "owner",
+    me: isRealUser(req.user) ? { id: req.user.id, name: req.user.name || req.user.id } : null,
+  };
+  const built = await readCatalogueManifest();
+  // The page changes when the build or the room store does; a board title only
+  // changes after its write schedules the rebuild, and the ETag hashes the
+  // rendered bytes anyway, so this is a floor for Last-Modified, not the key.
+  const lastModified = Math.max(store.mtimeMs, built ? built.mtimeMs : 0);
+  const key = `${built ? built.key : "none"}|${JSON.stringify(catalogue)}`;
+  const headers = {
+    // the next visit should land in the room this one ended up in
+    ...(remembered === room.id
+      ? {}
+      : { "Set-Cookie": `${ROOM_COOKIE}=${encodeURIComponent(room.id)}; Path=/; Max-Age=31536000; SameSite=Lax` }),
+  };
+  const cached = catalogueCache.get(key);
+  if (cached) return sendHtml(req, res, cached, { headers, lastModified });
+  const entries = built ? await catalogueEntries(built.boards, rooms, room) : [];
+  const html = template.renderPage(entries, built ? built.generatedAt : "", catalogue);
+  cacheCatalogue(key, html);
+  return sendHtml(req, res, html, { headers, lastModified });
+}
+
+/** `/gallery/manifest.json`: the same room's boards, never the whole library. */
+async function renderManifest(req, res) {
+  const built = await readCatalogueManifest();
+  if (!built) return fail(res, 404, "manifest not found");
+  const { rooms } = await readRoomStore();
+  const visible = visibleRooms(rooms, req.user);
+  const asked = roomQuery(req);
+  const room =
+    (typeof asked === "string" && visible.find((entry) => entry.id === asked)) ||
+    defaultRoomOf(visible) ||
+    visible[0];
+  const entries = room ? await catalogueEntries(built.boards, rooms, room) : [];
+  return send(res, 200, `${JSON.stringify({ generatedAt: built.generatedAt, roomId: room ? room.id : null, boards: entries })}\n`, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    Vary: ["Cookie", IDENTITY_VARY].filter(Boolean).join(", "),
+  });
+}
+
+/**
+ * A rendered page: the same wire negotiation as serveFile (brotli/gzip by
+ * Accept-Encoding), a validator over the exact rendered bytes, and 304 when the
+ * caller already holds them. The page differs per viewer, so it is `private`
+ * and `no-cache` — a shared proxy may store it only to revalidate, never to
+ * answer another person with it.
+ */
+async function sendHtml(req, res, html, { headers = {}, lastModified = 0 } = {}) {
+  const body = Buffer.from(html, "utf8");
+  const stamp = Math.round(lastModified).toString(36);
+  const digest = createHash("sha256").update(body).digest("hex").slice(0, 20);
+  const etag = `W/"${stamp}-${digest}"`;
+  const out = {
+    "Content-Type": "text/html; charset=utf-8",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "private, no-cache",
+    ETag: etag,
+    "Last-Modified": new Date(lastModified).toUTCString(),
+    Vary: ["Cookie", IDENTITY_VARY, "Accept-Encoding"].filter(Boolean).join(", "),
+    ...headers,
+  };
+  if (matchesEtag(req?.headers?.["if-none-match"], etag)) {
+    res.writeHead(304, out);
+    res.end();
+    return;
+  }
+  const encoding = body.length >= COMPRESS_MIN ? preferredEncoding(req) : null;
+  if (encoding) {
+    const wire = await compressBody(encoding, body, body.length);
+    out["Content-Encoding"] = encoding;
+    out["Content-Length"] = wire.length;
+    res.writeHead(200, out);
+    res.end(req.method === "HEAD" ? undefined : wire);
+    return;
+  }
+  out["Content-Length"] = body.length;
+  res.writeHead(200, out);
+  res.end(req.method === "HEAD" ? undefined : body);
 }
 
 /** One room by id, or null with the answer already written (404 hidden, 403 seen). */
@@ -2353,6 +2640,10 @@ async function apiCreate(res, req) {
 async function apiGet(res, req, id) {
   const access = await enterBoard(req, res, id);
   if (!access) return;
+  // A socket write is debounced 350ms on this side too: a tab that reloads
+  // right after an edit must read back its own last edit, not the file the
+  // debounce has not written yet.
+  await flushQueuedPersist(id);
   const file = await sceneFile(id);
   if (!file) return fail(res, 404, `board not found: ${id}`);
   let raw;
@@ -2917,15 +3208,20 @@ const server = createServer(async (req, res) => {
     if (path === "/gallery" || path.startsWith("/gallery/")) {
       const rel = path.replace(/^\/gallery\/?/, "");
       const candidate = rel === "" || path.endsWith("/") ? join(rel, "index.html") : rel;
-      // a thumbnail is a board's preview, so it needs the board's room
+      // a thumbnail is a board's preview and a /scenes copy is its content, so
+      // both need the board's room before either is handed out
       const thumbBoard = candidate.match(/^thumbs\/([^/]+)\.png$/i);
       if (thumbBoard && ID_RE.test(thumbBoard[1]) && !(await canSeeBoard(req.user, thumbBoard[1]))) {
         return fail(res, 404, "not found in gallery");
       }
-      // the page and its manifest are the whole library in one file
-      if (CATALOGUE_PAGES.has(candidate) && !(await canSeeCatalogue(req.user))) {
-        return send(res, 403, catalogueLockedPage(), { "Content-Type": "text/html; charset=utf-8" });
+      const copyBoard = candidate.match(/^scenes\/([^/]+)\.excalidraw$/i);
+      if (copyBoard && ID_RE.test(copyBoard[1]) && !(await canSeeBoard(req.user, copyBoard[1]))) {
+        return fail(res, 404, "not found in gallery");
       }
+      // the page and its manifest are rendered per request (one room, never the
+      // whole library), so they are not read from disk at all
+      if (candidate === "index.html") return await renderCatalogue(req, res);
+      if (candidate === "manifest.json") return await renderCatalogue(req, res, { manifest: true });
       const file = within(GALLERY_DIR, candidate);
       if (file && (await serveFile(req, res, file))) return;
       const dirIndex = within(GALLERY_DIR, join(candidate, "index.html"));
@@ -2933,14 +3229,8 @@ const server = createServer(async (req, res) => {
       return fail(res, 404, "not found in gallery");
     }
 
-    // the catalogue is the landing page
-    if (path === "/" || path === "/index.html") {
-      if (!(await canSeeCatalogue(req.user))) {
-        return send(res, 403, catalogueLockedPage(), { "Content-Type": "text/html; charset=utf-8" });
-      }
-      const home = within(GALLERY_DIR, "index.html");
-      if (await serveFile(req, res, home, { cache: "no-cache" })) return;
-    }
+    // the catalogue is the landing page, rendered for the room being shown
+    if (path === "/" || path === "/index.html") return await renderCatalogue(req, res);
 
     // app shell + its hashed assets
     const asset = within(APP_DIR, path === "/" ? "index.html" : path);

@@ -52,6 +52,9 @@ COPY --from=build /app/node_modules/ws ./node_modules/ws
 # boot-time helpers: migrate legacy boards, then write the catalogue
 COPY docker/entrypoint.sh /srv/entrypoint.sh
 COPY gallery/build.mjs /srv/tools/build.mjs
+# the catalogue template: build.mjs writes from it and server.mjs renders every
+# room's page from it, so it has to sit next to the build path the server knows
+COPY gallery/page.mjs /srv/tools/page.mjs
 COPY scripts/migrate-scenes.mjs /srv/tools/migrate-scenes.mjs
 COPY assets/logo /srv/assets/logo
 
