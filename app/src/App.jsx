@@ -23,6 +23,9 @@ import GridResizeControl from "./GridResizeControl.jsx";
 import ErRowControls from "./ErRowControls.jsx";
 import Minimap from "./Minimap.jsx";
 import LassoTool, { IconLasso } from "./tools/LassoTool.jsx";
+import StickyNote from "./tools/StickyNote.jsx";
+import { wrapThaiTexts, healNotes, readNoteColor, rememberNoteColor } from "./tools/sticky.js";
+import { createMeasure } from "./thaiWrap.js";
 import ToolMenu from "./ToolMenu.jsx";
 import {
   applySpanRects,
@@ -45,6 +48,7 @@ const LIVE_DELAY = 300; // websocket push while several people edit
 const ARM_DELAY = 1200; // ignore the onChange burst that follows the initial load
 const FETCH_TIMEOUT = 15000; // a stalled board request must not hang the editor forever
 const SAVE_APP_STATE = ["viewBackgroundColor", "gridSize", "gridStep", "gridModeEnabled", "theme"];
+const measureText = createMeasure(); // canvas metrics for the Thai wrap pass
 
 /* The merge/split buttons need to know what is picked: one cell that may be
    split, or a block that may be merged into one. The merge dry-run is the honest
@@ -359,6 +363,8 @@ export default function App() {
   const [erPanelOpen, setErPanelOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [lassoArmed, setLassoArmed] = useState(false);
+  const [noteArmed, setNoteArmed] = useState(false);
+  const [noteTint, setNoteTint] = useState(() => readNoteColor(window.localStorage));
   const [selectedGrid, setSelectedGrid] = useState(null);
   const [selectedClass, setSelectedClass] = useState(null);
   const [activeClassRows, setActiveClassRows] = useState([]);
@@ -384,6 +390,9 @@ export default function App() {
   const [toolsEpoch, setToolsEpoch] = useState(0);
   // DOM slot inside the drawing tools row; the table button is portalled into it.
   const [tableSlot, setTableSlot] = useState(null);
+  // where the note button rides: the row slot on desktop, the mobile row on phones
+  const [noteSlot, setNoteSlot] = useState(null);
+  const [noteFits, setNoteFits] = useState(true);
   // the minimap is on unless someone turned it off; the choice survives a reload
   const [minimapOn, setMinimapOn] = useState(() => {
     try {
@@ -590,8 +599,16 @@ export default function App() {
     const slot = document.createElement("span");
     slot.className = "tools-table-slot";
 
+    // the note button sits in the drawing tools themselves, just before the
+    // overflow button (a second slot keeps React owning each button's place)
+    const note = document.createElement("span");
+    note.className = "tools-note-slot";
+
     stack.append(slot);
+    stack.insertBefore(note, slot);
     setTableSlot(slot);
+    setNoteSlot(note);
+    setNoteFits(true);
 
     // The save pill and the avatars share this band on the right. The row starts
     // narrow (the portalled buttons arrive a beat later) and grows as they land,
@@ -618,6 +635,7 @@ export default function App() {
     // React re-renders the tool row on theme/tool changes; keep the table slot at
     // the end of the row.
     const keepSlot = () => {
+      if (!stack.contains(note)) stack.insertBefore(note, stack.contains(slot) ? slot : null);
       if (!stack.contains(slot)) stack.append(slot);
     };
     const observer = new MutationObserver(keepSlot);
@@ -629,11 +647,58 @@ export default function App() {
       window.clearTimeout(clearTimer);
       window.removeEventListener("resize", keepClear);
       slot.remove();
+      note.remove();
       setTableSlot(null);
+      setNoteSlot(null);
       el.classList.remove("tools-floating");
       el.style.left = "";
       el.style.top = "";
       if (toolsRef.current === el) toolsRef.current = null;
+    };
+  }, [phase, toolsEpoch]);
+
+  /* Phones keep Excalidraw's own mobile row, so the note button joins the end of
+     that row instead of the floating one. It is one button more in a row that
+     already fits the screen (measured at 393, 360 and 320 px), and it steps out
+     rather than letting the island leave the viewport. Excalidraw swaps that row
+     in a frame or two after the breakpoint, so this looks again for a moment
+     instead of giving up on the first frame. */
+  useEffect(() => {
+    if (phase !== "ready" || !isPhone()) return undefined;
+    let timer = 0;
+    let tries = 0;
+    let slot = null;
+    let observer = null;
+    const attach = () => {
+      const row = canvasRef.current?.querySelector(".App-toolbar--mobile");
+      const stack =
+        row?.querySelector(":scope > .Stack.Stack_horizontal") ||
+        row?.querySelector(".Stack.Stack_horizontal");
+      if (!stack) {
+        if (tries < 40) {
+          tries += 1;
+          timer = window.setTimeout(attach, 100);
+        }
+        return;
+      }
+      slot = document.createElement("span");
+      slot.className = "tools-note-slot";
+      stack.append(slot);
+      setNoteSlot(slot);
+      setNoteFits(true);
+      // Excalidraw re-renders this row on tool changes; the slot goes back last
+      const keepSlot = () => {
+        if (!stack.contains(slot)) stack.append(slot);
+      };
+      observer = new MutationObserver(keepSlot);
+      observer.observe(stack, { childList: true });
+    };
+    attach();
+    return () => {
+      window.clearTimeout(timer);
+      observer?.disconnect();
+      slot?.remove();
+      setNoteSlot(null);
     };
   }, [phase, toolsEpoch]);
 
@@ -1019,6 +1084,23 @@ export default function App() {
         const synced = syncRelations(healed);
         if (synced) {
           healed = synced;
+          touched = true;
+        }
+        // Thai has no break opportunity Excalidraw knows, so its wrapper cuts a
+        // line mid-word (or between a base character and its tone mark). Wrap at
+        // real word boundaries first: the note heal below then grows the paper
+        // for the taller text.
+        const rewrapped = wrapThaiTexts(healed, measureText);
+        if (rewrapped) {
+          healed = rewrapped;
+          touched = true;
+        }
+        // A note keeps its own margin: typing in one leaves Excalidraw's 5 px
+        // bound-text padding and a paper grown to match, so put the text back on
+        // the note's padding and keep the paper tall enough for it.
+        const noted = healNotes(healed);
+        if (noted) {
+          healed = noted;
           touched = true;
         }
         if (touched) {
@@ -2488,6 +2570,20 @@ export default function App() {
           {presenceNode}
         </span>
       )}
+      <StickyNote
+        apiRef={apiRef}
+        canvasRef={canvasRef}
+        host={noteSlot}
+        armed={noteArmed}
+        onArmedChange={setNoteArmed}
+        color={noteTint}
+        onColorChange={(key) => {
+          setNoteTint(key);
+          rememberNoteColor(window.localStorage, key);
+        }}
+        showButton={noteFits}
+        onFit={setNoteFits}
+      />
       <ToolMenu
         host={tableSlot}
         open={toolsMenuOpen}
