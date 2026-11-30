@@ -360,7 +360,7 @@ async function seedFixtureData(dataDir) {
           title: board.title,
           subtitle: SUBTITLE,
           tags: ["e2e", "fixture"],
-          groupIds: [group.id],
+          // one group per board: the single key the server writes too
           groupId: group.id,
         },
         null,

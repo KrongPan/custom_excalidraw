@@ -237,11 +237,8 @@ ${roomRows}
       ].filter(Boolean);
       // data-group/data-groups are only hints from meta.json; the server's
       // /api/groups answer wins once it arrives (see loadMembership below).
-      const groupHints = Array.isArray(entry.groupIds)
-        ? entry.groupIds
-        : entry.groupId
-          ? [entry.groupId]
-          : [];
+      // the board's one group; data-groups is only the first-paint hint
+      const groupHints = entry.groupId ? [entry.groupId] : [];
       // data-weight only drives the bento spans; every other view ignores it.
       // data-elements is what the packer ranks a section's tiles by, so the big
       // tile goes to the busiest board in that section rather than to a board
@@ -605,7 +602,7 @@ try {
   .sect-btn:hover { color: var(--ink); border-color: var(--accent); background: var(--ghost-bg-hover); }
   .sect-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .sect-btn.danger:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-bg-hover); }
-  /* หมวดของกระดาน: a compact multi-select. The trigger keeps the old
+  /* หมวดของกระดาน: a compact single-choice list. The trigger keeps the old
      .card-group class so existing selectors/CSS still find it; the menu sits in
      the card's flow, so on a 393px screen it can never poke out sideways or be
      clipped by the rounded card. */
@@ -634,17 +631,11 @@ try {
     font-size: 11.5px; color: var(--ink); cursor: pointer;
   }
   .group-menu label:hover { background: var(--accent-soft); }
-  .group-menu input[type="checkbox"] {
+  .group-menu input[type="radio"] {
     width: 13px; height: 13px; margin: 0; flex: none; accent-color: var(--accent); cursor: pointer;
   }
-  .group-menu input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .group-menu .group-clear {
-    font: inherit; font-size: 11px; text-align: left; margin-top: 3px; padding: 5px 6px;
-    border: 1px dashed var(--line-strong); border-radius: 6px;
-    background: transparent; color: var(--muted); cursor: pointer;
-  }
-  .group-menu .group-clear:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-bg); }
-  .group-menu .group-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .group-menu input[type="radio"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .group-menu label[data-current="1"] { background: var(--accent-soft); }
   /* no groups yet: the popover's one action is creating the first one */
   .group-menu .group-create {
     font: inherit; font-size: 11px; text-align: left; margin-top: 1px; padding: 5px 6px;
@@ -1306,15 +1297,14 @@ try {
      the filter dot. Segments of the view switch grow vertically only — 40px
      wide segments would overlap and steal each other's taps. */
   .themebtn, .view-btn, .chip, #group-new, .sect-toggle, .sect-btn, .iconbtn,
-  .card-group, .card-room, .room-btn, .room-act, .app-link, .primary, .ghost, .dangerbtn, .group-menu .group-clear,
+  .card-group, .card-room, .room-btn, .room-act, .app-link, .primary, .ghost, .dangerbtn,
   .group-menu .group-create, #server-banner .banner-retry, #server-banner .banner-close {
     position: relative;
   }
   .themebtn::before, .bar-toggle::before, .view-btn::before, .chip::before,
   #group-new::before, .sect-toggle::before, .sect-btn::before, .iconbtn::before,
   .card-group::before, .app-link::before, .primary::before, .ghost::before,
-  .dangerbtn::before, .group-menu .group-clear::before,
-  .group-menu .group-create::before, #server-banner .banner-retry::before, #server-banner .banner-close::before {
+  .dangerbtn::before, .group-menu .group-create::before, #server-banner .banner-retry::before, #server-banner .banner-close::before {
     content: ""; position: absolute; left: 50%; top: 50%;
     width: max(100%, 40px); height: max(100%, 40px);
     transform: translate(-50%, -50%);
@@ -1326,7 +1316,7 @@ try {
   }
   @media (max-width: 520px) {
     .chip, .chip .n, #group-new, .sect-count, .sect-btn, .bar-summary,
-    .group-menu label, .group-menu .group-clear, .group-menu .group-create, footer { font-size: 12px; }
+    .group-menu label, .group-menu .group-create, footer { font-size: 12px; }
     .meta { font-size: 13px; }
     button.card-group { font-size: 12px; }
     body[data-view="bento"] button.card-group,
@@ -1358,7 +1348,7 @@ try {
   <div class="top">
     <img class="brand" src="/gallery/logo-64.png" alt="" width="30" height="30" decoding="async">
     <h1>Boards</h1>
-${roomSwitch}    <span class="count" id="count">${entries.length} board${entries.length === 1 ? "" : "s"}</span>
+${roomSwitch}    <span class="count" id="count">${entries.length} กระดาน</span>
     <span class="grow"></span>
     <input type="search" id="q" placeholder="ค้นหากระดาน…" aria-label="ค้นหากระดาน" autocomplete="off" spellcheck="false">
     <button type="button" id="bar-toggle" class="bar-toggle" aria-expanded="true" aria-controls="groupbar" title="ย่อหมวดหมู่" aria-label="ย่อหมวดหมู่"${hasGroupHints ? "" : " hidden"}><span class="chev">${ICON_CHEVRON}</span></button>
@@ -1546,12 +1536,12 @@ ${roomModals}
   // กรองด้วยชิป: "all" = ทุกหมวด, otherwise a group id
   let activeGroup = "all";
   let groups = [];
-  /* board slug -> ordered group ids it belongs to (missing/[] = ไม่มีหมวดหมู่).
-     /api/groups + /api/boards groupIds win over the data-groups hint the build
+  /* board slug -> the one group it is filed under (a missing entry = ไม่มีหมวดหมู่).
+     /api/groups + /api/boards groupId win over the data-group hint the build
      wrote into each card. */
   const membership = new Map();
-  /* one master card per board: every section shows a clone, because one DOM node
-     cannot stand in two places and a board may now belong to several groups.
+  /* one master card per board, cloned into the section it is filed under. A
+     board belongs to a single group, so exactly one copy is on screen.
      data-slug stays the board identity on every copy. */
   const prototypes = new Map();
   // board slug -> lowercase search haystack, built once per card so typing does
@@ -1629,35 +1619,23 @@ ${roomModals}
     return null;
   }
 
-  /* a board's memberships, filtered to groups that still exist and de-duped */
-  function groupsOf(slug) {
-    const raw = membership.get(slug);
-    if (!Array.isArray(raw)) return [];
-    const out = [];
-    for (const id of raw) {
-      if (id && groupById(id) && !out.includes(id)) out.push(id);
-    }
-    return out;
-  }
-
+  /* a board's group id, or "" when it is under ไม่มีหมวดหมู่. A stale id — the
+     group was deleted elsewhere — also reads as none, never as a dangling row. */
   function groupOf(slug) {
-    const own = groupsOf(slug);
-    return own.length ? own[0] : "";
+    const raw = membership.get(slug);
+    const first = Array.isArray(raw) ? raw.find((id) => id) : raw && typeof raw === "string" ? raw : "";
+    return first && groupById(first) ? first : "";
   }
 
   function countIn(groupId) {
     let n = 0;
-    for (const slug of prototypes.keys()) if (groupsOf(slug).includes(groupId)) n += 1;
+    for (const slug of prototypes.keys()) if (groupOf(slug) === groupId) n += 1;
     return n;
   }
 
-  function menuLabel(ids) {
-    if (!ids.length) return "ไม่มีหมวด";
-    if (ids.length === 1) {
-      const group = groupById(ids[0]);
-      return group ? group.name : "ไม่มีหมวด";
-    }
-    return ids.length + " หมวด";
+  function menuLabel(id) {
+    const group = id ? groupById(id) : null;
+    return group ? group.name : "ไม่มีหมวด";
   }
 
   function dotFor(color) {
@@ -1864,7 +1842,8 @@ ${roomModals}
     for (const card of cards()) {
       registerCard(card);
       const hints = (card.dataset.groups || "").split(/\s+/).filter(Boolean);
-      if (hints.length) membership.set(card.dataset.slug, hints);
+      // one group per board: a hint from an older many-to-many build keeps its first
+      if (hints.length) membership.set(card.dataset.slug, hints.slice(0, 1));
       else if (card.dataset.group) membership.set(card.dataset.slug, [card.dataset.group]);
     }
     // groups belong to a room, so the chips and sections are loaded again
@@ -2585,11 +2564,12 @@ ${roomModals}
     const trigger = pick.querySelector("button.card-group");
     if (trigger) trigger.setAttribute("aria-expanded", "true");
     openMenu = { slug: card.dataset.slug, section: card.dataset.section || "", focus: focusValue || null };
-    if (focusValue) {
-      const box = menu.querySelector('input[type="checkbox"][value="' + safeId(focusValue) + '"]');
-      if (box) {
-        try { box.focus({ preventScroll: true }); } catch (error) { box.focus(); }
-      }
+    // keyboard opens on the current choice (arrow keys then walk the list)
+    const box = focusValue
+      ? menu.querySelector('input[type="radio"][value="' + safeId(focusValue) + '"]')
+      : menu.querySelector('input[type="radio"]:checked');
+    if (box) {
+      try { box.focus({ preventScroll: true }); } catch (error) { box.focus(); }
     }
   }
 
@@ -2628,14 +2608,14 @@ ${roomModals}
     showMenu(card, state.focus);
   }
 
-  /* Every copy gets its own trigger + menu; the label reads one name, N หมวด,
+  /* Every copy gets its own trigger + menu; the label reads the one group name
      or ไม่มีหมวด. Rebuilt whenever groups or membership change. */
   function syncMenus() {
     for (const pick of boardsEl.querySelectorAll(".group-pick")) {
       const card = pick.closest(".card");
       if (!card) continue;
       const slug = card.dataset.slug;
-      const own = groupsOf(slug);
+      const own = groupOf(slug);
       // while /api/groups is unknown the control stays hidden; once it answers,
       // even with zero groups, this is the board's way into the first one
       pick.hidden = !groupsLoaded;
@@ -2662,23 +2642,29 @@ ${roomModals}
         menu.hidden = !(openMenu && openMenu.slug === slug);
         continue;
       }
-      for (const group of groups) {
+      // single choice: the radio group is the board's whole membership, so
+      // picking a row is one PATCH and closes the popover
+      const addRow = (value, text, checked) => {
         const label = document.createElement("label");
+        if (checked) label.dataset.current = "1";
         const box = document.createElement("input");
-        box.type = "checkbox";
-        box.value = group.id;
-        box.checked = own.includes(group.id);
-        box.setAttribute("aria-label", group.name);
+        box.type = "radio";
+        box.name = "group-of-" + slug;
+        box.value = value;
+        box.checked = checked;
+        box.setAttribute("aria-label", text);
         label.appendChild(box);
-        label.appendChild(document.createTextNode(group.name));
+        label.appendChild(document.createTextNode(text));
         frag.appendChild(label);
-      }
-      const clear = document.createElement("button");
-      clear.type = "button";
-      clear.className = "group-clear";
-      clear.textContent = "ล้างหมวด";
-      clear.setAttribute("aria-label", "ล้างหมวดของ " + cardTitle(slug));
-      frag.appendChild(clear);
+      };
+      addRow("", "ไม่มีหมวด", !own);
+      for (const group of groups) addRow(group.id, group.name, own === group.id);
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "group-create";
+      add.textContent = "+ หมวดใหม่";
+      add.setAttribute("aria-label", "สร้างหมวดใหม่และใส่ " + cardTitle(slug) + " ไว้ในหมวด");
+      frag.appendChild(add);
       menu.replaceChildren(frag);
       menu.hidden = !(openMenu && openMenu.slug === slug);
     }
@@ -2686,36 +2672,29 @@ ${roomModals}
     syncRoomPicks();
   }
 
-  /* One PATCH carries the whole new membership; a tick re-renders the sections
-     but keeps the menu (and the checkbox just used) under the pointer. */
-  function commitMembership(slug, nextIds, focusValue, message) {
-    const card = boardsEl.querySelector('.card[data-slug="' + safeId(slug) + '"]');
-    const section = card ? card.dataset.section || "" : "";
-    const boxes = card ? [...card.querySelectorAll(".group-menu input[type=checkbox]")] : [];
-    for (const box of boxes) box.disabled = true;
+  /* Choosing a row is the board's whole membership: one PATCH with groupId
+     (null for ไม่มีหมวด), the popover closes at once, and the card moves to its
+     new section. A failed write puts the membership back and says so. */
+  function commitGroup(slug, nextId, message) {
+    const before = groupOf(slug);
     const title = cardTitle(slug);
-    apiJson("PATCH", "/api/boards/" + encodeURIComponent(slug) + "/meta", { groupIds: nextIds.slice() })
+    if (nextId) membership.set(slug, [nextId]);
+    else membership.delete(slug);
+    hideMenus(false);
+    layout();
+    applyFilter();
+    apiJson("PATCH", "/api/boards/" + encodeURIComponent(slug) + "/meta", { groupId: nextId || null })
       .then(({ ok, status }) => {
-        for (const box of boxes) box.disabled = false;
         if (!ok) throw new Error(String(status));
-        if (nextIds.length) membership.set(slug, nextIds.slice());
-        else membership.delete(slug);
-        const names = nextIds.map((id) => (groupById(id) || {}).name).filter(Boolean);
-        toast(
-          message ||
-            (nextIds.length
-              ? "ตั้งหมวดของ “" + title + "” เป็น " + names.join(", ")
-              : "ย้าย “" + title + "” ออกจากทุกหมวดแล้ว"),
-        );
-        openMenu = { slug, section, focus: focusValue || null };
-        layout();
-        applyFilter();
+        const group = nextId ? groupById(nextId) : null;
+        toast(message || (group ? "ตั้งหมวดของ “" + title + "” เป็น " + group.name : "ย้าย “" + title + "” ไปไม่มีหมวดหมู่แล้ว"));
       })
       .catch((error) => {
-        for (const box of boxes) box.disabled = false;
-        // revert to what the server actually holds
-        const own = groupsOf(slug);
-        for (const box of boxes) box.checked = own.includes(box.value);
+        // put back what the server still holds, then re-render from it
+        if (before) membership.set(slug, [before]);
+        else membership.delete(slug);
+        layout();
+        applyFilter();
         const status = Number(error && error.message) || 0;
         toast(
           status === 404
@@ -2728,8 +2707,8 @@ ${roomModals}
 
   /* ---------------------------------------------------------------- layout */
   // Cards are laid out into one section per group plus a final "ไม่มีหมวดหมู่"
-  // section. A board with N groups gets one cloned card per section; with no
-  // groups it appears only under __none__. The master nodes stay detached.
+  // section. A board is filed under exactly one group, so it appears in exactly
+  // one section (or under __none__). The master nodes stay detached.
   function layout() {
     const slugs = [...prototypes.keys()];
     /* no groups (backend without the API, or none created yet): keep the
@@ -2759,9 +2738,10 @@ ${roomModals}
     const buckets = new Map();
     for (const key of keys) buckets.set(key, []);
     for (const slug of slugs) {
-      const own = groupsOf(slug);
-      if (!own.length) buckets.get(NONE_KEY).push(slug);
-      else for (const id of own) if (buckets.has(id)) buckets.get(id).push(slug);
+      const own = groupOf(slug);
+      // a stale id (the group vanished behind this page's back) reads as none
+      if (own && buckets.has(own)) buckets.get(own).push(slug);
+      else buckets.get(NONE_KEY).push(slug);
     }
     const frag = document.createDocumentFragment();
     for (const key of keys) {
@@ -2882,14 +2862,12 @@ ${roomModals}
     for (const card of cards()) {
       const slug = card.dataset.slug;
       const hit = !needle || (searchText.get(slug) || "").includes(needle);
-      // a chip narrows to that group's own section: a board filed under two
-      // groups otherwise shows up once per section, which reads as a duplicate
+      // a chip narrows to that group's own section
       const inChip = activeGroup === "all" || (card.dataset.section || "") === activeGroup;
       card.hidden = !hit || !inChip;
       if (!card.hidden) shown.add(slug);
     }
     for (const section of boardsEl.querySelectorAll(".board-section")) {
-      // a board in two groups still counts once per section it is shown in
       const seen = new Set();
       let visible = 0;
       for (const card of section.querySelectorAll(".card")) {
@@ -3368,13 +3346,13 @@ ${roomModals}
       });
   }
 
-  // The catalogue is a static page, so membership comes from the API: prefer a
-  // groupIds/groupId on /api/boards when the server sends one, otherwise ask
-  // each board's meta endpoint.
+  // The catalogue is a static page, so membership comes from the API: prefer the
+  // groupId on /api/boards when the server sends one, otherwise ask each board's
+  // meta endpoint. Only the first id counts — a board holds one group.
   function idsForBoard(board) {
-    if (board && Array.isArray(board.groupIds)) {
-      return board.groupIds.filter((id) => typeof id === "string" && id);
-    }
+    const raw = board && Array.isArray(board.groupIds) ? board.groupIds : [];
+    const first = raw.find((id) => typeof id === "string" && id);
+    if (first) return [first];
     if (board && typeof board.groupId === "string" && board.groupId) return [board.groupId];
     return [];
   }
@@ -3550,11 +3528,9 @@ ${roomModals}
         layout();
         applyFilter();
         if (assignSlug) {
-          const next = groupsOf(assignSlug);
-          if (!next.includes(group.id)) next.push(group.id);
-          commitMembership(
+          // the board's one group becomes the new one, replacing what it had
+          commitGroup(
             assignSlug,
-            next,
             group.id,
             "สร้างหมวด “" + group.name + "” แล้ว และใส่ “" + cardTitle(assignSlug) + "” ไว้ในหมวดนี้",
           );
@@ -3589,8 +3565,7 @@ ${roomModals}
     gdelBusy = false;
     const n = countIn(group.id);
     gdelDetail.textContent =
-      "ลบหมวด “" + group.name + "” — กระดาน " + n + " ใบจะออกจากหมวดนี้ " +
-      "(ใบที่ไม่มีหมวดอื่นจะไปอยู่ที่ “ไม่มีหมวดหมู่”) และไม่ถูกลบ";
+      "ลบหมวด “" + group.name + "” — กระดาน " + n + " ใบจะย้ายไปอยู่ที่ “ไม่มีหมวดหมู่” และไม่ถูกลบ";
     gdelConfirm.disabled = false;
     gdelConfirm.textContent = "ลบหมวด";
     gdelModal.hidden = false;
@@ -3640,11 +3615,13 @@ ${roomModals}
         gdelGroup = null;
         layout();
         applyFilter();
-        const bits = [];
-        if (toNone) bits.push("ย้าย " + toNone + " ใบไปไม่มีหมวดหมู่");
-        const stayed = moved - toNone;
-        if (stayed > 0) bits.push(stayed + " ใบยังอยู่ในหมวดอื่น");
-        toast("ลบหมวด “" + group.name + "” แล้ว · " + (bits.join(" · ") || "ไม่มีกระดานถูกย้าย"));
+        // one group per board: every member of the deleted group lands under
+        // ไม่มีหมวดหมู่, so there is no "still in another group" to report
+        const away = toNone || moved;
+        toast(
+          "ลบหมวด “" + group.name + "” แล้ว · " +
+            (away ? "ย้าย " + away + " ใบไปไม่มีหมวดหมู่" : "ไม่มีกระดานถูกย้าย"),
+        );
         if (trigger && trigger.isConnected) trigger.focus();
       })
       .catch((err) => {
@@ -3889,10 +3866,18 @@ ${roomModals}
       openGroupModal(null, trigger, card.dataset.slug);
       return;
     }
-    const clear = target.closest && target.closest(".group-clear");
-    if (clear) {
-      const card = clear.closest(".card");
-      if (card) commitMembership(card.dataset.slug, [], null);
+    // choosing a row is the whole write: same id = nothing changed, just close
+    const row = target.closest && target.closest(".group-menu input[type=radio]");
+    if (row) {
+      const card = row.closest(".card");
+      if (!card) return;
+      const slug = card.dataset.slug;
+      const nextId = row.value || "";
+      if (nextId === groupOf(slug)) {
+        hideMenus(true);
+        return;
+      }
+      commitGroup(slug, nextId);
       return;
     }
     const sect = target.closest && target.closest("[data-act]");
@@ -3925,17 +3910,21 @@ ${roomModals}
     if (id) openDelete(id, btn);
   });
 
-  // ticking/unticking any group sends the whole membership in one PATCH
-  boardsEl.addEventListener("change", (event) => {
+  // the radio group is the single-choice list, so the write happens on the
+  // click that picks a row (a radio's change never fires for the current row)
+  boardsEl.addEventListener("keydown", (event) => {
+    if (!openMenu) return;
     const box = event.target;
-    if (!box || box.type !== "checkbox" || !box.closest(".group-menu")) return;
-    const card = box.closest(".card");
-    if (!card) return;
-    const ids = [];
-    for (const input of card.querySelectorAll(".group-menu input[type=checkbox]")) {
-      if (input.checked) ids.push(input.value);
+    if (!box || box.type !== "radio" || !box.closest(".group-menu")) return;
+    // Space is the native radio activation (it arrives as a click below)
+    if (event.key === "Enter") {
+      event.preventDefault();
+      const card = box.closest(".card");
+      if (!card) return;
+      const nextId = box.value || "";
+      if (nextId === groupOf(card.dataset.slug)) hideMenus(true);
+      else commitGroup(card.dataset.slug, nextId);
     }
-    commitMembership(card.dataset.slug, ids, box.value);
   });
 
   // an outside click closes the menu; a click inside it (another tick) does not
@@ -4142,7 +4131,7 @@ ${roomModals}
   for (const card of cards()) {
     registerCard(card);
     const hints = (card.dataset.groups || "").split(/\s+/).filter(Boolean);
-    if (hints.length) membership.set(card.dataset.slug, hints);
+    if (hints.length) membership.set(card.dataset.slug, hints.slice(0, 1));
     else if (card.dataset.group) membership.set(card.dataset.slug, [card.dataset.group]);
   }
   layout();

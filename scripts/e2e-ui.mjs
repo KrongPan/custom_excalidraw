@@ -2244,14 +2244,27 @@ async function openEditor(boardId = BOARD) {
       body: JSON.stringify({ name: `e2e-c-${groupTag}`, color: "amber" }),
     })).body.group;
     groupsToDrop.push(groupOne.id, groupTwo.id, groupSpare.id);
+    /* the card is painted from the optimistic update, so the PATCH that backs
+       it can still be in flight: read the API until it agrees */
+    const untilMeta = async (predicate, label, timeout = 8000) => {
+      const deadline = Date.now() + timeout;
+      let last = null;
+      while (Date.now() < deadline) {
+        last = await api(`/api/boards/${encodeURIComponent(BOARD)}/meta`);
+        if (predicate(last.body)) return last.body;
+        await sleep(120);
+      }
+      throw new Error(`timeout waiting for the API: ${label} (${JSON.stringify(last && last.body)})`);
+    };
+
     const filed = await api(`/api/boards/${encodeURIComponent(BOARD)}/meta`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ groupIds: [groupOne.id, groupTwo.id] }),
+      body: JSON.stringify({ groupId: groupOne.id }),
     });
     check(
-      "a board can be filed in two groups at once",
-      filed.status === 200 && JSON.stringify(filed.body.groupIds) === JSON.stringify([groupOne.id, groupTwo.id]),
+      "a board is filed in one group",
+      filed.status === 200 && filed.body.groupId === groupOne.id && JSON.stringify(filed.body.groupIds) === JSON.stringify([groupOne.id]),
       JSON.stringify(filed.body),
     );
     await cdp.navigate(`${BASE}/`);
@@ -2259,37 +2272,33 @@ async function openEditor(boardId = BOARD) {
       label: "group chips",
     });
     // the catalogue paints the cards from its cached list first and re-files them
-    // once /api/boards answers, so wait for the second copy instead of racing it
+    // once /api/boards answers, so wait for the filed copy instead of racing it
     await cdp
-      .waitFor(`document.querySelectorAll('.card[data-slug="${BOARD}"]').length === 2`, {
-        label: "the board filed under both groups",
+      .waitFor(`document.querySelectorAll('.card[data-slug="${BOARD}"]').length === 1 && !!document.querySelector('.board-section[data-group="${groupOne.id}"] .card[data-slug="${BOARD}"]')`, {
+        label: "the board filed under its group",
         timeout: 6000,
       })
       .catch(() => null);
-    const multi = await cdp.evaluate(`(() => {
+    const filedCard = await cdp.evaluate(`(() => {
       const copies = [...document.querySelectorAll('.card[data-slug="${BOARD}"]')];
-      const sections = [...document.querySelectorAll(".board-section")].filter((s) =>
-        s.querySelector('.card[data-slug="${BOARD}"]'));
       const trigger = copies[0]?.querySelector(".card-group");
       return {
         copies: copies.length,
-        sections: sections.map((s) => s.dataset.group).sort(),
+        section: copies[0]?.dataset.section || null,
         label: trigger?.querySelector(".lbl")?.textContent.trim() || null,
         expanded: trigger?.getAttribute("aria-expanded") || null,
         ungrouped: Boolean(document.querySelector('.board-section[data-group="__none__"] .card[data-slug="${BOARD}"]')),
       };
     })()`);
     check(
-      "the catalogue shows it under both groups and not ungrouped",
-      multi.copies === 2 &&
-        JSON.stringify(multi.sections) === JSON.stringify([groupOne.id, groupTwo.id].sort()) &&
-        multi.ungrouped === false,
-      JSON.stringify(multi),
+      "the catalogue shows it in its one group and not ungrouped",
+      filedCard.copies === 1 && filedCard.section === groupOne.id && filedCard.ungrouped === false,
+      JSON.stringify(filedCard),
     );
-    check("the card says how many groups it holds", multi.label === "2 หมวด", multi.label);
-    await cdp.screenshot("/tmp/e2e-catalog-multi.png");
+    check("the card names its group", filedCard.label === `e2e-a-${groupTag}`, filedCard.label);
+    await cdp.screenshot("/tmp/e2e-catalog-one-group.png");
 
-    /* the popover edits membership: untick the second group */
+    /* the popover is a single-choice list: one radio per row, one of them ticked */
     await cdp.click(`.card[data-slug="${BOARD}"] .card-group`);
     await cdp.waitFor(
       `!document.querySelector('.card[data-slug="${BOARD}"] .group-menu').hidden`,
@@ -2297,38 +2306,71 @@ async function openEditor(boardId = BOARD) {
     );
     const menu = await cdp.evaluate(`(() => {
       const menu = document.querySelector('.card[data-slug="${BOARD}"] .group-menu');
-      return { boxes: [...menu.querySelectorAll('input[type=checkbox]')].map((b) => ({ id: b.value, checked: b.checked })) };
+      return {
+        radios: [...menu.querySelectorAll('input[type=radio]')].map((box) => ({ id: box.value, checked: box.checked })),
+        boxes: menu.querySelectorAll('input[type=checkbox]').length,
+        create: Boolean(menu.querySelector(".group-create")),
+        clear: Boolean(menu.querySelector(".group-clear")),
+      };
     })()`);
     check(
-      "the menu lists every group with the current ticks",
-      menu.boxes.some((b) => b.id === groupOne.id && b.checked) &&
-        menu.boxes.some((b) => b.id === groupTwo.id && b.checked) &&
-        menu.boxes.some((b) => b.id === groupSpare.id && !b.checked) &&
-        menu.boxes.filter((b) => !b.checked).length === 1,
+      "the menu is a radio list with exactly the current group ticked",
+      menu.boxes === 0 &&
+        menu.clear === false &&
+        menu.radios.filter((row) => row.checked).length === 1 &&
+        menu.radios.some((row) => row.id === groupOne.id && row.checked) &&
+        menu.radios.some((row) => row.id === groupTwo.id && !row.checked) &&
+        menu.radios.some((row) => row.id === groupSpare.id && !row.checked) &&
+        menu.radios.some((row) => row.id === "" && !row.checked),
       JSON.stringify(menu),
     );
-    await cdp.evaluate(`(() => {
-      const box = document.querySelector('.card[data-slug="${BOARD}"] .group-menu input[value="${groupTwo.id}"]');
-      box.click();
-    })()`);
-    await cdp.waitFor(`document.querySelectorAll('.card[data-slug="${BOARD}"]').length === 1`, {
-      label: "one section left",
-      timeout: 8000,
-    });
-    const afterUntick = await api(`/api/boards/${encodeURIComponent(BOARD)}/meta`);
-    check(
-      "unticking a group stores the remaining membership",
-      JSON.stringify(afterUntick.body.groupIds) === JSON.stringify([groupOne.id]),
-      JSON.stringify(afterUntick.body),
-    );
-    const leftLabel = await cdp.evaluate(`document.querySelector('.card[data-slug="${BOARD}"] .card-group .lbl').textContent.trim()`);
-    check("the card names its single remaining group", leftLabel === `e2e-a-${groupTag}`, leftLabel);
+    check("the menu offers a way to create another หมวด", menu.create === true, JSON.stringify(menu));
 
-    await api(`/api/boards/${encodeURIComponent(BOARD)}/meta`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ groupIds: [] }),
-    });
+    /* choosing another row replaces the membership in one PATCH and closes it */
+    await cdp.evaluate(`(() => {
+      const row = document.querySelector('.card[data-slug="${BOARD}"] .group-menu input[value="${groupTwo.id}"]');
+      row.click();
+    })()`);
+    await cdp.waitFor(
+      `!document.querySelector('.card[data-slug="${BOARD}"] .group-menu') || document.querySelector('.card[data-slug="${BOARD}"] .group-menu').hidden`,
+      { label: "menu closed after choosing", timeout: 6000 },
+    ).catch(() => null);
+    await cdp.waitFor(
+      `document.querySelectorAll('.card[data-slug="${BOARD}"]').length === 1 && !!document.querySelector('.board-section[data-group="${groupTwo.id}"] .card[data-slug="${BOARD}"]')`,
+      { label: "the board moved to the chosen group", timeout: 8000 },
+    );
+    const afterMove = await untilMeta((body) => body.groupId === groupTwo.id, "groupTwo stored");
+    check(
+      "choosing a group stores exactly that one id",
+      JSON.stringify(afterMove.groupIds) === JSON.stringify([groupTwo.id]),
+      JSON.stringify(afterMove),
+    );
+    const movedLabel = await cdp.evaluate(`document.querySelector('.card[data-slug="${BOARD}"] .card-group .lbl').textContent.trim()`);
+    check("the card names its new group", movedLabel === `e2e-b-${groupTag}`, movedLabel);
+    const menuAfter = await cdp.evaluate(`document.querySelector('.card[data-slug="${BOARD}"] .group-menu').hidden`);
+    check("the popover closes once the choice is saved", menuAfter === true, String(menuAfter));
+
+    /* ไม่มีหมวด is a row like any other: it sends groupId: null */
+    await cdp.click(`.card[data-slug="${BOARD}"] .card-group`);
+    await cdp.waitFor(
+      `!document.querySelector('.card[data-slug="${BOARD}"] .group-menu').hidden`,
+      { label: "group menu reopened" },
+    );
+    await cdp.evaluate(`(() => {
+      document.querySelector('.card[data-slug="${BOARD}"] .group-menu input[value=""]').click();
+    })()`);
+    await cdp.waitFor(
+      `!!document.querySelector('.board-section[data-group="__none__"] .card[data-slug="${BOARD}"]')`,
+      { label: "the board left its group", timeout: 8000 },
+    );
+    const afterClear = await untilMeta((body) => body.groupId === null, "the group cleared");
+    check(
+      "ไม่มีหมวด clears the membership for good",
+      JSON.stringify(afterClear.groupIds) === JSON.stringify([]),
+      JSON.stringify(afterClear),
+    );
+    const noneLabel = await cdp.evaluate(`document.querySelector('.board-section[data-group="__none__"] .card[data-slug="${BOARD}"] .card-group .lbl').textContent.trim()`);
+    check("the ungrouped card reads ไม่มีหมวด", noneLabel === "ไม่มีหมวด", noneLabel);
     await dropGroups();
 
     await cdp.viewport(393, 852, true);

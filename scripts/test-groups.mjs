@@ -13,7 +13,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { after, before, test } from "node:test";
 import { tmpdir } from "node:os";
@@ -240,9 +240,9 @@ test("groups API", async (t) => {
       groupIds: [ids.groupA],
       roomId: defaultRoom,
     });
+    // one key holds the membership now: no groupIds array on disk
     assert.deepEqual(await savedMeta(ids.board), {
       title: "Board in a group",
-      groupIds: [ids.groupA],
       groupId: ids.groupA,
       roomId: defaultRoom,
     });
@@ -264,7 +264,6 @@ test("groups API", async (t) => {
     assert.equal(res.body.title, "Renamed, still filed");
     assert.deepEqual(await savedMeta(ids.board), {
       title: "Renamed, still filed",
-      groupIds: [ids.groupA],
       groupId: ids.groupA,
       roomId: defaultRoom,
     });
@@ -279,7 +278,6 @@ test("groups API", async (t) => {
     // refused writes change nothing
     assert.deepEqual(await savedMeta(ids.board), {
       title: "Renamed, still filed",
-      groupIds: [ids.groupA],
       groupId: ids.groupA,
       roomId: defaultRoom,
     });
@@ -290,7 +288,6 @@ test("groups API", async (t) => {
     assert.equal(res.status, 200);
     assert.deepEqual(await savedMeta(ids.board), {
       title: "Renamed, still filed",
-      groupIds: [],
       groupId: null,
       roomId: defaultRoom,
     });
@@ -316,7 +313,6 @@ test("groups API", async (t) => {
     // only groupId changes: the title (and any other key) stays untouched
     assert.deepEqual(await savedMeta(ids.board), {
       title: "Renamed, still filed",
-      groupIds: [],
       groupId: null,
       roomId: defaultRoom,
     });
@@ -351,14 +347,14 @@ test("groups API", async (t) => {
   });
 });
 
-/* ----------------------------------------------------------------- multi */
+/* ------------------------------------------------------------ single group */
 
 /*
- * One board, several หมวดหมู่. Every check below drives the real HTTP API; the
+ * One board, one หมวดหมู่. Every check below drives the real HTTP API; the
  * sidecar and the list endpoint are re-read each time so a shape change cannot
  * hide behind a cached response.
  */
-test("a board can live in several groups", async (t) => {
+test("a board lives in one group", async (t) => {
   const ids = { a: "", b: "", one: "", two: "" };
 
   /** Board as `/api/boards` reports it (the shape the catalogue renders). */
@@ -372,15 +368,15 @@ test("a board can live in several groups", async (t) => {
   };
 
   await t.test("setup — two groups, two boards", async () => {
-    ids.a = (await call("/api/groups", { method: "POST", body: { name: "Multi A" } })).body.group.id;
-    ids.b = (await call("/api/groups", { method: "POST", body: { name: "Multi B", color: "teal" } })).body.group.id;
-    ids.one = await newBoard("multi-one");
-    ids.two = await newBoard("multi-two");
+    ids.a = (await call("/api/groups", { method: "POST", body: { name: "Single A" } })).body.group.id;
+    ids.b = (await call("/api/groups", { method: "POST", body: { name: "Single B", color: "teal" } })).body.group.id;
+    ids.one = await newBoard("single-one");
+    ids.two = await newBoard("single-two");
     assert.match(ids.a, /^grp_[0-9a-f]{8}$/);
     assert.notEqual(ids.a, ids.b);
   });
 
-  await t.test("a fresh board has groupIds: [] and groupId: null", async () => {
+  await t.test("a fresh board has groupId: null and groupIds: []", async () => {
     const board = await listed(ids.one);
     assert.deepEqual(board.groupIds, []);
     assert.equal(board.groupId, null);
@@ -394,166 +390,301 @@ test("a board can live in several groups", async (t) => {
     assert.equal(scene.body.type, "excalidraw");
   });
 
-  await t.test("PATCH { groupIds: [A, B] } files the board in both groups", async () => {
-    const res = await patchMeta(ids.one, { groupIds: [ids.a, ids.b] });
+  await t.test("PATCH { groupId } files the board in exactly that group", async () => {
+    const res = await patchMeta(ids.one, { groupId: ids.a });
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body.groupIds, [ids.a, ids.b]);
-    assert.equal(res.body.groupId, ids.a, "groupId mirrors the first membership");
+    assert.equal(res.body.groupId, ids.a);
+    assert.deepEqual(res.body.groupIds, [ids.a], "groupIds mirrors the one membership for older cards");
 
-    // one request, both groups counted once each
     const board = await listed(ids.one);
-    assert.deepEqual(board.groupIds, [ids.a, ids.b]);
     assert.equal(board.groupId, ids.a);
+    assert.deepEqual(board.groupIds, [ids.a]);
     assert.equal(await countOf(ids.a), 1);
-    assert.equal(await countOf(ids.b), 1);
+    assert.equal(await countOf(ids.b), 0);
 
-    // the meta endpoint carries the list too (the scene document does not)
-    assert.deepEqual((await call(`/api/boards/${encodeURIComponent(ids.one)}/meta`)).body.groupIds, [ids.a, ids.b]);
+    // the meta endpoint carries it too (the scene document does not)
+    assert.equal((await call(`/api/boards/${encodeURIComponent(ids.one)}/meta`)).body.groupId, ids.a);
     assert.equal("groupIds" in (await call(`/api/boards/${encodeURIComponent(ids.one)}`)).body, false);
 
-    // on disk both keys are written together
-    const saved = await savedMeta(ids.one);
-    assert.deepEqual(saved.groupIds, [ids.a, ids.b]);
-    assert.equal(saved.groupId, ids.a);
+    // on disk a single key, no array left behind
+    assert.deepEqual(await savedMeta(ids.one), { groupId: ids.a, roomId: defaultRoom });
   });
 
-  await t.test("a second board joins only A — A counts 2, B counts 1", async () => {
-    assert.equal((await patchMeta(ids.two, { groupIds: [ids.a] })).status, 200);
-    assert.equal(await countOf(ids.a), 2);
-    assert.equal(await countOf(ids.b), 1);
-    assert.deepEqual((await listed(ids.two)).groupIds, [ids.a]);
-  });
-
-  await t.test("duplicate ids collapse onto their first slot, order kept", async () => {
-    const res = await patchMeta(ids.two, { groupIds: [ids.b, ids.a, ids.b] });
+  await t.test("PATCH { groupId: B } replaces A — a board never holds two", async () => {
+    const res = await patchMeta(ids.one, { groupId: ids.b });
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body.groupIds, [ids.b, ids.a]);
     assert.equal(res.body.groupId, ids.b);
-    assert.deepEqual((await listed(ids.two)).groupIds, [ids.b, ids.a]);
-    // the duplicate collapsed, so B did not gain a phantom second board: it
-    // holds board one and board two, exactly like A does
-    assert.equal(await countOf(ids.a), 2);
-    assert.equal(await countOf(ids.b), 2);
-  });
-
-  await t.test("PATCH { groupIds: [] } clears both fields", async () => {
-    const res = await patchMeta(ids.two, { groupIds: [] });
-    assert.equal(res.status, 200);
-    assert.deepEqual(res.body.groupIds, []);
-    assert.equal(res.body.groupId, null);
-    const board = await listed(ids.two);
-    assert.deepEqual(board.groupIds, []);
-    assert.equal(board.groupId, null);
-    const meta = await call(`/api/boards/${encodeURIComponent(ids.two)}/meta`);
-    assert.equal(meta.body.groupId, null);
-    assert.equal(await countOf(ids.a), 1);
-    assert.equal(await countOf(ids.b), 1);
-  });
-
-  await t.test("legacy PATCH { groupId } replaces the list, it never appends", async () => {
-    assert.equal((await patchMeta(ids.two, { groupIds: [ids.a] })).status, 200);
-    const res = await patchMeta(ids.two, { groupId: ids.b });
-    assert.equal(res.status, 200);
     assert.deepEqual(res.body.groupIds, [ids.b], "A must be gone, not kept next to B");
-    assert.equal(res.body.groupId, ids.b);
-    assert.deepEqual((await listed(ids.two)).groupIds, [ids.b]);
-    assert.deepEqual((await savedMeta(ids.two)).groupIds, [ids.b]);
-    // two left A for B, so A is down to board one and B has board one + two
+    assert.equal(await countOf(ids.a), 0);
+    assert.equal(await countOf(ids.b), 1);
+    assert.deepEqual(await savedMeta(ids.one), { groupId: ids.b, roomId: defaultRoom });
+  });
+
+  await t.test("the older { groupIds: [id] } shape still works", async () => {
+    const res = await patchMeta(ids.two, { groupIds: [ids.a] });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.groupId, ids.a);
+    assert.deepEqual(await savedMeta(ids.two), { groupId: ids.a, roomId: defaultRoom });
     assert.equal(await countOf(ids.a), 1);
-    assert.equal(await countOf(ids.b), 2);
+    assert.equal(await countOf(ids.b), 1);
+  });
+
+  await t.test("two ids are refused — 400 and nothing changes", async () => {
+    const res = await patchMeta(ids.one, { groupIds: [ids.a, ids.b] });
+    assert.equal(res.status, 400);
+    assert.equal(res.body.error, 'a board holds one group: send at most one id in "groupIds"');
+    assert.equal((await listed(ids.one)).groupId, ids.b, "B is still the board's group");
+    assert.deepEqual(await savedMeta(ids.one), { groupId: ids.b, roomId: defaultRoom });
+    // the duplicate spelling of one id is still one id
+    const dup = await patchMeta(ids.one, { groupIds: [ids.a, ids.a] });
+    assert.equal(dup.status, 400);
+  });
+
+  await t.test("PATCH { groupIds: [] } and { groupId: null } both clear it", async () => {
+    let res = await patchMeta(ids.two, { groupIds: [] });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.groupId, null);
+    assert.deepEqual(res.body.groupIds, []);
+    assert.equal((await listed(ids.two)).groupId, null);
+    assert.deepEqual(await savedMeta(ids.two), { groupId: null, roomId: defaultRoom });
+
+    assert.equal((await patchMeta(ids.two, { groupId: ids.a })).status, 200);
+    res = await patchMeta(ids.two, { groupId: null });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.groupId, null);
+    assert.equal(await countOf(ids.a), 0, "neither board is in A any more");
   });
 
   await t.test("an unknown id is a 404 and changes nothing", async () => {
-    const res = await patchMeta(ids.two, { groupIds: ["grp_nope"] });
-    assert.equal(res.status, 404);
-    assert.equal(res.body.error, "group not found: grp_nope");
-    // the refused call left the membership exactly as it was
-    assert.deepEqual((await listed(ids.two)).groupIds, [ids.b]);
-    assert.deepEqual((await savedMeta(ids.two)).groupIds, [ids.b]);
+    const res = await patchMeta(ids.two, { groupId: "grp_nope" });
+    assert.equal(res.status, 400, "not a well-formed id: refused before it is looked up");
+    const unknown = await patchMeta(ids.two, { groupId: "grp_deadbeef" });
+    assert.equal(unknown.status, 404);
+    assert.equal(unknown.body.error, "group not found: grp_deadbeef");
+    const arrayUnknown = await patchMeta(ids.two, { groupIds: ["grp_deadbeef"] });
+    assert.equal(arrayUnknown.status, 404);
+    assert.equal((await listed(ids.two)).groupId, null);
   });
 
   await t.test("bad bodies are 400 and change nothing", async () => {
-    assert.equal((await patchMeta(ids.two, { groupIds: "A" })).status, 400);
-    assert.equal((await patchMeta(ids.two, { groupIds: [42] })).status, 400);
-    assert.equal((await patchMeta(ids.two, { groupIds: [""] })).status, 400);
+    assert.equal((await patchMeta(ids.one, { groupIds: "A" })).status, 400);
+    assert.equal((await patchMeta(ids.one, { groupIds: [42] })).status, 400);
+    assert.equal((await patchMeta(ids.one, { groupId: 42 })).status, 400);
 
-    const both = await patchMeta(ids.two, { groupIds: [ids.a], groupId: ids.b });
+    const both = await patchMeta(ids.one, { groupIds: [ids.a], groupId: ids.b });
     assert.equal(both.status, 400);
     assert.equal(both.body.error, "send either groupIds or groupId");
 
-    const arrayMessage = await patchMeta(ids.two, { groupIds: "A" });
+    const arrayMessage = await patchMeta(ids.one, { groupIds: "A" });
     assert.equal(arrayMessage.body.error, 'expected "groupIds" to be an array of strings');
 
-    assert.deepEqual((await listed(ids.two)).groupIds, [ids.b]);
-    assert.deepEqual((await savedMeta(ids.two)).groupIds, [ids.b]);
+    assert.equal((await listed(ids.one)).groupId, ids.b);
+    assert.deepEqual(await savedMeta(ids.one), { groupId: ids.b, roomId: defaultRoom });
   });
 
-  await t.test("21 ids is a 400, 20 is still fine", async () => {
-    const many = Array.from({ length: 21 }, () => ids.a);
-    assert.equal((await patchMeta(ids.two, { groupIds: many })).status, 400);
-    // 20 slots that dedupe to one id are legal
-    const twenty = Array.from({ length: 20 }, () => ids.a);
-    const ok = await patchMeta(ids.two, { groupIds: twenty });
-    assert.equal(ok.status, 200);
-    assert.deepEqual(ok.body.groupIds, [ids.a]);
-  });
-
-  await t.test("deleting B strips only B, A stays — moved counts the board", async () => {
-    assert.equal((await patchMeta(ids.one, { groupIds: [ids.a, ids.b] })).status, 200);
-    assert.equal((await patchMeta(ids.two, { groupIds: [ids.a] })).status, 200);
+  await t.test("deleting a group moves its boards to ไม่มีหมวดหมู่", async () => {
+    assert.equal((await patchMeta(ids.one, { groupId: ids.b })).status, 200);
+    assert.equal((await patchMeta(ids.two, { groupId: ids.b })).status, 200);
 
     const res = await call(`/api/groups/${ids.b}`, { method: "DELETE" });
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body, { deleted: ids.b, moved: 1 }, "only board one changed");
+    assert.deepEqual(res.body, { deleted: ids.b, moved: 2 }, "both boards were filed under B");
 
-    const board = await listed(ids.one);
-    assert.deepEqual(board.groupIds, [ids.a]);
-    assert.equal(board.groupId, ids.a);
-    const saved = await savedMeta(ids.one);
-    assert.deepEqual(saved.groupIds, [ids.a]);
-    assert.equal(saved.groupId, ids.a);
-    assert.ok(!JSON.stringify(saved).includes(ids.b), "the dead id must not stay in the sidecar");
-
-    // the other board never had B and is untouched
-    assert.deepEqual((await listed(ids.two)).groupIds, [ids.a]);
+    for (const id of [ids.one, ids.two]) {
+      const board = await listed(id);
+      assert.equal(board.groupId, null);
+      assert.deepEqual(board.groupIds, []);
+      const saved = await savedMeta(id);
+      assert.deepEqual(saved, { groupId: null, roomId: defaultRoom });
+      assert.ok(!JSON.stringify(saved).includes(ids.b), "the dead id must not stay in the sidecar");
+    }
 
     // nothing anywhere still mentions the dead group
     const listedIds = (await call("/api/boards")).body.boards.flatMap((entry) => entry.groupIds);
     assert.ok(!listedIds.includes(ids.b), `dead id leaked into /api/boards: ${JSON.stringify(listedIds)}`);
-    const groupIds = (await call("/api/groups")).body.groups.map((group) => group.id);
-    assert.ok(!groupIds.includes(ids.b));
+    assert.ok(!(await call("/api/groups")).body.groups.some((group) => group.id === ids.b));
   });
 
-  await t.test("a hand-written { groupId } sidecar reads as a list and is rewritten", async () => {
+  await t.test("a hand-written { groupId } sidecar is read and kept as is", async () => {
     const id = await newBoard("hand-written");
     await writeFile(join(dataDir, id, "meta.json"), `${JSON.stringify({ groupId: ids.a }, null, 2)}\n`);
 
     const board = await listed(id);
     assert.equal(board.groupId, ids.a);
-    assert.deepEqual(board.groupIds, [ids.a], "the legacy single id reads as a one-item list");
+    assert.deepEqual(board.groupIds, [ids.a]);
 
     const res = await patchMeta(id, { title: "Legacy sidecar" });
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body.groupIds, [ids.a]);
-    const saved = await savedMeta(id);
-    assert.deepEqual(saved, { title: "Legacy sidecar", groupIds: [ids.a], groupId: ids.a, roomId: defaultRoom });
+    assert.equal(res.body.groupId, ids.a);
+    assert.deepEqual(await savedMeta(id), { title: "Legacy sidecar", groupId: ids.a, roomId: defaultRoom });
   });
 
-  await t.test("a dead id in the array is dropped on read and never written back", async () => {
-    const id = await newBoard("stale-sidecar");
+  await t.test("a hand-written { groupIds: [...] } sidecar keeps its first live id", async () => {
+    const id = await newBoard("array-sidecar");
     await writeFile(
       join(dataDir, id, "meta.json"),
-      `${JSON.stringify({ title: "Stale", groupIds: ["grp_deadbeef", ids.a] }, null, 2)}\n`,
+      `${JSON.stringify({ title: "Array", groupIds: ["grp_deadbeef", ids.a] }, null, 2)}\n`,
     );
 
     const board = await listed(id);
-    assert.deepEqual(board.groupIds, [ids.a], "unknown ids disappear when read");
-    assert.equal(board.groupId, ids.a);
+    assert.equal(board.groupId, ids.a, "the first id that still exists wins");
+    assert.deepEqual(board.groupIds, [ids.a]);
+
+    // the next write rewrites the sidecar in the one-group shape
+    assert.equal((await patchMeta(id, { title: "Array, rewritten" })).status, 200);
+    const saved = await savedMeta(id);
+    assert.deepEqual(saved, { title: "Array, rewritten", groupId: ids.a, roomId: defaultRoom });
+    assert.ok(!JSON.stringify(saved).includes("grp_deadbeef"), "the stale id must not come back on disk");
+    assert.ok(!JSON.stringify(saved).includes("groupIds"), "the array shape is gone after a write");
+  });
+
+  await t.test("a sidecar of only dead ids reads as no group", async () => {
+    const id = await newBoard("stale-sidecar");
+    await writeFile(
+      join(dataDir, id, "meta.json"),
+      `${JSON.stringify({ title: "Stale", groupIds: ["grp_deadbeef"], groupId: "grp_feedface" }, null, 2)}\n`,
+    );
+
+    const board = await listed(id);
+    assert.equal(board.groupId, null);
+    assert.deepEqual(board.groupIds, []);
 
     assert.equal((await patchMeta(id, { title: "Stale, rewritten" })).status, 200);
     const saved = await savedMeta(id);
-    assert.deepEqual(saved.groupIds, [ids.a]);
-    assert.equal(saved.groupId, ids.a);
-    assert.ok(!JSON.stringify(saved).includes("grp_deadbeef"), "the stale id must not come back on disk");
+    assert.deepEqual(saved, { title: "Stale, rewritten", roomId: defaultRoom });
   });
+});
+
+/* ---------------------------------------------------------------- migration */
+
+/*
+ * The many-to-many release wrote `groupIds: [...]` into sidecars. Booting the
+ * single-group server must trim each board to the one group it keeps, say so in
+ * one line, and touch nothing on the second boot.
+ */
+test("boot migration trims many-to-many sidecars", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "boards-groups-migrate-"));
+  const groupA = "grp_aaaaaaaa";
+  const groupB = "grp_bbbbbbbb";
+  const written = {};
+
+  const start = async () => {
+    const port = await freePort();
+    const logs = [];
+    const child = spawn(process.execPath, [SERVER], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        DATA_DIR: dir,
+        APP_DIR: join(dir, "app"),
+        GALLERY_DIR: join(dir, "gallery"),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stdout.on("data", (chunk) => logs.push(chunk.toString()));
+    child.stderr.on("data", (chunk) => logs.push(chunk.toString()));
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 80; i += 1) {
+      try {
+        if ((await fetch(`${base}/api/health`)).ok) return { child, base, logs };
+      } catch {
+        /* not listening yet */
+      }
+      await sleep(100);
+    }
+    throw new Error(`server did not start:\n${logs.join("")}`);
+  };
+
+  const stop = async (child) => {
+    if (!child || child.exitCode !== null) return;
+    child.kill("SIGTERM");
+    await Promise.race([new Promise((ok) => child.once("exit", ok)), sleep(2000)]);
+    if (child.exitCode === null) child.kill("SIGKILL");
+  };
+
+  try {
+    // two boards written by the many-to-many release, one already canonical
+    await mkdir(join(dir, "alpha"), { recursive: true });
+    await writeFile(join(dir, "alpha", "scene.excalidraw"), '{"type":"excalidraw","elements":[]}');
+    await writeFile(
+      join(dir, "alpha", "meta.json"),
+      `${JSON.stringify({ title: "Alpha", subtitle: "many", tags: ["t"], groupIds: [groupA, groupB] }, null, 2)}\n`,
+    );
+    await mkdir(join(dir, "beta"), { recursive: true });
+    await writeFile(join(dir, "beta", "scene.excalidraw"), '{"type":"excalidraw","elements":[]}');
+    await writeFile(
+      join(dir, "beta", "meta.json"),
+      `${JSON.stringify({ title: "Beta", groupIds: ["grp_deadbeef", groupB] }, null, 2)}\n`,
+    );
+    await mkdir(join(dir, "gamma"), { recursive: true });
+    await writeFile(join(dir, "gamma", "scene.excalidraw"), '{"type":"excalidraw","elements":[]}');
+    await writeFile(join(dir, "gamma", "meta.json"), `${JSON.stringify({ title: "Gamma", groupId: groupA }, null, 2)}\n`);
+    await writeFile(
+      join(dir, ".groups.json"),
+      `${JSON.stringify(
+        {
+          version: 1,
+          groups: [
+            { id: groupA, name: "Migrate A", color: "violet", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" },
+            { id: groupB, name: "Migrate B", color: "blue", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" },
+          ],
+        },
+        null,
+        2,
+      )}\n`,
+    );
+
+    const first = await start();
+    try {
+      const rooms = await (await fetch(`${first.base}/api/rooms`)).json();
+      const roomId = rooms.rooms[0]?.id || null;
+      assert.ok(roomId, "the default room exists");
+
+      const alpha = JSON.parse(await readFile(join(dir, "alpha", "meta.json"), "utf8"));
+      assert.deepEqual(alpha, { title: "Alpha", subtitle: "many", tags: ["t"], roomId, groupId: groupA });
+      assert.ok(!("groupIds" in alpha), "the array is gone");
+
+      const beta = JSON.parse(await readFile(join(dir, "beta", "meta.json"), "utf8"));
+      assert.deepEqual(beta, { title: "Beta", roomId, groupId: groupB }, "the dead id is dropped");
+
+      // a sidecar that was already canonical keeps its group (only the room
+      // migration, which runs first, adds the room to it)
+      const gamma = JSON.parse(await readFile(join(dir, "gamma", "meta.json"), "utf8"));
+      assert.deepEqual(gamma, { title: "Gamma", groupId: groupA, roomId });
+
+      // what the API reports agrees with the files
+      const boards = (await (await fetch(`${first.base}/api/boards`)).json()).boards;
+      assert.equal(boards.find((board) => board.id === "alpha").groupId, groupA);
+      assert.equal(boards.find((board) => board.id === "beta").groupId, groupB);
+      assert.equal(boards.find((board) => board.id === "gamma").groupId, groupA);
+      const counts = (await (await fetch(`${first.base}/api/groups`)).json()).groups;
+      assert.equal(counts.find((group) => group.id === groupA).count, 2);
+      assert.equal(counts.find((group) => group.id === groupB).count, 1);
+
+      await sleep(150); // let the log line reach the pipe
+      const firstLog = first.logs.join("");
+      assert.match(firstLog, /groups: one group per board — trimmed 2 board\(s\)/);
+
+      written.alpha = await readFile(join(dir, "alpha", "meta.json"), "utf8");
+      written.beta = await readFile(join(dir, "beta", "meta.json"), "utf8");
+      written.gamma = await readFile(join(dir, "gamma", "meta.json"), "utf8");
+    } finally {
+      await stop(first.child);
+    }
+
+    // second boot: nothing left to trim, so nothing is written and nothing is logged
+    const second = await start();
+    try {
+      assert.equal(await readFile(join(dir, "alpha", "meta.json"), "utf8"), written.alpha);
+      assert.equal(await readFile(join(dir, "beta", "meta.json"), "utf8"), written.beta);
+      assert.equal(await readFile(join(dir, "gamma", "meta.json"), "utf8"), written.gamma);
+      await sleep(150);
+      assert.doesNotMatch(second.logs.join(""), /one group per board/);
+    } finally {
+      await stop(second.child);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

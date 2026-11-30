@@ -206,7 +206,7 @@ async function seed(dataDir) {
         title: board.title,
         subtitle: "",
         tags: ["probe"],
-        groupIds: [GROUPS[board.group].id],
+        // one group per board: the single key the server writes too
         groupId: GROUPS[board.group].id,
       }),
     );
@@ -372,10 +372,13 @@ function serve(siteDir, dataDir, port, state = { boards: "ok", groups: "ok" }) {
     if (metaPath && req.method === "PATCH") {
       const slug = metaPath[1];
       const body = await bodyOf(req);
+      // one group per board: the older array shape carries 0 or 1 id
       const groupIds =
         body && Array.isArray(body.groupIds)
-          ? body.groupIds.filter((id) => typeof id === "string" && id)
-          : [];
+          ? body.groupIds.filter((id) => typeof id === "string" && id).slice(0, 1)
+          : body && typeof body.groupId === "string" && body.groupId
+            ? [body.groupId]
+            : [];
       if (state.missing.has(slug) || !manifest.boards.some((board) => board.id === slug)) {
         json(res, 404, { error: "unknown board" });
         return;
@@ -1750,10 +1753,10 @@ async function measureToast(page, timing) {
   check(gone === 200, "the toast test can hide a board from the stub", String(gone));
   await page.eval('document.querySelector(".card .card-group").click()');
   await sleep(180);
-  const menu = await page.eval('!!document.querySelector(".card .group-menu input[type=checkbox]")');
+  const menu = await page.eval('!!document.querySelector(".card .group-menu input[type=radio]")');
   check(menu, "the group menu opens for the toast test");
   if (!menu) return;
-  await page.eval('document.querySelector(".card .group-menu input[type=checkbox]").click()');
+  await page.eval('document.querySelector(".card .group-menu input[type=radio]").click()');
   let seen = null;
   for (let i = 0; i < 30 && !seen; i += 1) {
     const state = await page.eval(TOAST);
@@ -2127,12 +2130,14 @@ async function measureFirstGroup(page, zeroBase, zero, width, theme, folded) {
   await waitForNode(() => zero.groupList.length === 1, "the card-flow POST /api/groups");
   const createdId = zero.groupList[0].id;
   const cardSelector = `.board-section[data-group="${createdId}"] .card[data-slug="${pickBefore.slug}"]`;
+  // assigning the new หมวด closes the popover by design: the board is filed and
+  // the card says so, so the landing is a card in the section with a closed menu
   await waitForPage(
     page,
     `(() => {
       const card = document.querySelector(${JSON.stringify(cardSelector)});
       const menu = card && card.querySelector(".group-menu");
-      return !!card && !!menu && !menu.hidden;
+      return !!card && !!menu && menu.hidden;
     })()`,
     "the board filed into the new section",
   );
@@ -2147,7 +2152,7 @@ async function measureFirstGroup(page, zeroBase, zero, width, theme, folded) {
       label: pick ? pick.querySelector(".lbl").textContent : "",
       menuOpen: !!menu && !menu.hidden,
       checked: menu
-        ? [...menu.querySelectorAll("input[type=checkbox]")].filter((box) => box.checked).map((box) => box.value)
+        ? [...menu.querySelectorAll("input[type=radio]")].filter((box) => box.checked).map((box) => box.value)
         : [],
       noReload: window.__probeNoReload === 1,
       toggleShown: !document.getElementById("bar-toggle").hidden,
@@ -2166,7 +2171,7 @@ async function measureFirstGroup(page, zeroBase, zero, width, theme, folded) {
     `${tag}: assigning works — the card sits under the new group, ticked`,
     `${assigned.label} · [${assigned.checked.join(", ")}]`,
   );
-  check(assigned.menuOpen, `${tag}: the popover stays open on the new membership`);
+  check(!assigned.menuOpen, `${tag}: the popover closes once the new หมวด holds the board`);
   check(
     assigned.sections.includes(createdId) && assigned.sections.includes("__none__") &&
       assigned.toggleShown,
@@ -2521,7 +2526,6 @@ async function seedBento(dataDir, mix, count) {
         title: `กระดาน ${index + 1}`,
         subtitle: "",
         tags: ["bento"],
-        groupIds: group ? [group.id] : [],
         groupId: group ? group.id : null,
       }),
     );

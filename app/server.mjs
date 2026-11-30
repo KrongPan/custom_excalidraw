@@ -986,18 +986,18 @@ async function stampMetaActor(id, actor, { created = false } = {}) {
 
 /*
  * `gallery/scenes/<id>/meta.json` is an optional sidecar:
- * { title, subtitle, tags, groupIds, groupId }. It holds the board's display
- * name and the หมวดหมู่ it is filed under while the scene file stays a pure
- * Excalidraw document. A board can sit in several groups at once: `groupIds`
- * is the list, `groupId` is kept in sync as its first entry (null when empty)
- * so older code and hand-edits still see something sane.
+ * { title, subtitle, tags, groupId, roomId }. It holds the board's display
+ * name and the one หมวดหมู่ it is filed under while the scene file stays a pure
+ * Excalidraw document. A board belongs to at most one group; the older
+ * `groupIds` array is still read (its first live entry wins) so sidecars
+ * written by the many-to-many release keep working, and the boot migration
+ * trims them to one.
  * Missing, empty or broken sidecars all read as "no metadata".
  * A legacy `<id>.meta.json` next to the flat scene is read until the board is
  * migrated into its folder.
  */
 
 const META_TITLE_MAX = 120;
-const META_GROUPS_MAX = 20;
 
 async function readMeta(id) {
   for (const file of [metaPath(id), legacyMetaPath(id)]) {
@@ -1012,28 +1012,23 @@ async function readMeta(id) {
 }
 
 /**
- * The membership of one board as a list. `groupIds` is the stored form; the old
- * single `groupId` is still honoured for hand-written sidecars. Duplicates
- * collapse (first occurrence wins) and, when a live group set is given, ids
- * that no longer exist in `.groups.json` disappear on read — they are never
- * written back by the next patch.
+ * The one group of a board, or null. `groupId` is the stored form; a sidecar
+ * written by the many-to-many release still carries `groupIds`, and the first
+ * live entry of it wins. When a live group set is given, an id that no longer
+ * exists in `.groups.json` reads as "no group" — it is never written back by
+ * the next patch.
  */
 const isGroupId = (value) => typeof value === "string" && value.length > 0;
 
-function groupIdsOf(meta, live = null) {
-  const raw = Array.isArray(meta?.groupIds)
-    ? meta.groupIds.filter(isGroupId)
-    : isGroupId(meta?.groupId)
-      ? [meta.groupId]
-      : [];
-  const seen = new Set();
-  const out = [];
-  for (const id of raw) {
-    if (seen.has(id) || (live && !live.has(id))) continue;
-    seen.add(id);
-    out.push(id);
+function groupIdOf(meta, live = null) {
+  const raw = Array.isArray(meta?.groupIds) ? meta.groupIds.filter(isGroupId) : [];
+  if (raw.length) {
+    // the first id that still exists — a dead one in front does not shadow the rest
+    return live ? raw.find((id) => live.has(id)) || null : raw[0];
   }
-  return out;
+  const single = isGroupId(meta?.groupId) ? meta.groupId : null;
+  if (!single) return null;
+  return live && !live.has(single) ? null : single;
 }
 
 /** The ids `.groups.json` currently holds; membership is filtered against it. */
@@ -1044,24 +1039,23 @@ async function liveGroupIds() {
 
 /**
  * Public shape: the title always exists (falls back to the board id) and
- * `groupId` is always the first membership, so one field keeps working for
- * older clients. `groupIds` rides along whenever the board belongs to
- * something (and always on a membership write, so a clear echoes `[]`).
+ * `groupId` is the board's one group (or null). `groupIds` rides along as
+ * []/[id] so cards built by the many-to-many release and older clients keep
+ * reading a membership out of it.
  */
-function metaView(id, meta, { groupIds = groupIdsOf(meta), always = false, roomId } = {}) {
+function metaView(id, meta, { groupId = groupIdOf(meta), roomId } = {}) {
   // the room the board sits in, as the caller resolved it (the default room
   // stands in for a board whose meta.json predates rooms)
   const filed = typeof meta?.roomId === "string" ? meta.roomId.trim() : "";
-  const view = {
+  return {
     id,
     title: typeof meta?.title === "string" && meta.title ? meta.title : id,
     subtitle: typeof meta?.subtitle === "string" ? meta.subtitle : "",
     tags: Array.isArray(meta?.tags) ? meta.tags.map(String) : [],
-    groupId: groupIds[0] || null,
+    groupId: groupId || null,
+    groupIds: groupId ? [groupId] : [],
     roomId: roomId || (ROOM_ID_RE.test(filed) ? filed : null),
   };
-  if (groupIds.length || always) view.groupIds = groupIds;
-  return view;
 }
 
 async function apiMetaGet(res, req, id) {
@@ -1071,8 +1065,7 @@ async function apiMetaGet(res, req, id) {
     res,
     200,
     metaView(id, access.meta, {
-      groupIds: groupIdsOf(access.meta, await liveGroupIds()),
-      always: true,
+      groupId: groupIdOf(access.meta, await liveGroupIds()),
       roomId: access.room?.id,
     }),
   );
@@ -1093,7 +1086,7 @@ async function apiMetaPatch(res, req, id) {
     return fail(res, 400, "expected a JSON object");
   }
 
-  // one endpoint, independent keys: a rename does not touch the groups and a
+  // one endpoint, independent keys: a rename does not touch the group and a
   // membership write does not rename (unknown keys stay ignored, as before)
   const hasTitle = "title" in body;
   const hasGroupIds = "groupIds" in body;
@@ -1101,10 +1094,10 @@ async function apiMetaPatch(res, req, id) {
   const hasRoom = "roomId" in body;
   const hasMembership = hasGroupIds || hasGroupId;
   if (hasGroupIds && hasGroupId) return fail(res, 400, "send either groupIds or groupId");
-  // a move clears the groups: they belong to the room the board is leaving
-  if (hasRoom && hasMembership) return fail(res, 400, "a move clears the groups: send either roomId or groupIds");
+  // a move clears the group: it belongs to the room the board is leaving
+  if (hasRoom && hasMembership) return fail(res, 400, "a move clears the group: send either roomId or groupId");
   if (!hasTitle && !hasMembership && !hasRoom) {
-    return fail(res, 400, 'expected "title", "groupIds"/"groupId" or "roomId" to be set');
+    return fail(res, 400, 'expected "title", "groupId"/"groupIds" or "roomId" to be set');
   }
 
   let title = "";
@@ -1116,35 +1109,36 @@ async function apiMetaPatch(res, req, id) {
     }
   }
 
-  // groupIds: the complete list — [] ungroups, insertion order is kept and a
-  // repeated id collapses onto its first slot. Members are only checked for
+  // groupId: the board's whole membership — null (or "") ungroups it, a string
+  // files it in exactly that group. The array shape of the many-to-many
+  // release is still accepted while old clients are around, but it may hold at
+  // most one id: a board belongs to one group now. Members are only checked for
   // existence further down, under the group lock: "grp_nope" is an unknown id
   // (404), not a malformed one (400), which is what the UI toasts.
-  let wantedIds; // undefined = untouched, [] = ungrouped, [id, …] = exactly that
+  let wantedGroup; // undefined = untouched, null = ungrouped, "<id>" = exactly that
   if (hasGroupIds) {
     if (!Array.isArray(body.groupIds) || body.groupIds.some((id) => typeof id !== "string")) {
       return fail(res, 400, 'expected "groupIds" to be an array of strings');
     }
-    if (body.groupIds.length > META_GROUPS_MAX) {
-      return fail(res, 400, `"groupIds" holds more than ${META_GROUPS_MAX} ids`);
+    if (body.groupIds.length > 1) {
+      return fail(res, 400, "a board holds one group: send at most one id in \"groupIds\"");
     }
-    const ids = [];
-    for (const raw of body.groupIds) {
-      const wanted = raw.trim();
+    if (!body.groupIds.length) {
+      wantedGroup = null;
+    } else {
+      const wanted = body.groupIds[0].trim();
       if (!wanted) return fail(res, 400, 'expected "groupIds" to be an array of strings');
-      if (!ids.includes(wanted)) ids.push(wanted);
+      wantedGroup = wanted;
     }
-    wantedIds = ids;
   } else if (hasGroupId) {
-    // the old single-id shape still works: it replaces the whole list with one
-    // id (or clears it), it never appends to what the board already has
+    // the same key the UI sends: one id, or null to leave every group
     if (body.groupId === null) {
-      wantedIds = [];
+      wantedGroup = null;
     } else if (typeof body.groupId === "string") {
       const wanted = body.groupId.trim();
-      if (!wanted) wantedIds = [];
+      if (!wanted) wantedGroup = null;
       else if (!GROUP_ID_RE.test(wanted)) return fail(res, 400, "invalid group id");
-      else wantedIds = [wanted];
+      else wantedGroup = wanted;
     } else {
       return fail(res, 400, 'expected "groupId" to be a string or null');
     }
@@ -1175,16 +1169,14 @@ async function apiMetaPatch(res, req, id) {
       const current = await readMeta(id);
       const { rooms } = await readRoomStore();
       const currentRoom = roomOfMeta(rooms, current);
-      // an unrelated patch keeps the board where it is, but ids whose group is
-      // gone are filtered out here — a stale id is never written back
-      const nextIds = hasRoom ? [] : wantedIds ?? groupIdsOf(current, live);
-      if (!hasRoom) {
-        for (const wanted of nextIds) {
-          const group = groups.find((entry) => entry.id === wanted);
-          if (!group) return { missing: wanted };
-          // a board only ever holds groups of its own room
-          if (roomOfGroup(rooms, group)?.id !== currentRoom?.id) return { missing: wanted };
-        }
+      // an unrelated patch keeps the board where it is, but a group that is
+      // gone is filtered out here — a stale id is never written back
+      const nextGroup = hasRoom ? null : wantedGroup !== undefined ? wantedGroup : groupIdOf(current, live);
+      if (nextGroup) {
+        const group = groups.find((entry) => entry.id === nextGroup);
+        if (!group) return { missing: nextGroup };
+        // a board only ever holds a group of its own room
+        if (roomOfGroup(rooms, group)?.id !== currentRoom?.id) return { missing: nextGroup };
       }
 
       const next = {};
@@ -1192,16 +1184,11 @@ async function apiMetaPatch(res, req, id) {
       if (nextTitle) next.title = nextTitle;
       if (typeof current.subtitle === "string" && current.subtitle) next.subtitle = current.subtitle;
       if (Array.isArray(current.tags) && current.tags.length) next.tags = current.tags;
-      // both keys are written together so old code and hand-edits agree;
-      // `groupId` mirrors the first membership and null means "no group". A
+      // one key holds the membership. `groupIds` from the many-to-many release
+      // is dropped here, so a rewritten sidecar is already the single shape; a
       // title-only patch on an ungrouped board keeps its old sidecar shape.
-      if (nextIds.length) {
-        next.groupIds = nextIds;
-        next.groupId = nextIds[0];
-      } else if (hasMembership || hasRoom) {
-        next.groupIds = [];
-        next.groupId = null;
-      }
+      if (nextGroup) next.groupId = nextGroup;
+      else if (hasMembership || hasRoom) next.groupId = null;
       // the room is part of the sidecar like the groups: a move rewrites it,
       // everything else leaves the board where it was — and a sidecar that lost
       // its roomId (hand-edited, copied in) gets the room it is read as, so a
@@ -1227,7 +1214,7 @@ async function apiMetaPatch(res, req, id) {
 
       // nothing custom left: the sidecar goes away instead of holding `{}`
       const empty =
-        !next.title && !next.subtitle && !next.tags && !nextIds.length && !next.roomId && !createdBy && !updatedBy;
+        !next.title && !next.subtitle && !next.tags && !nextGroup && !next.roomId && !createdBy && !updatedBy;
       if (!empty) {
         await mkdir(boardDir(id), { recursive: true });
         await writeAtomic(metaPath(id), `${JSON.stringify(next, null, 2)}\n`);
@@ -1235,13 +1222,13 @@ async function apiMetaPatch(res, req, id) {
         await unlink(metaPath(id)).catch(() => {});
         await unlink(legacyMetaPath(id)).catch(() => {});
       }
-      return { meta: next, groupIds: nextIds, roomId: nextRoomId || null, moved: hasRoom };
+      return { meta: next, groupId: nextGroup, roomId: nextRoomId || null, moved: hasRoom };
     });
 
   const outcome = hasRoom ? await withRoomsLock(apply) : hasMembership ? await withGroupsLock(apply) : await apply();
   if (outcome?.missing !== undefined) return fail(res, 404, `group not found: ${outcome.missing}`);
 
-  const view = metaView(id, outcome.meta, { groupIds: outcome.groupIds, always: true, roomId: outcome.roomId });
+  const view = metaView(id, outcome.meta, { groupId: outcome.groupId, roomId: outcome.roomId });
   broadcast(id, { type: "meta", ...view });
   log("meta", id, view.title, outcome.moved ? `→ ${outcome.roomId}` : "");
   scheduleGalleryRebuild();
@@ -1257,10 +1244,9 @@ async function apiMetaPatch(res, req, id) {
  *   { "version": 1, "groups": [ { id, name, color, createdAt, updatedAt } ] }
  *
  * The file is optional — no file (or a broken one) simply means zero groups and
- * is never created by a read. Boards point at their groups through their own
- * meta.json (`groupIds`, with `groupId` kept as the first entry), so membership
- * lives with the board and this file only holds the taxonomy. Deleting a group
- * rewrites those sidecars to drop just that id.
+ * is never created by a read. A board points at its one group through its own
+ * meta.json (`groupId`), so membership lives with the board and this file only
+ * holds the taxonomy. Deleting a group rewrites those sidecars to drop it.
  */
 const GROUPS_FILE = join(DATA_DIR, ".groups.json");
 const GROUPS_VERSION = 1;
@@ -1338,16 +1324,15 @@ async function writeGroupStore(groups) {
 const sameGroupName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /**
- * How many boards include each group — one disk scan for the whole list. A
- * board filed under two groups counts once in each of them.
+ * How many boards sit in each group — one disk scan for the whole list. A board
+ * belongs to one group, so it counts once.
  */
 async function groupCounts() {
   const counts = new Map();
   const live = await liveGroupIds();
   for (const [id] of await listBoards()) {
-    for (const groupId of groupIdsOf(await readMeta(id), live)) {
-      counts.set(groupId, (counts.get(groupId) || 0) + 1);
-    }
+    const groupId = groupIdOf(await readMeta(id), live);
+    if (groupId) counts.set(groupId, (counts.get(groupId) || 0) + 1);
   }
   return counts;
 }
@@ -1538,23 +1523,22 @@ async function apiGroupDelete(res, req, id) {
     groups.splice(index, 1);
     await writeGroupStore(groups);
 
-    // Every board that includes the group loses just that id; its other groups
-    // stay. Only the membership keys are rewritten: title/subtitle/tags (and
-    // anything hand-added) stay exactly as they were.
+    // Every board filed under the group loses it and reads as ไม่มีหมวดหมู่.
+    // Only the membership key is rewritten: title/subtitle/tags (and anything
+    // hand-added) stay exactly as they were, and a leftover `groupIds` array
+    // from the many-to-many release goes with it.
     let moved = 0;
     for (const [boardId] of await listBoards()) {
       const meta = await readMeta(boardId);
-      if (!groupIdsOf(meta).includes(id)) continue;
+      if (groupIdOf(meta) !== id) continue;
       let cleared = false;
       await withBoardLock(boardId, async () => {
         await migrateLegacy(boardId);
         const current = await readMeta(boardId);
-        const before = groupIdsOf(current);
-        const kept = before.filter((groupId) => groupId !== id);
-        if (kept.length === before.length) return; // a concurrent patch already moved it
+        if (groupIdOf(current) !== id) return; // a concurrent patch already moved it
+        const { groupIds: _dropped, ...rest } = current;
         await mkdir(boardDir(boardId), { recursive: true });
-        const next = { ...current, groupIds: kept, groupId: kept[0] || null };
-        await writeAtomic(metaPath(boardId), `${JSON.stringify(next, null, 2)}\n`);
+        await writeAtomic(metaPath(boardId), `${JSON.stringify({ ...rest, groupId: null }, null, 2)}\n`);
         cleared = true;
       });
       if (cleared) moved += 1;
@@ -1988,14 +1972,15 @@ async function sceneMtime(slug) {
  */
 function plainCatalogueEntry(slug, meta, info, elements, roomId) {
   const title = typeof meta.title === "string" && meta.title.trim() ? meta.title : slug;
+  const groupId = groupIdOf(meta);
   return {
     id: slug,
     slug,
     title,
     subtitle: typeof meta.subtitle === "string" ? meta.subtitle : "",
     tags: Array.isArray(meta.tags) ? meta.tags : [],
-    groupId: isGroupId(meta.groupId) ? meta.groupId : null,
-    groupIds: groupIdsOf(meta),
+    groupId,
+    groupIds: groupId ? [groupId] : [],
     elements: elements ?? 0,
     frames: 0,
     width: 0,
@@ -2476,6 +2461,42 @@ async function migrateRooms() {
   );
 }
 
+/**
+ * One-time boot migration. The many-to-many release let a board sit in several
+ * groups at once; a board holds one group now. Every sidecar still written in
+ * the old shape (`groupIds`: [...]) is rewritten with the one group it keeps —
+ * its first entry that still exists — and with the `groupId` field alone. A
+ * board whose stored ids all vanished keeps no group, so it falls back to
+ * "ไม่มีหมวดหมู่" instead of dangling.
+ * Written sidecars no longer match, so a second boot does nothing, and only a
+ * boot that actually trimmed something logs.
+ */
+async function migrateBoardGroups() {
+  const live = await liveGroupIds();
+  let trimmed = 0;
+  for (const [id] of await listBoards()) {
+    try {
+      await migrateLegacy(id);
+      const meta = await readMeta(id);
+      const own = groupIdOf(meta, live);
+      // already the one-group shape with the one group it resolves to
+      if (!Object.hasOwn(meta, "groupIds") && (own ? meta.groupId === own : !Object.hasOwn(meta, "groupId"))) {
+        continue;
+      }
+      const next = { ...meta };
+      delete next.groupIds;
+      if (own) next.groupId = own;
+      else delete next.groupId;
+      await mkdir(boardDir(id), { recursive: true });
+      await writeAtomic(metaPath(id), `${JSON.stringify(next, null, 2)}\n`);
+      trimmed += 1;
+    } catch (error) {
+      log("group migration: could not trim board", id, error?.message);
+    }
+  }
+  if (trimmed) log(`groups: one group per board — trimmed ${trimmed} board(s)`);
+}
+
 /* ---------------------------------------------------------- catalogue sync */
 
 /**
@@ -2583,16 +2604,16 @@ async function apiList(res, req) {
       // a board of somebody else's room is not in this list, not even as a row
       if (visible && !(room ? visible.has(room.id) : isRoomAdmin(req.user))) continue;
       if (only !== undefined && room?.id !== only) continue;
-      const groupIds = groupIdsOf(meta, live);
+      const groupId = groupIdOf(meta, live);
       const elements = await countElements(id, path, info);
       boards.push({
         id,
         title: meta?.title ? String(meta.title) : id,
         subtitle: meta?.subtitle ? String(meta.subtitle) : "",
-        // groupId stays for older clients and mirrors the first membership;
-        // groupIds is always an array ([] = no group) so a card can render it
-        groupId: groupIds[0] || null,
-        groupIds,
+        // one group per board; groupIds stays as []/[id] so a card built by
+        // the many-to-many release still reads a membership out of it
+        groupId,
+        groupIds: groupId ? [groupId] : [],
         roomId: room?.id || null,
         bytes: info.size,
         updated: info.mtimeMs,
@@ -3344,6 +3365,8 @@ async function boot() {
   // rooms arrive with this release: the first boot files every board and group
   // it finds in the default room, so nothing turns invisible on the way up
   await migrateRooms().catch((error) => log("rooms migrate failed:", error?.message));
+  // a board keeps one group now: trim the sidecars the many-to-many release wrote
+  await migrateBoardGroups().catch((error) => log("group migrate failed:", error?.message));
   server.listen(PORT, "0.0.0.0", () => {
     log(`boards server on :${PORT}`);
     log(`data   ${DATA_DIR}`);

@@ -15,7 +15,7 @@ http://localhost:5001          # catalog + ตัวแก้ไข อยู่
 
 - กระดาน 1 ใบ = 1 โฟลเดอร์บนดิสก์ (`gallery/scenes/<id>/`) — ไม่มีฐานข้อมูล, ย้ายเครื่อง = คัดลอกโฟลเดอร์
 - หน้าแรกเป็น catalog การ์ดกระดาน พร้อมรูปพรีวิว, ช่องค้นหา (ชื่อ/คำอธิบาย/แท็ก) และปุ่ม `+ กระดานใหม่`
-- จัดหมวดหมู่กระดานได้ (ชื่อ + สี) — **ใบเดียวอยู่ได้หลายหมวด** และไปปรากฏใต้ทุกหมวด; ติ๊กเปลี่ยนหมวดได้จากเมนูบนการ์ด (ยิง PATCH ครั้งเดียวต่อการเปลี่ยน)
+- จัดหมวดหมู่กระดานได้ (ชื่อ + สี) — **หนึ่งกระดานอยู่ได้หมวดเดียว** จึงปรากฏใต้หมวดเดียวเสมอ (ไม่มีหมวด = อยู่ใต้ “ไม่มีหมวดหมู่”); เลือกหมวดใหม่จากเมนูบนการ์ด (ยิง PATCH ครั้งเดียวต่อการเปลี่ยนแล้วเมนูปิด)
 - แต่ละหมวดหุบ/กางได้ จำสถานะไว้ในเบราว์เซอร์; ค้นหาสลับกับ chip หมวดได้ (ผลคือส่วนตัดกัน)
 - **ห้อง (rooms)**: กระดานและหมวดถูกจัดเป็นห้อง — เห็นเฉพาะของห้องที่ตัวเองอยู่; พอเปิด `AUTH_MODE=header` ทุกทางเข้าถูกกรองด้วยห้องเดียวกัน (API, ดาวน์โหลด `/scenes/…`, รูปพรีวิว, หน้า `/b/<id>`, WebSocket) — กระดานของห้องอื่นตอบ `404` เหมือนไม่มีอยู่ ไม่ใช่ `403`
   - ห้อง `ทั่วไป` ตอน start ครั้งแรกเป็นห้องแบบ `everyone` — ทุกคนที่ล็อกอินเห็นหมด จึงไม่มีใครเสียกระดานเดิมตอนเปิดใช้ตัวตน; เปลี่ยนเป็นห้องธรรมดาได้ด้วย `PATCH {"everyone":false}`
@@ -306,7 +306,7 @@ networks:
 |---|---|---|
 | GET | `/api/health` | `{ ok: true, commit, date, dataDir }` — `commit`/`date` มาจากตอน build (ไม่ตั้ง = `"dev"`); ตอบเสมอแม้เปิด `AUTH_REQUIRED=1` |
 | GET | `/api/me` | `{id,name,email,roles,source}` ของผู้เรียก หรือ `{anonymous:true}` — ตอบเสมอแม้เปิด `AUTH_REQUIRED=1` |
-| GET | `/api/boards` | `{boards:[{id,title,subtitle,groupId,groupIds,roomId,bytes,updated,elements}]}` (`groupIds` = หมวดทั้งหมดของกระดาน, `roomId` = ห้อง) — `?room=<id>` กรองเฉพาะห้องนั้น (ห้องที่มองไม่เห็น 404, id ผิดรูปแบบ 400); ไม่ส่ง `?room=` = ทุกห้องที่เห็น |
+| GET | `/api/boards` | `{boards:[{id,title,subtitle,groupId,groupIds,roomId,bytes,updated,elements}]}` (`groupId` = หมวดเดียวของกระดาน หรือ `null`, `groupIds` = `[]`/`[groupId]` ไว้ให้การ์ดรุ่นเก่าอ่าน, `roomId` = ห้อง) — `?room=<id>` กรองเฉพาะห้องนั้น (ห้องที่มองไม่เห็น 404, id ผิดรูปแบบ 400); ไม่ส่ง `?room=` = ทุกห้องที่เห็น |
 | POST | `/api/boards` | สร้างใหม่ body `{"name":"...","roomId":"..."}` คืน `{id, scene, roomId}` — ไม่ส่ง `roomId` = ห้อง `everyone` ตั้งต้น (ถ้าอยู่); ห้องที่มองไม่เห็น 403 |
 | GET | `/api/boards/:id` | scene เต็ม |
 | PUT | `/api/boards/:id` | เขียนทับ (validate `type === "excalidraw"`, `elements` เป็น array) |
@@ -314,13 +314,13 @@ networks:
 | GET | `/api/boards/:id/history/changes/:name` | เนื้อ scene ใน snapshot (แตก gzip ให้แล้ว); ชื่อผิดรูปแบบ 400, ไม่พบไฟล์ 404 |
 | GET | `/api/boards/:id/history/daily/:name` | เหมือนข้างบน แต่ของชั้น `daily` |
 | POST | `/api/boards/:id/history/restore` | body `{"tier":"changes"\|"daily","name":"…"}` → เขียน snapshot นั้นทับ scene ของกระดาน คืน **scene ที่กู้คืน**; ก่อนเขียนจะเก็บ scene ปัจจุบันเป็น snapshot ใหม่ในชั้น `changes` ก่อนเสมอ (แม้ตัวนับยังไม่ครบ `HISTORY_EVERY`) แล้ว broadcast `{type:"update", scene, restore:true}` ให้ทุกแท็บของกระดาน (แท็บที่ได้ `restore` แทนที่ element ทั้งชุด ไม่ merge); `tier`/`name` ผิดรูปแบบหรือ traversal 400, ไม่พบไฟล์ 404 |
-| GET | `/api/boards/:id/meta` | `{id,title,subtitle,tags,groupId,groupIds,createdBy?,updatedBy?,updatedAt?}` — `title` ว่างแปลว่าใช้ `id`, `groupIds` เป็น array เสมอ (`[]` = ไม่มีหมวด); ฟิลด์ผู้ใช้มีเฉพาะเมื่อรู้ตัวตนจริง (หรือมีชื่อจาก editor) |
-| PATCH | `/api/boards/:id/meta` | เปลี่ยนชื่อ/หมวด/ห้อง — `{"title":"..."}`, `{"groupIds":["grp_a","grp_b"]}` (แทนทั้งลิสต์, `[]` = ล้าง, id ไม่มีจริง 404, เกิน 20 ตัว 400) หรือแบบเดิม `{"groupId":"grp_…"}` (แทนลิสต์ด้วยตัวเดียว, `""`/`null` = ล้าง); `{"roomId":"room_…"}` = ย้ายห้อง (ต้องเห็นทั้งสองห้อง, id ไม่มีจริง/มองไม่เห็น 404) — ส่ง `roomId` พร้อม `groupIds`/`groupId` พร้อมกันไม่ได้ (400) เพราะย้ายห้องถอดหมวดให้อยู่แล้ว; หมวดที่ย้ายมาใส่ต้องเป็นของห้องนั้น |
+| GET | `/api/boards/:id/meta` | `{id,title,subtitle,tags,groupId,groupIds,createdBy?,updatedBy?,updatedAt?}` — `title` ว่างแปลว่าใช้ `id`, `groupId` เป็น `null` เมื่อไม่มีหมวด และ `groupIds` เป็น `[]`/`[groupId]` เสมอ; ฟิลด์ผู้ใช้มีเฉพาะเมื่อรู้ตัวตนจริง (หรือมีชื่อจาก editor) |
+| PATCH | `/api/boards/:id/meta` | เปลี่ยนชื่อ/หมวด/ห้อง — `{"title":"..."}`, `{"groupId":"grp_…"}` (ตั้งหมวดเดียว, `""`/`null` = ล้าง, id ไม่มีจริง 404) หรือแบบเดิม `{"groupIds":["grp_…"]}` ที่ใส่ได้ไม่เกิน 1 id (`[]` = ล้าง, เกิน 1 ตัว 400); `{"roomId":"room_…"}` = ย้ายห้อง (ต้องเห็นทั้งสองห้อง, id ไม่มีจริง/มองไม่เห็น 404) — ส่ง `roomId` พร้อม `groupIds`/`groupId` พร้อมกันไม่ได้ (400) เพราะย้ายห้องถอดหมวดให้อยู่แล้ว; หมวดที่ย้ายมาใส่ต้องเป็นของห้องนั้น |
 | DELETE | `/api/boards/:id` | ลบทั้งโฟลเดอร์ + แจ้ง socket (`{type:"deleted"}`) |
-| GET | `/api/groups` | `{groups:[{id,name,color,roomId,createdAt,updatedAt,createdBy?,updatedBy?,count}]}` — `count` = จำนวนกระดานที่ *รวม* หมวดนี้ (กระดานอยู่หลายหมวดนับในทุกหมวด); `?room=<id>` กรองเฉพาะห้อง |
+| GET | `/api/groups` | `{groups:[{id,name,color,roomId,createdAt,updatedAt,createdBy?,updatedBy?,count}]}` — `count` = จำนวนกระดานในหมวดนี้ (หนึ่งกระดานนับได้หมวดเดียว); `?room=<id>` กรองเฉพาะห้อง |
 | POST | `/api/groups` | สร้างหมวด `{"name":"...","color":"...","roomId":"..."}` (ไม่ใส่สี = `violet`, ไม่ใส่ห้อง = ห้อง `everyone`); ชื่อซ้ำ *ในห้องเดียวกัน* 409 |
 | PATCH | `/api/groups/:id` | เปลี่ยนชื่อ/สี |
-| DELETE | `/api/groups/:id` | ลบหมวด — ถอดเฉพาะ id นั้นออกจากทุกกระดาน หมวดอื่นของกระดานยังอยู่; คืน `{deleted, moved}` |
+| DELETE | `/api/groups/:id` | ลบหมวด — กระดานที่อยู่ในหมวดนี้กลายเป็น “ไม่มีหมวดหมู่” (กระดานไม่ถูกลบ); คืน `{deleted, moved}` |
 | GET | `/api/rooms` | `{rooms:[{id,name,color,everyone,role,memberCount,boardCount}]}` — เฉพาะห้องที่ผู้เรียกเห็น (`role` = บทบาทของเขาในห้องนั้น) |
 | POST | `/api/rooms` | สร้างห้อง `{"name":"...","color":"...","everyone":true\|false}` (ไม่ใส่สี = `violet`); ผู้สร้างเป็นเจ้าของห้อง; ชื่อซ้ำ 409, ชื่อว่างหรือเกิน 40 ตัว 400 |
 | PATCH | `/api/rooms/:id` | เปลี่ยนชื่อ/สี/`everyone` — เฉพาะเจ้าของห้อง (คนอื่น 403), ไม่ได้ส่งอะไรเลย 400, ชื่อไปชนห้องอื่น 409 |
