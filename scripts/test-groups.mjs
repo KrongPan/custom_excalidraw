@@ -42,6 +42,7 @@ async function freePort() {
 let dataDir = "";
 let server = null;
 let base = "";
+let defaultRoom = ""; // the room every board and group lands in without one named
 const logs = [];
 
 const groupFile = () => join(dataDir, ".groups.json");
@@ -90,6 +91,7 @@ before(async () => {
   for (let i = 0; i < 60; i += 1) {
     try {
       if ((await fetch(`${base}/api/health`)).ok) {
+        defaultRoom = (await (await fetch(`${base}/api/rooms`)).json()).rooms[0]?.id || "";
         process.stdout.write(`groups API tests — ${base}, DATA_DIR=${dataDir}\n`);
         return;
       }
@@ -126,7 +128,12 @@ test("groups API", async (t) => {
     const res = await call("/api/groups", { method: "POST", body: { name: "  ลูกค้า  " } });
     assert.equal(res.status, 201);
     const group = res.body.group;
-    assert.deepEqual(Object.keys(group), ["id", "name", "color", "createdAt", "updatedAt"], "no count on a write");
+    assert.deepEqual(
+      Object.keys(group),
+      ["id", "name", "color", "roomId", "createdAt", "updatedAt"],
+      "no count on a write",
+    );
+    assert.equal(group.roomId, defaultRoom);
     assert.match(group.id, /^grp_[0-9a-f]{8}$/);
     assert.equal(group.name, "ลูกค้า");
     assert.equal(group.color, "violet");
@@ -190,7 +197,7 @@ test("groups API", async (t) => {
     const res = await call("/api/groups");
     assert.equal(res.status, 200);
     for (const group of res.body.groups) {
-      assert.deepEqual(Object.keys(group), ["id", "name", "color", "createdAt", "updatedAt", "count"]);
+      assert.deepEqual(Object.keys(group), ["id", "name", "color", "roomId", "createdAt", "updatedAt", "count"]);
       assert.equal(group.count, 0);
     }
   });
@@ -231,11 +238,13 @@ test("groups API", async (t) => {
       tags: [],
       groupId: ids.groupA,
       groupIds: [ids.groupA],
+      roomId: defaultRoom,
     });
     assert.deepEqual(await savedMeta(ids.board), {
       title: "Board in a group",
       groupIds: [ids.groupA],
       groupId: ids.groupA,
+      roomId: defaultRoom,
     });
 
     // and the board list carries it too, so the catalogue needs one request
@@ -253,7 +262,12 @@ test("groups API", async (t) => {
     const res = await patchMeta(ids.board, { title: "Renamed, still filed" });
     assert.equal(res.status, 200);
     assert.equal(res.body.title, "Renamed, still filed");
-    assert.deepEqual(await savedMeta(ids.board), { title: "Renamed, still filed", groupIds: [ids.groupA], groupId: ids.groupA });
+    assert.deepEqual(await savedMeta(ids.board), {
+      title: "Renamed, still filed",
+      groupIds: [ids.groupA],
+      groupId: ids.groupA,
+      roomId: defaultRoom,
+    });
   });
 
   await t.test("PATCH /api/boards/:id/meta — unknown/malformed groupId is refused", async () => {
@@ -263,13 +277,23 @@ test("groups API", async (t) => {
     assert.equal(unknown.status, 404);
     assert.equal((await patchMeta(ids.board, { groupId: 42 })).status, 400);
     // refused writes change nothing
-    assert.deepEqual(await savedMeta(ids.board), { title: "Renamed, still filed", groupIds: [ids.groupA], groupId: ids.groupA });
+    assert.deepEqual(await savedMeta(ids.board), {
+      title: "Renamed, still filed",
+      groupIds: [ids.groupA],
+      groupId: ids.groupA,
+      roomId: defaultRoom,
+    });
   });
 
   await t.test("PATCH /api/boards/:id/meta — null and \"\" ungroup the board", async () => {
     let res = await patchMeta(ids.board, { groupId: null });
     assert.equal(res.status, 200);
-    assert.deepEqual(await savedMeta(ids.board), { title: "Renamed, still filed", groupIds: [], groupId: null });
+    assert.deepEqual(await savedMeta(ids.board), {
+      title: "Renamed, still filed",
+      groupIds: [],
+      groupId: null,
+      roomId: defaultRoom,
+    });
     assert.equal((await call("/api/groups")).body.groups.find((group) => group.id === ids.groupA).count, 0);
 
     await patchMeta(ids.board, { groupId: ids.groupA });
@@ -290,7 +314,12 @@ test("groups API", async (t) => {
     assert.equal(res.status, 200);
     assert.deepEqual(res.body, { deleted: ids.groupA, moved: 1 });
     // only groupId changes: the title (and any other key) stays untouched
-    assert.deepEqual(await savedMeta(ids.board), { title: "Renamed, still filed", groupIds: [], groupId: null });
+    assert.deepEqual(await savedMeta(ids.board), {
+      title: "Renamed, still filed",
+      groupIds: [],
+      groupId: null,
+      roomId: defaultRoom,
+    });
     assert.deepEqual(
       (await call("/api/groups")).body.groups.map((group) => group.name),
       ["Design"],
@@ -507,7 +536,7 @@ test("a board can live in several groups", async (t) => {
     assert.equal(res.status, 200);
     assert.deepEqual(res.body.groupIds, [ids.a]);
     const saved = await savedMeta(id);
-    assert.deepEqual(saved, { title: "Legacy sidecar", groupIds: [ids.a], groupId: ids.a });
+    assert.deepEqual(saved, { title: "Legacy sidecar", groupIds: [ids.a], groupId: ids.a, roomId: defaultRoom });
   });
 
   await t.test("a dead id in the array is dropped on read and never written back", async () => {

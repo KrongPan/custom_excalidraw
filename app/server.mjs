@@ -149,6 +149,25 @@ async function readBody(req) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/**
+ * The body of a write request as one JSON object. Answers 400 itself and
+ * returns null when the body is missing, unparseable, or not an object.
+ */
+async function readJsonObject(req, res) {
+  let body;
+  try {
+    body = JSON.parse(await readBody(req));
+  } catch {
+    fail(res, 400, "body is not valid JSON");
+    return null;
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    fail(res, 400, "expected a JSON object");
+    return null;
+  }
+  return body;
+}
+
 /** Reject any path that escapes `root` (path traversal guard). */
 function within(root, relPath) {
   const target = resolve(root, "." + (relPath.startsWith("/") ? relPath : `/${relPath}`));
@@ -1020,26 +1039,39 @@ async function liveGroupIds() {
  * older clients. `groupIds` rides along whenever the board belongs to
  * something (and always on a membership write, so a clear echoes `[]`).
  */
-function metaView(id, meta, { groupIds = groupIdsOf(meta), always = false } = {}) {
+function metaView(id, meta, { groupIds = groupIdsOf(meta), always = false, roomId } = {}) {
+  // the room the board sits in, as the caller resolved it (the default room
+  // stands in for a board whose meta.json predates rooms)
+  const filed = typeof meta?.roomId === "string" ? meta.roomId.trim() : "";
   const view = {
     id,
     title: typeof meta?.title === "string" && meta.title ? meta.title : id,
     subtitle: typeof meta?.subtitle === "string" ? meta.subtitle : "",
     tags: Array.isArray(meta?.tags) ? meta.tags.map(String) : [],
     groupId: groupIds[0] || null,
+    roomId: roomId || (ROOM_ID_RE.test(filed) ? filed : null),
   };
   if (groupIds.length || always) view.groupIds = groupIds;
   return view;
 }
 
-async function apiMetaGet(res, id) {
-  if (!(await boardExists(id))) return fail(res, 404, `board not found: ${id}`);
-  const meta = await readMeta(id);
-  json(res, 200, metaView(id, meta, { groupIds: groupIdsOf(meta, await liveGroupIds()), always: true }));
+async function apiMetaGet(res, req, id) {
+  const access = await enterBoard(req, res, id);
+  if (!access) return;
+  json(
+    res,
+    200,
+    metaView(id, access.meta, {
+      groupIds: groupIdsOf(access.meta, await liveGroupIds()),
+      always: true,
+      roomId: access.room?.id,
+    }),
+  );
 }
 
 async function apiMetaPatch(res, req, id) {
-  if (!(await boardExists(id))) return fail(res, 404, `board not found: ${id}`);
+  const access = await enterBoard(req, res, id);
+  if (!access) return;
   const actor = actorOfRequest(req);
 
   let body;
@@ -1057,9 +1089,14 @@ async function apiMetaPatch(res, req, id) {
   const hasTitle = "title" in body;
   const hasGroupIds = "groupIds" in body;
   const hasGroupId = "groupId" in body;
+  const hasRoom = "roomId" in body;
   const hasMembership = hasGroupIds || hasGroupId;
   if (hasGroupIds && hasGroupId) return fail(res, 400, "send either groupIds or groupId");
-  if (!hasTitle && !hasMembership) return fail(res, 400, 'expected "title" or "groupIds"/"groupId" to be set');
+  // a move clears the groups: they belong to the room the board is leaving
+  if (hasRoom && hasMembership) return fail(res, 400, "a move clears the groups: send either roomId or groupIds");
+  if (!hasTitle && !hasMembership && !hasRoom) {
+    return fail(res, 400, 'expected "title", "groupIds"/"groupId" or "roomId" to be set');
+  }
 
   let title = "";
   if (hasTitle) {
@@ -1104,21 +1141,41 @@ async function apiMetaPatch(res, req, id) {
     }
   }
 
+  // a move needs the target to exist and to admit the caller — membership of
+  // the room it is leaving was already settled by enterBoard
+  let wantedRoom; // undefined = stay, else the room id to file the board under
+  if (hasRoom) {
+    const raw = typeof body.roomId === "string" ? body.roomId.trim() : "";
+    if (!ROOM_ID_RE.test(raw)) return fail(res, 400, "invalid room id");
+    const { rooms } = await readRoomStore();
+    const room = rooms.find((entry) => entry.id === raw);
+    if (!room || !canSeeRoom(room, req.user)) return fail(res, 404, `room not found: ${raw}`);
+    wantedRoom = room.id;
+  }
+
   // read-modify-write under the board lock so a rename cannot race a scene save;
   // a membership write additionally takes the group lock so a group cannot be
-  // deleted between the existence check and the sidecar write. Groups → board is
-  // the same order apiGroupDelete uses, so the two can never deadlock.
+  // deleted between the existence check and the sidecar write, and a move takes
+  // the room lock so the room cannot vanish underneath it. Groups → board is
+  // the order apiGroupDelete uses, so the two can never deadlock.
   const apply = () =>
     withBoardLock(id, async () => {
       const { groups } = await readGroupStore();
       const live = new Set(groups.map((group) => group.id));
       await migrateLegacy(id); // a rename is a write: the board joins its folder too
       const current = await readMeta(id);
+      const { rooms } = await readRoomStore();
+      const currentRoom = roomOfMeta(rooms, current);
       // an unrelated patch keeps the board where it is, but ids whose group is
       // gone are filtered out here — a stale id is never written back
-      const nextIds = wantedIds ?? groupIdsOf(current, live);
-      for (const wanted of nextIds) {
-        if (!live.has(wanted)) return { missing: wanted };
+      const nextIds = hasRoom ? [] : wantedIds ?? groupIdsOf(current, live);
+      if (!hasRoom) {
+        for (const wanted of nextIds) {
+          const group = groups.find((entry) => entry.id === wanted);
+          if (!group) return { missing: wanted };
+          // a board only ever holds groups of its own room
+          if (roomOfGroup(rooms, group)?.id !== currentRoom?.id) return { missing: wanted };
+        }
       }
 
       const next = {};
@@ -1132,10 +1189,21 @@ async function apiMetaPatch(res, req, id) {
       if (nextIds.length) {
         next.groupIds = nextIds;
         next.groupId = nextIds[0];
-      } else if (hasMembership) {
+      } else if (hasMembership || hasRoom) {
         next.groupIds = [];
         next.groupId = null;
       }
+      // the room is part of the sidecar like the groups: a move rewrites it,
+      // everything else leaves the board where it was — and a sidecar that lost
+      // its roomId (hand-edited, copied in) gets the room it is read as, so a
+      // board can never drift into the open default room by accident
+      const storedRoomId = typeof current.roomId === "string" ? current.roomId.trim() : "";
+      const nextRoomId = hasRoom
+        ? wantedRoom
+        : ROOM_ID_RE.test(storedRoomId)
+          ? storedRoomId
+          : currentRoom?.id || "";
+      if (nextRoomId) next.roomId = nextRoomId;
 
       // the actors are annotations, not content: a rename keeps who created the
       // board and records who renamed it, in the same shape a save uses
@@ -1149,7 +1217,8 @@ async function apiMetaPatch(res, req, id) {
       }
 
       // nothing custom left: the sidecar goes away instead of holding `{}`
-      const empty = !next.title && !next.subtitle && !next.tags && !nextIds.length && !createdBy && !updatedBy;
+      const empty =
+        !next.title && !next.subtitle && !next.tags && !nextIds.length && !next.roomId && !createdBy && !updatedBy;
       if (!empty) {
         await mkdir(boardDir(id), { recursive: true });
         await writeAtomic(metaPath(id), `${JSON.stringify(next, null, 2)}\n`);
@@ -1157,15 +1226,15 @@ async function apiMetaPatch(res, req, id) {
         await unlink(metaPath(id)).catch(() => {});
         await unlink(legacyMetaPath(id)).catch(() => {});
       }
-      return { meta: next, groupIds: nextIds };
+      return { meta: next, groupIds: nextIds, roomId: nextRoomId || null, moved: hasRoom };
     });
 
-  const outcome = hasMembership ? await withGroupsLock(apply) : await apply();
+  const outcome = hasRoom ? await withRoomsLock(apply) : hasMembership ? await withGroupsLock(apply) : await apply();
   if (outcome?.missing !== undefined) return fail(res, 404, `group not found: ${outcome.missing}`);
 
-  const view = metaView(id, outcome.meta, { groupIds: outcome.groupIds, always: true });
+  const view = metaView(id, outcome.meta, { groupIds: outcome.groupIds, always: true, roomId: outcome.roomId });
   broadcast(id, { type: "meta", ...view });
-  log("meta", id, view.title);
+  log("meta", id, view.title, outcome.moved ? `→ ${outcome.roomId}` : "");
   scheduleGalleryRebuild();
   json(res, 200, view);
 }
@@ -1203,10 +1272,14 @@ function groupRecord(raw) {
   const name = typeof raw.name === "string" ? raw.name.trim() : "";
   if (!GROUP_ID_RE.test(id) || !name) return null;
   const now = new Date().toISOString();
+  const filed = typeof raw.roomId === "string" ? raw.roomId.trim() : "";
   const record = {
     id,
     name,
     color: GROUP_COLORS.includes(raw.color) ? raw.color : "violet",
+    // a group created before rooms existed carries no roomId and is read as
+    // living in the default room, exactly like a board in that position
+    ...(ROOM_ID_RE.test(filed) ? { roomId: filed } : {}),
     createdAt: typeof raw.createdAt === "string" && raw.createdAt ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === "string" && raw.updatedAt ? raw.updatedAt : now,
   };
@@ -1274,12 +1347,15 @@ async function groupCounts() {
  * Public shape of a group; `count` is added by the list endpoint only. The
  * actors are optional annotations: a group nobody signed for keeps the shape
  * it had before identities existed, so older clients see no new keys at all.
+ * `roomId` is the effective room the caller resolved for it (the default room
+ * for a group that predates rooms).
  */
-function groupView(group) {
+function groupView(group, roomId = null) {
   const view = {
     id: group.id,
     name: group.name,
     color: group.color,
+    roomId: roomId || null,
     createdAt: group.createdAt,
     updatedAt: group.updatedAt,
   };
@@ -1319,12 +1395,40 @@ function groupInput(body, { required = false } = {}) {
   return out;
 }
 
-async function apiGroupsList(res) {
+/** The group a route asked for, or null once the 404 is written: another room's
+ * group does not exist as far as this caller is concerned. */
+async function enterGroup(req, res, id) {
+  const { rooms } = await readRoomStore();
+  const { groups } = await readGroupStore();
+  const group = groups.find((entry) => entry.id === id) || null;
+  const room = roomOfGroup(rooms, group);
+  if (!group || !canSeeRoom(room, req.user)) {
+    fail(res, 404, `group not found: ${id}`);
+    return null;
+  }
+  return { group, room };
+}
+
+async function apiGroupsList(res, req) {
   const { groups } = await readGroupStore();
   const counts = await groupCounts();
-  json(res, 200, {
-    groups: groups.map((group) => ({ ...groupView(group), count: counts.get(group.id) || 0 })),
-  });
+  const { rooms } = await readRoomStore();
+  const only = roomQuery(req);
+  if (only === null) return fail(res, 400, "invalid room id");
+  if (only !== undefined) {
+    const room = rooms.find((entry) => entry.id === only) || null;
+    if (!canSeeRoom(room, req.user)) return fail(res, 404, `room not found: ${only}`);
+  }
+  // nobody signed in sees everything, exactly as before rooms existed
+  const visible = isRealUser(req.user) ? new Set(visibleRooms(rooms, req.user).map((room) => room.id)) : null;
+  const out = [];
+  for (const group of groups) {
+    const room = roomOfGroup(rooms, group);
+    if (visible && !(room ? visible.has(room.id) : isRoomAdmin(req.user))) continue;
+    if (only !== undefined && room?.id !== only) continue;
+    out.push({ ...groupView(group, room?.id), count: counts.get(group.id) || 0 });
+  }
+  json(res, 200, { groups: out });
 }
 
 async function apiGroupCreate(res, req) {
@@ -1342,28 +1446,39 @@ async function apiGroupCreate(res, req) {
   const actor = actorOfRequest(req);
   const outcome = await withGroupsLock(async () => {
     const { groups } = await readGroupStore();
-    if (groups.some((group) => sameGroupName(group.name, input.name))) return { conflict: true };
+    const { rooms } = await readRoomStore();
+    const target = await targetRoom(req, rooms, body.roomId);
+    if (target.status) return target;
+    if (!target.room) return { status: 400, error: "no room to file the group in" };
+    // a name is only taken inside its own room: two teams may both have a "งาน"
+    if (groups.some((group) => roomOfGroup(rooms, group)?.id === target.room.id && sameGroupName(group.name, input.name))) {
+      return { conflict: true };
+    }
     const now = new Date().toISOString();
     const group = {
       id: await newGroupId(groups),
       name: input.name,
       color: input.color || "violet",
+      roomId: target.room.id,
       createdAt: now,
       updatedAt: now,
     };
     if (actor) group.createdBy = actor;
     groups.push(group); // group order is array order: new groups append
     await writeGroupStore(groups);
-    return { group };
+    return { group, roomId: target.room.id };
   });
 
+  if (outcome.status) return fail(res, outcome.status, outcome.error);
   if (outcome.conflict) return fail(res, 409, `group name already exists: ${input.name}`);
   log("group created", outcome.group.id, outcome.group.name);
   scheduleGalleryRebuild();
-  json(res, 201, { group: groupView(outcome.group) });
+  json(res, 201, { group: groupView(outcome.group, outcome.roomId) });
 }
 
 async function apiGroupPatch(res, req, id) {
+  const access = await enterGroup(req, res, id);
+  if (!access) return;
   let body;
   try {
     body = JSON.parse(await readBody(req));
@@ -1379,27 +1494,34 @@ async function apiGroupPatch(res, req, id) {
   const actor = actorOfRequest(req);
   const outcome = await withGroupsLock(async () => {
     const { groups } = await readGroupStore();
+    const { rooms } = await readRoomStore();
     const group = groups.find((entry) => entry.id === id);
     if (!group) return { missing: true };
-    if (input.name !== undefined && groups.some((entry) => entry !== group && sameGroupName(entry.name, input.name))) {
-      return { conflict: true };
+    const roomId = roomOfGroup(rooms, group)?.id;
+    if (input.name !== undefined) {
+      const clash = groups.some(
+        (entry) => entry !== group && roomOfGroup(rooms, entry)?.id === roomId && sameGroupName(entry.name, input.name),
+      );
+      if (clash) return { conflict: true };
+      group.name = input.name;
     }
-    if (input.name !== undefined) group.name = input.name;
     if (input.color !== undefined) group.color = input.color;
     group.updatedAt = new Date().toISOString();
     if (actor) group.updatedBy = actor;
     await writeGroupStore(groups);
-    return { group };
+    return { group, roomId };
   });
 
   if (outcome.missing) return fail(res, 404, `group not found: ${id}`);
   if (outcome.conflict) return fail(res, 409, `group name already exists: ${input.name}`);
   log("group updated", outcome.group.id, outcome.group.name);
   scheduleGalleryRebuild();
-  json(res, 200, { group: groupView(outcome.group) });
+  json(res, 200, { group: groupView(outcome.group, outcome.roomId) });
 }
 
-async function apiGroupDelete(res, id) {
+async function apiGroupDelete(res, req, id) {
+  const access = await enterGroup(req, res, id);
+  if (!access) return;
   const outcome = await withGroupsLock(async () => {
     const { groups } = await readGroupStore();
     const index = groups.findIndex((group) => group.id === id);
@@ -1435,6 +1557,636 @@ async function apiGroupDelete(res, id) {
   log("group deleted", id, `(${outcome.moved} board(s) moved)`);
   scheduleGalleryRebuild();
   json(res, 200, { deleted: id, moved: outcome.moved });
+}
+
+/* -------------------------------------------------------------------- rooms */
+
+/*
+ * A room (workspace) is the unit of visibility: every board belongs to exactly
+ * one room and only its members may see or change it. Rooms are one
+ * hand-editable JSON file next to the boards, like the group taxonomy:
+ *
+ *   { "version": 1, "rooms": [ { id, name, color,
+ *       members: [ { userId, role: "owner"|"member", addedBy, addedAt } ],
+ *       everyone, createdBy, createdAt, updatedBy, updatedAt } ] }
+ *
+ * `everyone: true` makes every signed-in user an implicit member — that is how
+ * the default room the boot migration creates ("ทั่วไป") behaves. A board
+ * points at its room through meta.json (`roomId`) and a board without one is
+ * read as sitting in the default room, so a folder copied in by hand never
+ * turns up invisible.
+ *
+ * Membership is only checked for a real identity (`user.id` set): in
+ * AUTH_MODE=none nobody is signed in, `roomRole` answers "owner" and every
+ * request behaves exactly as it did before rooms existed, which keeps the live
+ * open container working. A member of room A gets a plain 404 for a board of
+ * room B — never a 403, so nothing leaks the existence of another team's work.
+ */
+const ROOMS_FILE = join(DATA_DIR, ".rooms.json");
+const ROOMS_VERSION = 1;
+const ROOM_COLORS = GROUP_COLORS;
+const ROOM_NAME_MAX = GROUP_NAME_MAX;
+const ROOM_ROLES = ["owner", "member"];
+const ROOM_ID_RE = /^room_[0-9a-f]{8}$/;
+const ROOM_DEFAULT_NAME = "ทั่วไป";
+const MEMBER_ID_MAX = 200;
+
+/* The role that sees and manages every room, whatever the member list says. */
+const ROOM_ADMIN_ROLE = (String(process.env.ROOM_ADMIN_ROLE || "").trim() || "boards-admin").slice(0, 40);
+
+/* Room writes are read-modify-write cycles of the same file: one queue, under a
+ * key no board id can ever equal (board ids start with an alphanumeric). */
+const ROOMS_LOCK = "::rooms";
+const withRoomsLock = (fn) => withBoardLock(ROOMS_LOCK, fn);
+
+const isRealUser = (user) => Boolean(user && user.id);
+const hasRole = (user, role) => Array.isArray(user?.roles) && user.roles.includes(role);
+const isRoomAdmin = (user) => isRealUser(user) && hasRole(user, ROOM_ADMIN_ROLE);
+
+/**
+ * What the caller is inside one room: "owner", "member" or null when the room
+ * is none of their business. With no identity nothing is enforced, so such a
+ * caller is answered "owner" and every room call succeeds as before.
+ */
+function roomRole(room, user) {
+  if (!room) return null;
+  if (!isRealUser(user)) return "owner";
+  const member = room.members.find((entry) => entry.userId === user.id);
+  if (member) return member.role;
+  if (isRoomAdmin(user)) return "owner";
+  return room.everyone ? "member" : null;
+}
+
+const canSeeRoom = (room, user) => roomRole(room, user) !== null;
+
+/**
+ * Whether a board (or the room it sits in) is this caller's business. One
+ * exception to plain room membership: a board whose room no longer exists would
+ * otherwise vanish for everybody, so an admin keeps seeing it and can fix it.
+ */
+function canSeeBoardRoom(user, room) {
+  if (!isRealUser(user)) return true;
+  if (!room) return isRoomAdmin(user);
+  return canSeeRoom(room, user);
+}
+const visibleRooms = (rooms, user) => rooms.filter((room) => canSeeRoom(room, user));
+
+/** The implicit room of everybody: the first one flagged `everyone`. */
+const defaultRoomOf = (rooms) => rooms.find((room) => room.everyone === true) || null;
+
+/** The room a board sits in: its meta.roomId when that room still exists. */
+function roomOfMeta(rooms, meta) {
+  const wanted = String(meta?.roomId || "");
+  if (ROOM_ID_RE.test(wanted)) {
+    const room = rooms.find((entry) => entry.id === wanted);
+    if (room) return room;
+  }
+  return defaultRoomOf(rooms);
+}
+
+/** Same for a group, which carries its room itself. */
+function roomOfGroup(rooms, group) {
+  const wanted = String(group?.roomId || "");
+  if (ROOM_ID_RE.test(wanted)) {
+    const room = rooms.find((entry) => entry.id === wanted);
+    if (room) return room;
+  }
+  return defaultRoomOf(rooms);
+}
+
+/** ?room=<id> on the list routes: undefined (no filter), null (invalid) or an id. */
+function roomQuery(req) {
+  const raw = new URL(req.url, "http://localhost").searchParams.get("room");
+  if (raw === null) return undefined;
+  const value = raw.trim();
+  if (!value) return undefined;
+  return ROOM_ID_RE.test(value) ? value : null;
+}
+
+/**
+ * The room a new board or group is filed in: `roomId` from the body when given
+ * (and the caller must be in it — the id alone is never enough), otherwise the
+ * default room. Answers `{ room }`, `{ room: null }` when there is no default
+ * room at all, or `{ status, error }` for the caller to send.
+ */
+async function targetRoom(req, rooms, raw) {
+  if (raw === undefined || raw === null || raw === "") {
+    const room = defaultRoomOf(rooms);
+    // the default room is a convenience, never somewhere to file work the
+    // person filing it cannot see afterwards
+    if (room && isRealUser(req.user) && !canSeeRoom(room, req.user)) {
+      return { status: 400, error: "roomId is required" };
+    }
+    return { room };
+  }
+  const wanted = typeof raw === "string" ? raw.trim() : "";
+  if (!ROOM_ID_RE.test(wanted)) return { status: 400, error: "invalid room id" };
+  const room = rooms.find((entry) => entry.id === wanted) || null;
+  // "not a member" for an unknown id too: the answer never confirms a room exists
+  if (!room || !canSeeRoom(room, req.user)) return { status: 403, error: "not a member of that room" };
+  return { room };
+}
+
+/** One stored member, normalised; null when the record is unusable. */
+function memberRecord(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (typeof raw.userId !== "string") return null;
+  const userId = [...raw.userId.trim()].slice(0, MEMBER_ID_MAX).join("");
+  if (!userId) return null;
+  const record = { userId, role: ROOM_ROLES.includes(raw.role) ? raw.role : "member" };
+  const addedBy = actorRecord(raw.addedBy);
+  if (addedBy) record.addedBy = addedBy;
+  record.addedAt = typeof raw.addedAt === "string" && raw.addedAt ? raw.addedAt : new Date().toISOString();
+  return record;
+}
+
+/** One stored room, normalised; null when the record is unusable. */
+function roomRecord(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = typeof raw.id === "string" ? raw.id.trim() : "";
+  const name = typeof raw.name === "string" ? raw.name.trim() : "";
+  if (!ROOM_ID_RE.test(id) || !name) return null;
+  const now = new Date().toISOString();
+  const seen = new Set();
+  const members = [];
+  for (const entry of Array.isArray(raw.members) ? raw.members : []) {
+    const member = memberRecord(entry);
+    if (!member || seen.has(member.userId)) continue;
+    seen.add(member.userId);
+    members.push(member);
+  }
+  const record = {
+    id,
+    name: [...name].slice(0, ROOM_NAME_MAX).join(""),
+    color: ROOM_COLORS.includes(raw.color) ? raw.color : "violet",
+    members,
+    everyone: raw.everyone === true,
+    createdAt: typeof raw.createdAt === "string" && raw.createdAt ? raw.createdAt : now,
+    updatedAt: typeof raw.updatedAt === "string" && raw.updatedAt ? raw.updatedAt : now,
+  };
+  // absent on rooms that never met an identity: keep the key off
+  const createdBy = actorRecord(raw.createdBy);
+  const updatedBy = actorRecord(raw.updatedBy);
+  if (createdBy) record.createdBy = createdBy;
+  if (updatedBy) record.updatedBy = updatedBy;
+  return record;
+}
+
+/** The room store; a missing or unreadable file reads as zero rooms. */
+async function readRoomStore() {
+  let raw;
+  try {
+    raw = await readFile(ROOMS_FILE, "utf8");
+  } catch {
+    return { version: ROOMS_VERSION, rooms: [] }; // no file yet: nothing to list
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    log("rooms file is not valid JSON, treating it as empty:", error?.message);
+    return { version: ROOMS_VERSION, rooms: [] };
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.rooms)) {
+    log("rooms file has no rooms array, treating it as empty");
+    return { version: ROOMS_VERSION, rooms: [] };
+  }
+  const seen = new Set();
+  const rooms = [];
+  for (const entry of parsed.rooms) {
+    const record = roomRecord(entry);
+    if (!record || seen.has(record.id)) continue;
+    seen.add(record.id);
+    rooms.push(record);
+  }
+  return { version: ROOMS_VERSION, rooms };
+}
+
+async function writeRoomStore(rooms) {
+  await mkdir(DATA_DIR, { recursive: true });
+  await writeAtomic(ROOMS_FILE, `${JSON.stringify({ version: ROOMS_VERSION, rooms }, null, 2)}\n`);
+}
+
+const memberView = (member) => ({ ...member });
+
+/**
+ * Public shape of a room: what the caller may know about it right now. `role` is
+ * the caller's own ("owner" for an admin who is not on the list), `memberCount`
+ * counts explicit members only — the `everyone` room has no such list.
+ */
+function roomView(room, { role = null, boardCount = 0 } = {}) {
+  return {
+    id: room.id,
+    name: room.name,
+    color: room.color,
+    everyone: room.everyone,
+    role,
+    memberCount: room.members.length,
+    boardCount,
+  };
+}
+
+/** `room_` + 8 hex chars, never colliding with an existing room. */
+async function newRoomId(rooms) {
+  const taken = new Set(rooms.map((room) => room.id));
+  for (let i = 0; i < 500; i += 1) {
+    const id = `room_${randomBytes(4).toString("hex")}`;
+    if (!taken.has(id)) return id;
+  }
+  throw new Error("could not allocate a room id");
+}
+
+/** Validate the writable fields of a room body; `{ error }` means 400. */
+function roomInput(body, { required = false } = {}) {
+  const out = {};
+  if ("name" in body) {
+    if (typeof body.name !== "string") return { error: 'expected "name" to be a string' };
+    const name = body.name.trim();
+    if (!name) return { error: "name is required" };
+    if ([...name].length > ROOM_NAME_MAX) return { error: `name is longer than ${ROOM_NAME_MAX} characters` };
+    out.name = name;
+  } else if (required) {
+    return { error: 'expected "name" to be a string' };
+  }
+  if ("color" in body && body.color !== null && body.color !== undefined) {
+    if (!ROOM_COLORS.includes(body.color)) return { error: `color must be one of ${ROOM_COLORS.join(", ")}` };
+    out.color = body.color;
+  }
+  if ("everyone" in body && body.everyone !== null && body.everyone !== undefined) {
+    if (typeof body.everyone !== "boolean") return { error: 'expected "everyone" to be a boolean' };
+    out.everyone = body.everyone;
+  }
+  return out;
+}
+
+/** How many boards sit in each room — one disk scan for the whole list. */
+async function roomBoardCounts(rooms) {
+  const counts = new Map();
+  for (const [id] of await listBoards()) {
+    const room = roomOfMeta(rooms, await readMeta(id));
+    if (room) counts.set(room.id, (counts.get(room.id) || 0) + 1);
+  }
+  return counts;
+}
+
+/** How many groups sit in each room. */
+async function roomGroupCounts(rooms) {
+  const counts = new Map();
+  const { groups } = await readGroupStore();
+  for (const group of groups) {
+    const room = roomOfGroup(rooms, group);
+    if (room) counts.set(room.id, (counts.get(room.id) || 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * The gate every board route goes through. Answers `{ meta, room }` when the
+ * caller may touch the board; otherwise writes the 404 itself and answers null —
+ * a board in another room must not even prove that it exists.
+ */
+async function enterBoard(req, res, id) {
+  if (!(await boardExists(id))) {
+    fail(res, 404, `board not found: ${id}`);
+    return null;
+  }
+  const meta = await readMeta(id);
+  const { rooms } = await readRoomStore();
+  const room = roomOfMeta(rooms, meta);
+  if (!canSeeBoardRoom(req.user, room)) {
+    fail(res, 404, `board not found: ${id}`); // another room's board never proves it exists
+    return null;
+  }
+  return { meta, room };
+}
+
+/** Same question without a response, for the static and socket routes. */
+async function canSeeBoard(user, id) {
+  if (!isRealUser(user)) return true;
+  if (!(await boardExists(id))) return true; // nothing to protect; the route answers as before
+  const { rooms } = await readRoomStore();
+  return canSeeBoardRoom(user, roomOfMeta(rooms, await readMeta(id)));
+}
+
+/**
+ * The catalogue page is the whole library in one file, so it may only be served
+ * to a caller who could see every room's boards anyway: AUTH_MODE=none, an admin,
+ * or a lone room where every room is visible. Anybody else gets a refusal page
+ * instead of other teams' titles and previews (phase B builds the per-room UI).
+ */
+/* The built catalogue: one page listing every board, plus the manifest behind it. */
+const CATALOGUE_PAGES = new Set(["index.html", "manifest.json"]);
+
+async function canSeeCatalogue(user) {
+  if (!isRealUser(user) || isRoomAdmin(user)) return true;
+  const { rooms } = await readRoomStore();
+  return visibleRooms(rooms, user).length === rooms.length;
+}
+
+function catalogueLockedPage() {
+  return `<!doctype html>
+<html lang="th">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>แคตตาล็อกยังไม่พร้อม</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f8f9fa; color: #1e1e1e;
+    font: 16px/1.6 "Noto Sans Thai", "IBM Plex Sans Thai", system-ui, sans-serif; }
+  main { max-width: 34rem; padding: 2rem; }
+  h1 { font-size: 1.35rem; margin: 0 0 0.75rem; }
+  p { margin: 0 0 0.75rem; color: #495057; }
+  code { background: #e9ecef; border-radius: 4px; padding: 0.1rem 0.35rem; }
+</style>
+<main>
+  <h1>แคตตาล็อกยังไม่พร้อมในโหมดที่ต้องเข้าสู่ระบบ</h1>
+  <p>หน้านี้แสดงทุกกระดานของทุกห้อง พอมีระบบห้อง (rooms) แล้วจึงเปิดให้เฉพาะคนที่เห็นได้ทุกห้อง
+     ส่วนหน้าจอแยกตามห้องจะมาในเฟสถัดไป</p>
+  <p>ตอนนี้เปิดกระดานที่รู้ id ได้ตามปกติที่ <code>/b/&lt;id&gt;</code></p>
+</main>
+</html>
+`;
+}
+
+/** One room by id, or null with the answer already written (404 hidden, 403 seen). */
+async function enterRoom(req, res, id, { write = false } = {}) {
+  const store = await readRoomStore();
+  const room = store.rooms.find((entry) => entry.id === id) || null;
+  const role = roomRole(room, req.user);
+  if (!role) {
+    fail(res, 404, `room not found: ${id}`); // not even visible to this caller
+    return null;
+  }
+  if (write && role !== "owner") {
+    fail(res, 403, "only a room owner can change this room");
+    return null;
+  }
+  return { room, role, store };
+}
+
+async function apiRoomsList(res, req) {
+  const { rooms } = await readRoomStore();
+  const counts = await roomBoardCounts(rooms);
+  json(res, 200, {
+    rooms: visibleRooms(rooms, req.user).map((room) =>
+      roomView(room, { role: roomRole(room, req.user), boardCount: counts.get(room.id) || 0 }),
+    ),
+  });
+}
+
+async function apiRoomCreate(res, req) {
+  const body = await readJsonObject(req, res);
+  if (!body) return;
+  const wanted = roomInput(body, { required: true });
+  if (wanted.error) return fail(res, 400, wanted.error);
+
+  const actor = isRealUser(req.user) ? actorRecord(req.user) : null;
+  const now = new Date().toISOString();
+  const outcome = await withRoomsLock(async () => {
+    const { rooms } = await readRoomStore();
+    const clash = rooms.find((entry) => entry.name.trim().toLowerCase() === wanted.name.toLowerCase());
+    if (clash) return { clash: clash.id };
+    const room = {
+      id: await newRoomId(rooms),
+      name: wanted.name,
+      color: wanted.color || "violet",
+      members: [],
+      everyone: !isRealUser(req.user), // no identities here: everybody is a member
+      createdAt: now,
+      updatedAt: now,
+    };
+    if (actor) {
+      room.createdBy = actor;
+      room.updatedBy = actor;
+      // the creator owns what they created, so somebody can always manage it
+      room.members.push({ userId: req.user.id, role: "owner", addedBy: actor, addedAt: now });
+    }
+    rooms.push(room);
+    await writeRoomStore(rooms);
+    return room;
+  });
+
+  if (outcome.clash) return fail(res, 409, "another room already has that name");
+  log("room created", outcome.id, outcome.name);
+  scheduleGalleryRebuild();
+  json(res, 201, { room: roomView(outcome, { role: roomRole(outcome, req.user) }) });
+}
+
+async function apiRoomPatch(res, req, id) {
+  const body = await readJsonObject(req, res);
+  if (!body) return;
+  const wanted = roomInput(body);
+  if (wanted.error) return fail(res, 400, wanted.error);
+  if (Object.keys(wanted).length === 0) return fail(res, 400, "nothing to change");
+
+  const access = await enterRoom(req, res, id, { write: true });
+  if (!access) return;
+
+  const actor = isRealUser(req.user) ? actorRecord(req.user) : null;
+  const outcome = await withRoomsLock(async () => {
+    const { rooms } = await readRoomStore();
+    const room = rooms.find((entry) => entry.id === id);
+    if (!room) return { missing: true };
+    if (typeof wanted.name === "string" && wanted.name !== room.name) {
+      const clash = rooms.find((entry) => entry.id !== id && entry.name.trim().toLowerCase() === wanted.name.toLowerCase());
+      if (clash) return { clash: clash.id };
+    }
+    if (typeof wanted.name === "string") room.name = wanted.name;
+    if (typeof wanted.color === "string") room.color = wanted.color;
+    if (typeof wanted.everyone === "boolean") room.everyone = wanted.everyone;
+    room.updatedAt = new Date().toISOString();
+    if (actor) room.updatedBy = actor;
+    await writeRoomStore(rooms);
+    return { room };
+  });
+
+  if (outcome.missing) return fail(res, 404, `room not found: ${id}`);
+  if (outcome.clash) return fail(res, 409, "another room already has that name");
+  log("room updated", id);
+  scheduleGalleryRebuild();
+  json(res, 200, { room: roomView(outcome.room, { role: roomRole(outcome.room, req.user) }) });
+}
+
+async function apiRoomDelete(res, req, id) {
+  const access = await enterRoom(req, res, id, { write: true });
+  if (!access) return;
+
+  const outcome = await withRoomsLock(async () => {
+    const { rooms } = await readRoomStore();
+    const index = rooms.findIndex((entry) => entry.id === id);
+    if (index < 0) return { missing: true };
+    const boards = (await roomBoardCounts(rooms)).get(id) || 0;
+    const groups = (await roomGroupCounts(rooms)).get(id) || 0;
+    // an empty room is the only one that can go: its boards would have nowhere
+    // to live, and their files would become unreachable rather than deleted
+    if (boards || groups) return { boards, groups };
+    rooms.splice(index, 1);
+    await writeRoomStore(rooms);
+    return { empty: true };
+  });
+
+  if (outcome.missing) return fail(res, 404, `room not found: ${id}`);
+  if (outcome.boards || outcome.groups) {
+    return fail(res, 409, `room is not empty (${outcome.boards} board(s), ${outcome.groups} group(s))`);
+  }
+  log("room deleted", id);
+  scheduleGalleryRebuild();
+  json(res, 200, { deleted: id });
+}
+
+async function apiRoomMembers(res, req, id) {
+  const access = await enterRoom(req, res, id);
+  if (!access) return;
+  const { room } = access;
+  json(res, 200, {
+    room: roomView(room, { role: roomRole(room, req.user) }),
+    members: room.members.map(memberView),
+  });
+}
+
+async function apiRoomMemberAdd(res, req, id) {
+  const access = await enterRoom(req, res, id, { write: true });
+  if (!access) return;
+  const body = await readJsonObject(req, res);
+  if (!body) return;
+  if (typeof body.userId !== "string") return fail(res, 400, 'expected "userId" to be a string');
+  const userId = [...body.userId.trim()].slice(0, MEMBER_ID_MAX).join("");
+  if (!userId) return fail(res, 400, "userId is required");
+  const role = body.role === undefined || body.role === null ? "member" : body.role;
+  if (!ROOM_ROLES.includes(role)) return fail(res, 400, `role must be one of ${ROOM_ROLES.join(", ")}`);
+
+  const actor = isRealUser(req.user) ? actorRecord(req.user) : null;
+  const outcome = await withRoomsLock(async () => {
+    const { rooms } = await readRoomStore();
+    const room = rooms.find((entry) => entry.id === id);
+    if (!room) return { missing: true };
+    if (room.members.some((entry) => entry.userId === userId)) return { present: true };
+    const member = { userId, role };
+    if (actor) member.addedBy = actor;
+    member.addedAt = new Date().toISOString();
+    room.members.push(member);
+    room.updatedAt = member.addedAt;
+    if (actor) room.updatedBy = actor;
+    await writeRoomStore(rooms);
+    return { member };
+  });
+
+  if (outcome.missing) return fail(res, 404, `room not found: ${id}`);
+  if (outcome.present) return fail(res, 409, `${userId} is already a member of this room`);
+  log("room member added", id, userId);
+  json(res, 201, { member: memberView(outcome.member) });
+}
+
+/** The one invariant member edits must not break: a room keeps at least one owner. */
+const lastOwner = (members, userId) =>
+  members.filter((entry) => entry.role === "owner").length === 1 &&
+  members.some((entry) => entry.userId === userId && entry.role === "owner");
+
+async function apiRoomMemberPatch(res, req, id, userId) {
+  const access = await enterRoom(req, res, id, { write: true });
+  if (!access) return;
+  const body = await readJsonObject(req, res);
+  if (!body) return;
+  if (!ROOM_ROLES.includes(body.role)) return fail(res, 400, `role must be one of ${ROOM_ROLES.join(", ")}`);
+
+  const actor = isRealUser(req.user) ? actorRecord(req.user) : null;
+  const outcome = await withRoomsLock(async () => {
+    const { rooms } = await readRoomStore();
+    const room = rooms.find((entry) => entry.id === id);
+    if (!room) return { missing: true };
+    const member = room.members.find((entry) => entry.userId === userId);
+    if (!member) return { absent: true };
+    if (body.role === "member" && lastOwner(room.members, userId)) return { orphan: true };
+    member.role = body.role;
+    room.updatedAt = new Date().toISOString();
+    if (actor) room.updatedBy = actor;
+    await writeRoomStore(rooms);
+    return { member };
+  });
+
+  if (outcome.missing) return fail(res, 404, `room not found: ${id}`);
+  if (outcome.absent) return fail(res, 404, `${userId} is not a member of this room`);
+  if (outcome.orphan) return fail(res, 409, "a room needs at least one owner");
+  log("room member updated", id, userId, body.role);
+  json(res, 200, { member: memberView(outcome.member) });
+}
+
+async function apiRoomMemberRemove(res, req, id, userId) {
+  const store = await readRoomStore();
+  const room = store.rooms.find((entry) => entry.id === id) || null;
+  const role = roomRole(room, req.user);
+  if (!role) return fail(res, 404, `room not found: ${id}`);
+  // leaving is every member's right; removing somebody else is an owner's
+  const self = isRealUser(req.user) && req.user.id === userId;
+  if (!self && role !== "owner") return fail(res, 403, "only a room owner can remove another member");
+
+  const outcome = await withRoomsLock(async () => {
+    const { rooms } = await readRoomStore();
+    const target = rooms.find((entry) => entry.id === id);
+    if (!target) return { missing: true };
+    const index = target.members.findIndex((entry) => entry.userId === userId);
+    if (index < 0) return { absent: true };
+    if (lastOwner(target.members, userId)) return { orphan: true };
+    target.members.splice(index, 1);
+    target.updatedAt = new Date().toISOString();
+    await writeRoomStore(rooms);
+    return { removed: true };
+  });
+
+  if (outcome.missing) return fail(res, 404, `room not found: ${id}`);
+  if (outcome.absent) return fail(res, 404, `${userId} is not a member of this room`);
+  if (outcome.orphan) return fail(res, 409, "a room needs at least one owner");
+  log("room member removed", id, userId);
+  json(res, 200, { removed: userId });
+}
+
+/**
+ * One-time boot migration. With no .rooms.json, create the default room "ทั่วไป"
+ * (open to every signed-in user) and file every existing board and group in it.
+ * The file is the marker, so a second boot does nothing, and a deployment that
+ * already has rooms never grows a second default one.
+ */
+async function migrateRooms() {
+  if (await fileExists(ROOMS_FILE)) return;
+  const summary = await withRoomsLock(async () => {
+    if (await fileExists(ROOMS_FILE)) return null; // another boot got there first
+    const now = new Date().toISOString();
+    const room = {
+      id: `room_${randomBytes(4).toString("hex")}`,
+      name: ROOM_DEFAULT_NAME,
+      color: "violet",
+      members: [],
+      everyone: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    let boards = 0;
+    for (const [id] of await listBoards()) {
+      try {
+        await migrateLegacy(id);
+        const meta = await readMeta(id);
+        if (ROOM_ID_RE.test(String(meta.roomId || ""))) continue; // filed by hand already
+        await mkdir(boardDir(id), { recursive: true });
+        await writeAtomic(metaPath(id), `${JSON.stringify({ ...meta, roomId: room.id }, null, 2)}\n`);
+        boards += 1;
+      } catch (error) {
+        log("rooms migration: could not file board", id, error?.message);
+      }
+    }
+    let groups = 0;
+    const store = await readGroupStore();
+    for (const group of store.groups) {
+      if (ROOM_ID_RE.test(String(group.roomId || ""))) continue;
+      group.roomId = room.id;
+      groups += 1;
+    }
+    if (groups) await writeGroupStore(store.groups);
+    await writeRoomStore([room]);
+    return { room, boards, groups };
+  });
+  if (!summary) return;
+  log(
+    `rooms: default room ${summary.room.id} "${ROOM_DEFAULT_NAME}" — ${summary.boards} board(s), ${summary.groups} group(s)`,
+  );
 }
 
 /* ---------------------------------------------------------- catalogue sync */
@@ -1524,13 +2276,26 @@ async function countElements(id, path, info) {
   return elements;
 }
 
-async function apiList(res) {
+async function apiList(res, req) {
   const boards = [];
   const live = await liveGroupIds();
+  const { rooms } = await readRoomStore();
+  const only = roomQuery(req);
+  if (only === null) return fail(res, 400, "invalid room id");
+  if (only !== undefined) {
+    const room = rooms.find((entry) => entry.id === only) || null;
+    if (!canSeeRoom(room, req.user)) return fail(res, 404, `room not found: ${only}`);
+  }
+  // no identity: every board, exactly as before rooms existed
+  const visible = isRealUser(req.user) ? new Set(visibleRooms(rooms, req.user).map((room) => room.id)) : null;
   for (const [id, path] of await listBoards()) {
     try {
       const info = await stat(path);
       const meta = await readMeta(id);
+      const room = roomOfMeta(rooms, meta);
+      // a board of somebody else's room is not in this list, not even as a row
+      if (visible && !(room ? visible.has(room.id) : isRoomAdmin(req.user))) continue;
+      if (only !== undefined && room?.id !== only) continue;
       const groupIds = groupIdsOf(meta, live);
       const elements = await countElements(id, path, info);
       boards.push({
@@ -1541,6 +2306,7 @@ async function apiList(res) {
         // groupIds is always an array ([] = no group) so a card can render it
         groupId: groupIds[0] || null,
         groupIds,
+        roomId: room?.id || null,
         bytes: info.size,
         updated: info.mtimeMs,
         elements,
@@ -1555,23 +2321,38 @@ async function apiList(res) {
 
 async function apiCreate(res, req) {
   let wanted = "";
+  let roomWanted;
   try {
-    const body = await readBody(req);
-    if (body.trim()) wanted = JSON.parse(body).name || "";
+    const raw = await readBody(req);
+    if (raw.trim()) {
+      const body = JSON.parse(raw);
+      wanted = body?.name || "";
+      roomWanted = body?.roomId;
+    }
   } catch {
     /* empty body is fine */
   }
+  // a board needs a room: the one named in the body (the caller must be in it)
+  // or the default room when it takes the caller
+  const { rooms } = await readRoomStore();
+  const target = await targetRoom(req, rooms, roomWanted);
+  if (target.status) return fail(res, target.status, target.error);
+  if (!target.room && isRealUser(req.user)) return fail(res, 400, 'expected "roomId" of a room you are in');
   const id = await uniqueId(wanted || `board-${new Date().toISOString().slice(0, 16).replace(/[:T-]/g, "")}`);
   const scene = emptyScene();
   await mkdir(boardDir(id), { recursive: true });
   await writeAtomic(scenePath(id), `${JSON.stringify(scene, null, 2)}\n`);
+  // the room is written before the actor: stampMetaActor merges into the sidecar
+  if (target.room) await writeAtomic(metaPath(id), `${JSON.stringify({ roomId: target.room.id }, null, 2)}\n`);
   await stampMetaActor(id, actorOfRequest(req), { created: true });
-  log("created", id);
+  log("created", id, target.room ? `in ${target.room.id}` : "");
   scheduleGalleryRebuild();
-  json(res, 201, { id, scene });
+  json(res, 201, { id, scene, roomId: target.room?.id || null });
 }
 
-async function apiGet(res, id) {
+async function apiGet(res, req, id) {
+  const access = await enterBoard(req, res, id);
+  if (!access) return;
   const file = await sceneFile(id);
   if (!file) return fail(res, 404, `board not found: ${id}`);
   let raw;
@@ -1588,6 +2369,10 @@ async function apiGet(res, id) {
 }
 
 async function apiPut(res, req, id) {
+  // the gate runs before the body is read: a stranger's multi-megabyte scene
+  // must not even be parsed
+  const access = await enterBoard(req, res, id);
+  if (!access) return;
   const raw = await readBody(req);
   let scene;
   try {
@@ -1606,8 +2391,9 @@ async function apiPut(res, req, id) {
   json(res, 200, { id, elements: scene.elements.length, savedAt: Date.now() });
 }
 
-async function apiDelete(res, id) {
-  if (!(await boardExists(id))) return fail(res, 404, `board not found: ${id}`);
+async function apiDelete(res, req, id) {
+  const access = await enterBoard(req, res, id);
+  if (!access) return;
   countCache.delete(id);
   // the folder owns the scene, its sidecar and its snapshots: deleting the
   // board means deleting the folder, not just the file it happens to live in
@@ -1642,8 +2428,9 @@ async function apiDelete(res, id) {
  * DATA_DIR is. Excalidraw's own undo stack lives in the tab's memory and is
  * never written anywhere; these snapshots are the only persisted history.
  */
-async function apiHistory(res, id) {
-  if (!(await boardExists(id))) return fail(res, 404, `board not found: ${id}`);
+async function apiHistory(res, req, id) {
+  const access = await enterBoard(req, res, id);
+  if (!access) return;
   // `by` comes from history/index.json: null for snapshots taken before the
   // index existed (or by an anonymous writer), never invented here.
   const files = await readHistoryIndex(id);
@@ -1666,8 +2453,9 @@ async function apiHistory(res, id) {
  * `tier` and `name` are matched against the same patterns that produced the
  * files, so a crafted name can never leave the tier directory.
  */
-async function apiHistoryFile(res, id, tier, name) {
-  if (!(await boardExists(id))) return fail(res, 404, `board not found: ${id}`);
+async function apiHistoryFile(res, req, id, tier, name) {
+  const access = await enterBoard(req, res, id);
+  if (!access) return;
   const pattern = tier === "changes" ? CHANGE_RE : tier === "daily" ? DAILY_RE : null;
   if (!pattern) return fail(res, 404, `unknown history tier: ${tier}`);
   if (!pattern.test(name)) return fail(res, 400, "invalid history snapshot name");
@@ -1701,7 +2489,8 @@ async function apiHistoryFile(res, id, tier, name) {
  * so a crafted name can never leave the tier directory.
  */
 async function apiHistoryRestore(res, req, id) {
-  if (!(await boardExists(id))) return fail(res, 404, `board not found: ${id}`);
+  const access = await enterBoard(req, res, id);
+  if (!access) return;
   const actor = actorOfRequest(req);
   const raw = await readBody(req);
   let payload;
@@ -2007,8 +2796,42 @@ const server = createServer(async (req, res) => {
     }
 
     if (path === "/api/boards") {
-      if (method === "GET") return await apiList(res);
+      if (method === "GET") return await apiList(res, req);
       if (method === "POST") return await apiCreate(res, req);
+      return fail(res, 405, "method not allowed");
+    }
+
+    // rooms (workspaces): the unit of visibility behind every board above
+    if (path === "/api/rooms") {
+      if (method === "GET") return await apiRoomsList(res, req);
+      if (method === "POST") return await apiRoomCreate(res, req);
+      return fail(res, 405, "method not allowed");
+    }
+
+    const roomMemberMatch = path.match(/^\/api\/rooms\/([^/]+)\/members\/([^/]+)$/);
+    if (roomMemberMatch) {
+      const [, id, userId] = roomMemberMatch;
+      if (!ROOM_ID_RE.test(id)) return fail(res, 400, "invalid room id");
+      if (method === "PATCH") return await apiRoomMemberPatch(res, req, id, userId);
+      if (method === "DELETE") return await apiRoomMemberRemove(res, req, id, userId);
+      return fail(res, 405, "method not allowed");
+    }
+
+    const roomMembersMatch = path.match(/^\/api\/rooms\/([^/]+)\/members$/);
+    if (roomMembersMatch) {
+      const id = roomMembersMatch[1];
+      if (!ROOM_ID_RE.test(id)) return fail(res, 400, "invalid room id");
+      if (method === "GET") return await apiRoomMembers(res, req, id);
+      if (method === "POST") return await apiRoomMemberAdd(res, req, id);
+      return fail(res, 405, "method not allowed");
+    }
+
+    const roomMatch = path.match(/^\/api\/rooms\/([^/]+)$/);
+    if (roomMatch) {
+      const id = roomMatch[1];
+      if (!ROOM_ID_RE.test(id)) return fail(res, 400, "invalid room id");
+      if (method === "PATCH") return await apiRoomPatch(res, req, id);
+      if (method === "DELETE") return await apiRoomDelete(res, req, id);
       return fail(res, 405, "method not allowed");
     }
 
@@ -2016,7 +2839,7 @@ const server = createServer(async (req, res) => {
     if (metaMatch) {
       const id = metaMatch[1];
       if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
-      if (method === "GET") return await apiMetaGet(res, id);
+      if (method === "GET") return await apiMetaGet(res, req, id);
       if (method === "PATCH") return await apiMetaPatch(res, req, id);
       return fail(res, 405, "method not allowed");
     }
@@ -2025,7 +2848,7 @@ const server = createServer(async (req, res) => {
     if (historyFileMatch) {
       const [, id, tier, name] = historyFileMatch;
       if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
-      if (method === "GET") return await apiHistoryFile(res, id, tier, name);
+      if (method === "GET") return await apiHistoryFile(res, req, id, tier, name);
       return fail(res, 405, "method not allowed");
     }
 
@@ -2042,7 +2865,7 @@ const server = createServer(async (req, res) => {
     if (historyMatch) {
       const id = historyMatch[1];
       if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
-      if (method === "GET") return await apiHistory(res, id);
+      if (method === "GET") return await apiHistory(res, req, id);
       return fail(res, 405, "method not allowed");
     }
 
@@ -2050,14 +2873,14 @@ const server = createServer(async (req, res) => {
     if (boardMatch) {
       const id = boardMatch[1];
       if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
-      if (method === "GET") return await apiGet(res, id);
+      if (method === "GET") return await apiGet(res, req, id);
       if (method === "PUT") return await apiPut(res, req, id);
-      if (method === "DELETE") return await apiDelete(res, id);
+      if (method === "DELETE") return await apiDelete(res, req, id);
       return fail(res, 405, "method not allowed");
     }
 
     if (path === "/api/groups") {
-      if (method === "GET") return await apiGroupsList(res);
+      if (method === "GET") return await apiGroupsList(res, req);
       if (method === "POST") return await apiGroupCreate(res, req);
       return fail(res, 405, "method not allowed");
     }
@@ -2066,7 +2889,7 @@ const server = createServer(async (req, res) => {
     if (groupMatch) {
       const id = groupMatch[1];
       if (method === "PATCH") return await apiGroupPatch(res, req, id);
-      if (method === "DELETE") return await apiGroupDelete(res, id);
+      if (method === "DELETE") return await apiGroupDelete(res, req, id);
       return fail(res, 405, "method not allowed");
     }
 
@@ -2083,6 +2906,8 @@ const server = createServer(async (req, res) => {
       }
       const direct = raw.match(/^([^/]+)\.excalidraw$/i);
       if (direct && ID_RE.test(direct[1])) {
+        // a download is a read of the board: same room, same 404 for a stranger
+        if (!(await canSeeBoard(req.user, direct[1]))) return fail(res, 404, "scene not found");
         const file = await sceneFile(direct[1]);
         if (file && (await serveFile(req, res, file))) return;
       }
@@ -2092,6 +2917,15 @@ const server = createServer(async (req, res) => {
     if (path === "/gallery" || path.startsWith("/gallery/")) {
       const rel = path.replace(/^\/gallery\/?/, "");
       const candidate = rel === "" || path.endsWith("/") ? join(rel, "index.html") : rel;
+      // a thumbnail is a board's preview, so it needs the board's room
+      const thumbBoard = candidate.match(/^thumbs\/([^/]+)\.png$/i);
+      if (thumbBoard && ID_RE.test(thumbBoard[1]) && !(await canSeeBoard(req.user, thumbBoard[1]))) {
+        return fail(res, 404, "not found in gallery");
+      }
+      // the page and its manifest are the whole library in one file
+      if (CATALOGUE_PAGES.has(candidate) && !(await canSeeCatalogue(req.user))) {
+        return send(res, 403, catalogueLockedPage(), { "Content-Type": "text/html; charset=utf-8" });
+      }
       const file = within(GALLERY_DIR, candidate);
       if (file && (await serveFile(req, res, file))) return;
       const dirIndex = within(GALLERY_DIR, join(candidate, "index.html"));
@@ -2101,6 +2935,9 @@ const server = createServer(async (req, res) => {
 
     // the catalogue is the landing page
     if (path === "/" || path === "/index.html") {
+      if (!(await canSeeCatalogue(req.user))) {
+        return send(res, 403, catalogueLockedPage(), { "Content-Type": "text/html; charset=utf-8" });
+      }
       const home = within(GALLERY_DIR, "index.html");
       if (await serveFile(req, res, home, { cache: "no-cache" })) return;
     }
@@ -2118,7 +2955,9 @@ const server = createServer(async (req, res) => {
     const boardRoute = path.match(/^\/b\/([^/]+)\/?$/);
     if (boardRoute) {
       const id = decodeURIComponent(boardRoute[1]);
-      const known = ID_RE.test(id) && (await boardExists(id));
+      // whether the shell answers 200 or 404 is itself an answer about the
+      // board, so it goes through the same membership check as the API
+      const known = ID_RE.test(id) && (await canSeeBoard(req.user, id));
       // the shell always renders; 404 tells the browser the board is missing
       if (await serveFile(req, res, shell, { status: known ? 200 : 404 })) return;
     }
@@ -2134,7 +2973,7 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.on("upgrade", (request, socket, head) => {
+server.on("upgrade", async (request, socket, head) => {
   // the same rule as the API, checked before the board id: a tab that cannot
   // identify itself has no business joining a live room either
   request.user = identity.resolveUser(request);
@@ -2152,6 +2991,19 @@ server.on("upgrade", (request, socket, head) => {
     id = null;
   }
   if (!id || !ID_RE.test(id)) {
+    socket.destroy();
+    return;
+  }
+  // a socket both reads and writes the board, so it needs the same membership
+  // as the API: another room's board is answered 404, exactly like HTTP
+  try {
+    if (!(await canSeeBoard(request.user, id))) {
+      socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+  } catch (error) {
+    log("upgrade membership check failed", id, error?.message);
     socket.destroy();
     return;
   }
@@ -2199,6 +3051,9 @@ async function boot() {
   await sweepAllSceneTemps().catch((error) => log("temp sweep failed:", error?.message));
   // flat history from older releases becomes the two gzip tiers, once
   await migrateAllHistories().catch((error) => log("history migrate failed:", error?.message));
+  // rooms arrive with this release: the first boot files every board and group
+  // it finds in the default room, so nothing turns invisible on the way up
+  await migrateRooms().catch((error) => log("rooms migrate failed:", error?.message));
   server.listen(PORT, "0.0.0.0", () => {
     log(`boards server on :${PORT}`);
     log(`data   ${DATA_DIR}`);

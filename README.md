@@ -17,6 +17,12 @@ http://localhost:5001          # catalog + ตัวแก้ไข อยู่
 - หน้าแรกเป็น catalog การ์ดกระดาน พร้อมรูปพรีวิว, ช่องค้นหา (ชื่อ/คำอธิบาย/แท็ก) และปุ่ม `+ กระดานใหม่`
 - จัดหมวดหมู่กระดานได้ (ชื่อ + สี) — **ใบเดียวอยู่ได้หลายหมวด** และไปปรากฏใต้ทุกหมวด; ติ๊กเปลี่ยนหมวดได้จากเมนูบนการ์ด (ยิง PATCH ครั้งเดียวต่อการเปลี่ยน)
 - แต่ละหมวดหุบ/กางได้ จำสถานะไว้ในเบราว์เซอร์; ค้นหาสลับกับ chip หมวดได้ (ผลคือส่วนตัดกัน)
+- **ห้อง (rooms)**: กระดานและหมวดถูกจัดเป็นห้อง — เห็นเฉพาะของห้องที่ตัวเองอยู่; พอเปิด `AUTH_MODE=header` ทุกทางเข้าถูกกรองด้วยห้องเดียวกัน (API, ดาวน์โหลด `/scenes/…`, รูปพรีวิว, หน้า `/b/<id>`, WebSocket) — กระดานของห้องอื่นตอบ `404` เหมือนไม่มีอยู่ ไม่ใช่ `403`
+  - ห้อง `ทั่วไป` ตอน start ครั้งแรกเป็นห้องแบบ `everyone` — ทุกคนที่ล็อกอินเห็นหมด จึงไม่มีใครเสียกระดานเดิมตอนเปิดใช้ตัวตน; เปลี่ยนเป็นห้องธรรมดาได้ด้วย `PATCH {"everyone":false}`
+  - สร้างห้องไหนก็เป็นเจ้าของห้องนั้นทันที; เพิ่ม/ถอดสมาชิก, เปลี่ยนชื่อ, ลบห้อง ทำได้เฉพาะเจ้าของห้อง และห้องต้องเหลือเจ้าของอย่างน้อย 1 คน (ลบตัวเองคนสุดท้าย = 409)
+  - ย้ายกระดานข้ามห้องได้ (`PATCH /api/boards/<id>/meta {"roomId":"…"}`) — ต้องเห็นทั้งห้องเก่าและห้องใหม่ และการย้ายจะถอดหมวดของกระดานออก เพราะหมวดเป็นของห้อง
+  - `AUTH_MODE=none` = ไม่กรองอะไรเลย พฤติกรรมเดิมทุกอย่าง
+  - **catalog ยังเป็นของทั้งคลัง** — คนที่เห็นไม่ครบทุกห้องจะได้หน้า 403 แทน (กันชื่อ/พรีวิวของห้องอื่นหลุด); UI แยกตามห้องเป็นงานเฟสถัดไป
 - **สลับมุมมองได้ 3 แบบ** จากปุ่มที่แถวหัวเรื่อง — `การ์ด` (กริดการ์ดแนวตั้ง), `แถว` (แถวเต็มความกว้าง อ่านชื่อ/ขนาดง่าย) และ `bento` (กริดผสม: ใบที่เนื้อหาเยอะ/ผืนใหญ่กว่าได้ช่อง 2×2, ผืนกว้างได้ 2 คอลัมน์, ผืนสูงได้ 2 แถว ใบเล็กได้ 1 ช่อง) — ขนาดช่องคิดจากจำนวน element และสัดส่วนภาพของแต่ละกระดาน (คำนวณตอน build) และจำโหมดที่เลือกไว้ใน `localStorage["boards-view"]` โดยใช้ก่อนเฟรมแรก
 - **พับแถบหมวดหมู่** ด้วยปุ่มที่มุมขวาของหัวเรื่อง: พับแล้วเหลือหัวเรื่องแถวเดียว ความสูง 56px (จากเดิมที่บวมได้ทั้งจอเมื่อหมวดเยอะ) จำสถานะใน `localStorage["boards-bar"]`; ถ้ากำลังกรองด้วย chip อยู่จะมีจุดบอกว่าซ่อนฟิลเตอร์ไว้ และกดแล้วกางกลับมาเห็นชิปพร้อมสถานะเดิม
 - เปลี่ยนชื่อ/คำอธิบาย/หมวดจากหน้ารวมที่เดียว — คนที่เปิดกระดานอยู่เห็นชื่อใหม่ทันที
@@ -179,6 +185,10 @@ gallery/scenes/<id>/
 - เซิร์ฟเวอร์ **แปลงไฟล์ history รุ่นแบนตอน start ครั้งเดียว** (รันซ้ำได้): ไฟล์ใหม่สุดของแต่ละวัน → `daily/` (ไม่เกิน `HISTORY_DAYS` วัน), ที่เหลือใหม่สุด → `changes/` (ไม่เกิน `HISTORY_KEEP` ชุด) แล้วลบไฟล์เดิมที่เหลือทิ้ง; ปิดด้วย `HISTORY_MIGRATE=0`; สรุปหนึ่งบรรทัดต่อกระดานลง log
   (วันของแต่ละ snapshot ดูจาก **mtime ของไฟล์** — คัดลอกข้อมูลด้วย `ditto`/`cp -a` เสมอ ถ้าเครื่องมือทิ้ง mtime ทุกไฟล์จะกลายเป็นวันเดียวกันและ log จะเตือน)
 - หมวดหมู่เก็บรวมที่ `gallery/scenes/.groups.json` ไฟล์เดียว (ขึ้นต้นด้วยจุด จึงไม่ถูกนับเป็นกระดาน)
+- ห้องเก็บรวมที่ `gallery/scenes/.rooms.json` ไฟล์เดียว: `{version:1, rooms:[{id,name,color,everyone,members:[…],createdAt,updatedAt}]}` — `id` หน้าตา `/^room_[0-9a-f]{8}$/`, สมาชิกแต่ละคนเป็น `{userId, role}` โดย `role` = `owner`/`member`
+- กระดานจำห้องของตัวเองไว้ใน `meta.json` (`"roomId"`) และหมวดจำห้องไว้ใน `.groups.json` (`"roomId"` ต่อหมวด)
+  - ไม่มี `roomId` (หรือชี้ไปห้องที่หายไปแล้ว) = ถือว่าอยู่ห้อง `everyone` ตั้งต้น; ถ้าไม่มีห้อง `everyone` เหลืออยู่ กระดานนั้นจะเห็นได้เฉพาะผู้ดูแล (กันไม่ให้กระดานหลุดมือคนที่ซ่อมได้)
+- **start ครั้งแรกหลังอัปเดต** เซิร์ฟเวอร์สร้างห้อง `ทั่วไป` ให้ก่อน แล้วย้ายกระดาน/หมวดที่ยังไม่มีห้องเข้าไป (มี `.rooms.json` อยู่แล้วจะข้าม) และพิมพ์สรุปหนึ่งบรรทัดลง log — ข้อมูลเดิมไม่ถูกแก้อย่างอื่น
 - ไฟล์ดิบของทุกกระดานอยู่ที่ `/scenes/<id>.excalidraw` — ดาวน์โหลดจากการ์ดในหน้ารวมได้
 - สำรอง: `cp -a gallery/scenes ~/backups/scenes-$(date +%F)` ได้ทั้ง scene, meta และ history
 - กู้ snapshot: `gunzip -c gallery/scenes/<id>/history/changes/<ไฟล์>.excalidraw.gz > gallery/scenes/<id>/scene.excalidraw` (ของชั้น `daily/` ก็แบบเดียวกัน)
@@ -293,8 +303,8 @@ networks:
 |---|---|---|
 | GET | `/api/health` | `{ ok: true, commit, date, dataDir }` — `commit`/`date` มาจากตอน build (ไม่ตั้ง = `"dev"`); ตอบเสมอแม้เปิด `AUTH_REQUIRED=1` |
 | GET | `/api/me` | `{id,name,email,roles,source}` ของผู้เรียก หรือ `{anonymous:true}` — ตอบเสมอแม้เปิด `AUTH_REQUIRED=1` |
-| GET | `/api/boards` | `{boards:[{id,title,subtitle,groupId,groupIds,bytes,updated,elements}]}` (`groupIds` = หมวดทั้งหมดของกระดาน) |
-| POST | `/api/boards` | สร้างใหม่ body `{"name":"..."}` คืน `{id, scene}` |
+| GET | `/api/boards` | `{boards:[{id,title,subtitle,groupId,groupIds,roomId,bytes,updated,elements}]}` (`groupIds` = หมวดทั้งหมดของกระดาน, `roomId` = ห้อง) — `?room=<id>` กรองเฉพาะห้องนั้น (ห้องที่มองไม่เห็น 404, id ผิดรูปแบบ 400); ไม่ส่ง `?room=` = ทุกห้องที่เห็น |
+| POST | `/api/boards` | สร้างใหม่ body `{"name":"...","roomId":"..."}` คืน `{id, scene, roomId}` — ไม่ส่ง `roomId` = ห้อง `everyone` ตั้งต้น (ถ้าอยู่); ห้องที่มองไม่เห็น 403 |
 | GET | `/api/boards/:id` | scene เต็ม |
 | PUT | `/api/boards/:id` | เขียนทับ (validate `type === "excalidraw"`, `elements` เป็น array) |
 | GET | `/api/boards/:id/history` | `{id, every, keep, days, changes:[{name,bytes,savedAt,by}], daily:[{name,date,bytes,savedAt,by}]}` ใหม่สุดก่อน — ไฟล์เป็น gzip; `by` = `{id,name}` ของคนที่ทำให้เกิด snapshot หรือ `null` |
@@ -302,12 +312,20 @@ networks:
 | GET | `/api/boards/:id/history/daily/:name` | เหมือนข้างบน แต่ของชั้น `daily` |
 | POST | `/api/boards/:id/history/restore` | body `{"tier":"changes"\|"daily","name":"…"}` → เขียน snapshot นั้นทับ scene ของกระดาน คืน **scene ที่กู้คืน**; ก่อนเขียนจะเก็บ scene ปัจจุบันเป็น snapshot ใหม่ในชั้น `changes` ก่อนเสมอ (แม้ตัวนับยังไม่ครบ `HISTORY_EVERY`) แล้ว broadcast `{type:"update", scene, restore:true}` ให้ทุกแท็บของกระดาน (แท็บที่ได้ `restore` แทนที่ element ทั้งชุด ไม่ merge); `tier`/`name` ผิดรูปแบบหรือ traversal 400, ไม่พบไฟล์ 404 |
 | GET | `/api/boards/:id/meta` | `{id,title,subtitle,tags,groupId,groupIds,createdBy?,updatedBy?,updatedAt?}` — `title` ว่างแปลว่าใช้ `id`, `groupIds` เป็น array เสมอ (`[]` = ไม่มีหมวด); ฟิลด์ผู้ใช้มีเฉพาะเมื่อรู้ตัวตนจริง (หรือมีชื่อจาก editor) |
-| PATCH | `/api/boards/:id/meta` | เปลี่ยนชื่อ/หมวด — `{"title":"..."}`, `{"groupIds":["grp_a","grp_b"]}` (แทนทั้งลิสต์, `[]` = ล้าง, id ไม่มีจริง 404, เกิน 20 ตัว 400) หรือแบบเดิม `{"groupId":"grp_…"}` (แทนลิสต์ด้วยตัวเดียว, `""`/`null` = ล้าง) |
+| PATCH | `/api/boards/:id/meta` | เปลี่ยนชื่อ/หมวด/ห้อง — `{"title":"..."}`, `{"groupIds":["grp_a","grp_b"]}` (แทนทั้งลิสต์, `[]` = ล้าง, id ไม่มีจริง 404, เกิน 20 ตัว 400) หรือแบบเดิม `{"groupId":"grp_…"}` (แทนลิสต์ด้วยตัวเดียว, `""`/`null` = ล้าง); `{"roomId":"room_…"}` = ย้ายห้อง (ต้องเห็นทั้งสองห้อง, id ไม่มีจริง/มองไม่เห็น 404) — ส่ง `roomId` พร้อม `groupIds`/`groupId` พร้อมกันไม่ได้ (400) เพราะย้ายห้องถอดหมวดให้อยู่แล้ว; หมวดที่ย้ายมาใส่ต้องเป็นของห้องนั้น |
 | DELETE | `/api/boards/:id` | ลบทั้งโฟลเดอร์ + แจ้ง socket (`{type:"deleted"}`) |
-| GET | `/api/groups` | `{groups:[{id,name,color,createdAt,updatedAt,createdBy?,updatedBy?,count}]}` — `count` = จำนวนกระดานที่ *รวม* หมวดนี้ (กระดานอยู่หลายหมวดนับในทุกหมวด) |
-| POST | `/api/groups` | สร้างหมวด `{"name":"...","color":"..."}` (ไม่ใส่สี = `violet`); ชื่อซ้ำ 409 |
+| GET | `/api/groups` | `{groups:[{id,name,color,roomId,createdAt,updatedAt,createdBy?,updatedBy?,count}]}` — `count` = จำนวนกระดานที่ *รวม* หมวดนี้ (กระดานอยู่หลายหมวดนับในทุกหมวด); `?room=<id>` กรองเฉพาะห้อง |
+| POST | `/api/groups` | สร้างหมวด `{"name":"...","color":"...","roomId":"..."}` (ไม่ใส่สี = `violet`, ไม่ใส่ห้อง = ห้อง `everyone`); ชื่อซ้ำ *ในห้องเดียวกัน* 409 |
 | PATCH | `/api/groups/:id` | เปลี่ยนชื่อ/สี |
 | DELETE | `/api/groups/:id` | ลบหมวด — ถอดเฉพาะ id นั้นออกจากทุกกระดาน หมวดอื่นของกระดานยังอยู่; คืน `{deleted, moved}` |
+| GET | `/api/rooms` | `{rooms:[{id,name,color,everyone,role,memberCount,boardCount}]}` — เฉพาะห้องที่ผู้เรียกเห็น (`role` = บทบาทของเขาในห้องนั้น) |
+| POST | `/api/rooms` | สร้างห้อง `{"name":"...","color":"...","everyone":true\|false}` (ไม่ใส่สี = `violet`); ผู้สร้างเป็นเจ้าของห้อง; ชื่อซ้ำ 409, ชื่อว่างหรือเกิน 40 ตัว 400 |
+| PATCH | `/api/rooms/:id` | เปลี่ยนชื่อ/สี/`everyone` — เฉพาะเจ้าของห้อง (คนอื่น 403), ไม่ได้ส่งอะไรเลย 400, ชื่อไปชนห้องอื่น 409 |
+| DELETE | `/api/rooms/:id` | ลบห้อง — ลบได้เฉพาะห้องว่าง (ยังมีกระดาน/หมวด 409 บอกจำนวน) |
+| GET | `/api/rooms/:id/members` | `{room, members:[{userId,role,addedBy?,addedAt}]}` |
+| POST | `/api/rooms/:id/members` | เพิ่มสมาชิก `{"userId":"…","role":"member"\|"owner"}` — เฉพาะเจ้าของห้อง; คนเดิม 409, role แปลก 400 |
+| PATCH | `/api/rooms/:id/members/:userId` | เปลี่ยนบทบาทสมาชิก — ลดเจ้าของคนสุดท้ายไม่ได้ (409) |
+| DELETE | `/api/rooms/:id/members/:userId` | เอาออกจากห้อง — สมาชิกถอนตัวเองได้, เจ้าของเอาคนอื่นออกได้, เจ้าของคนสุดท้ายออกไม่ได้ (409) |
 
 WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหัสแท็บ>` — ตัวตนมาจาก `resolveUser()` ตัวเดียวกับ HTTP (`name` ใน query เป็นแค่ชื่อของแท็บในโหมด `none`; เปิด `AUTH_REQUIRED=1` แล้วไม่มีตัวตน = upgrade ถูกปฏิเสธ 401) — ฝั่งเซิร์ฟเวอร์ส่ง `welcome`, `presence`, `update`
 (มี `restore: true` เมื่อมาจากการกู้คืนประวัติ), `saved`/`save-failed`, `pointer`, `meta`, `deleted`
@@ -341,6 +359,7 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 | `AUTH_HEADER_NAME` | `x-user-name` | header ของชื่อที่แสดง (รองรับไทย) |
 | `AUTH_HEADER_EMAIL` | `x-user-email` | header ของอีเมล |
 | `AUTH_HEADER_ROLES` | `x-user-roles` | header ของสิทธิ์ คั่นด้วย comma |
+| `ROOM_ADMIN_ROLE` | `boards-admin` | ชื่อ role ที่ถือว่าเป็นผู้ดูแลทุกห้อง (เห็น/จัดการได้หมด) |
 
 ---
 
@@ -354,6 +373,7 @@ node scripts/test-history.mjs          # history 2 ชั้น: ทุก 30 �
 node scripts/test-history-restore.mjs  # กู้คืน: เขียนทับด้วย snapshot ที่เลือก, เก็บ scene เดิมก่อนเสมอ (undo ได้), 400/404, broadcast, save ที่ค้างใน debounce ถูกเขียนก่อน
 node scripts/test-board-meta.mjs       # เปลี่ยนชื่อ/คำอธิบาย + broadcast
 node scripts/test-identity.mjs         # ชั้นตัวตน: AUTH_MODE none/header, trusted proxy, AUTH_REQUIRED 401 + WS 401, /api/me, createdBy/updatedBy/by, กู้คืน, config ผิดต้องไม่ start
+node scripts/test-rooms.mjs            # ห้อง: migrate ครั้งแรก, ทุกคนในห้อง everyone, กระดาน/หมวด/พรีวิว/WS ของห้องอื่น = 404, ย้ายห้องถอดหมวด, เจ้าของคนสุดท้าย, ลบห้องไม่ว่าง 409, catalog 403
 node scripts/test-board-presence.mjs   # presence, sid ซ้ำ, heartbeat, relay เฟรม pointer/เลเซอร์
 node scripts/test-preview-watcher.mjs  # พรีวิว render ครั้งแรก, แก้ scene แล้ว render ใหม่, stamp ตาม scene
 node scripts/test-grid-resize.mjs      # ตาราง: ย่อ/ขยายแถวและคอลัมน์
@@ -453,7 +473,9 @@ docker compose up -d --build
 
 ## ข้อจำกัด
 
-- ไม่มีระบบสิทธิ์/login — ใครเข้าถึงพอร์ตได้ก็แก้ได้ ควรวางไว้หลัง LAN, VPN หรือ reverse proxy ที่มี auth
+- ไม่มีระบบสิทธิ์/login ในตัว — ตัวตนมาจาก reverse proxy (`AUTH_MODE=header`); ถ้าไม่ตั้ง ทุกคนที่เข้าถึงพอร์ตได้ก็แก้ได้ ควรวางไว้หลัง LAN, VPN หรือ proxy ที่มี auth
+- ห้องเป็นการ **แบ่งการมองเห็น** ไม่ใช่สิทธิ์เชิงลึก: คนที่อยู่ในห้องแก้/ลบกระดานในห้องนั้นได้ทุกใบ (ยังไม่มีสิทธิ์ระดับกระดาน)
+- หน้า catalog ยังสร้างจากทุกกระดานของทุกห้อง — คนที่เห็นไม่ครบทุกห้องจึงได้ 403 แทนหน้า catalog (UI แยกห้องเป็นงานเฟสถัดไป)
 - ไม่มี remote cursor เป็นหัวลูกศรตามคนอื่น (ตั้งใจปิดด้วย `renderCursor: false`) — เห็นกันเฉพาะเส้นเลเซอร์; เฟรม `{type:"pointer"}` ส่งเฉพาะตอนใช้ปากกาเลเซอร์ (จำกัด ~30 เฟรม/วินาที) ไม่ได้ส่งตลอดเวลา
 - ถ้าสองคนแก้ **element เดียวกัน** พร้อมกัน ตัวที่มาหลังสุดชนะ
 - ลบกระดานที่ยังมีคนเปิดอยู่: หน้าของเขาจะกดบันทึกแล้วได้ 404 (`บันทึกไม่สำเร็จ`) และไม่สร้างกระดานกลับมา — สร้างกระดานใหม่ได้จาก `+ กระดานใหม่` เท่านั้น
