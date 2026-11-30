@@ -1,21 +1,23 @@
 #!/usr/bin/env node
 /**
- * Catalog check for the multi-group (หมวดหมู่) UI and the dark/light theme.
+ * Catalog check for the one-group (หมวดหมู่) UI and the dark/light theme.
  *
  * Builds a throwaway catalogue from three scenes, serves it from a stub API that
- * implements the documented multi-membership contract, and drives headless
- * Chrome over CDP to prove the behaviours the backend worker has to support:
+ * implements the documented one-group contract, and drives headless Chrome over
+ * CDP to prove the behaviours the backend worker has to support:
  *
- *   - a board can be filed under several groups at once (groupIds: string[])
- *   - the grid repeats that board as a card in every group's section, and only
- *     in "ไม่มีหมวดหมู่" when it belongs to none
- *   - the per-card trigger (button.card-group) opens a multi-select popover;
- *     one tick sends one PATCH {groupIds} and re-renders, keeping the menu open
- *   - a 404 from that PATCH reverts the checkbox and says so
- *   - a chip filters to its own section; search works across duplicated cards
- *   - create / rename / delete a group, including boards in several groups
- *   - legacy servers (groupId only, or no inline membership at all), a missing
- *     /api/groups, the 393px layout, the theme toggle and its no-flash head script
+ *   - a board holds at most one group (a single groupId, groupIds [] or [id])
+ *   - the grid draws that board in exactly one section, and only in
+ *     "ไม่มีหมวดหมู่" when it belongs to none
+ *   - the per-card trigger (button.card-group) opens a single-choice radio list
+ *     ("ไม่มีหมวด", the room's groups, "+ หมวดใหม่"); choosing a row sends one
+ *     PATCH {groupId} and closes the popover
+ *   - a 404 from that PATCH puts the previous choice back and says so
+ *   - a chip filters to its own section; search narrows to the matching card
+ *   - create / rename / delete a group, and assigning a board to a new group
+ *   - legacy servers (groupIds array, groupId only, or no inline membership at
+ *     all), a missing /api/groups, the 393px layout, the theme toggle and its
+ *     no-flash head script
  *
  * Usage: node scripts/test-catalog-groups.mjs
  * Needs: node 22+ (global WebSocket), a local Chrome. Exits non-zero on failure.
@@ -210,10 +212,10 @@ function createStub(siteDir, slugs) {
       { id: G1, name: "ลูกค้า", color: "violet", createdAt: "2026-11-01T09:00:00.000Z", updatedAt: "2026-11-01T09:00:00.000Z" },
       { id: G2, name: "งานภายใน", color: "teal", createdAt: "2026-11-02T09:00:00.000Z", updatedAt: "2026-11-02T09:00:00.000Z" },
     ],
-    // alpha is deliberately in two groups, beta in one, gamma in none
+    // one group per board: alpha in G1, beta in G2, gamma in none
     membership: new Map([
-      [slugs[0], [G1, G2]],
-      [slugs[1], [G1]],
+      [slugs[0], [G1]],
+      [slugs[1], [G2]],
       [slugs[2], []],
     ]),
     boards: new Map(
@@ -347,15 +349,15 @@ function createStub(siteDir, slugs) {
           if (typeof parsed.subtitle === "string") board.subtitle = parsed.subtitle.slice(0, 120);
           if (Object.prototype.hasOwnProperty.call(parsed, "groupIds")) {
             if (!Array.isArray(parsed.groupIds)) return json(res, 400, { error: "groupIds must be an array" });
-            const next = [];
-            for (const groupId of parsed.groupIds) {
-              if (typeof groupId !== "string" || !state.groups.some((group) => group.id === groupId)) {
-                // matches the documented contract: an unknown id is a 404
-                return json(res, 404, { error: "unknown group" });
-              }
-              if (!next.includes(groupId)) next.push(groupId);
+            // one group per board: the older array shape carries 0 or 1 id
+            if (parsed.groupIds.length > 1) {
+              return json(res, 400, { error: 'a board holds one group: send at most one id in "groupIds"' });
             }
-            state.membership.set(id, next);
+            const only = parsed.groupIds[0];
+            if (only === undefined) state.membership.set(id, []);
+            else if (typeof only === "string" && state.groups.some((group) => group.id === only)) {
+              state.membership.set(id, [only]);
+            } else return json(res, 404, { error: "unknown group" });
           } else if (Object.prototype.hasOwnProperty.call(parsed, "groupId")) {
             const next = parsed.groupId;
             if (next === null || next === "") state.membership.set(id, []);
@@ -417,11 +419,11 @@ function createStub(siteDir, slugs) {
           return json(res, 200, { group: groupJson(group) });
         }
         if (req.method === "DELETE") {
-          // a board in several groups only loses this one membership
+          // one group per board: every member falls back to ไม่มีหมวดหมู่
           const moved = countOf(id);
           state.groups = state.groups.filter((item) => item.id !== id);
           for (const [boardId, ids] of [...state.membership.entries()]) {
-            state.membership.set(boardId, ids.filter((groupId) => groupId !== id));
+            if (ids.includes(id)) state.membership.set(boardId, []);
           }
           return json(res, 200, { deleted: id, moved });
         }
@@ -741,7 +743,10 @@ const HELPERS = `
     card: function (card) {
       var btn = card.querySelector("button.card-group");
       var menu = card.querySelector(".group-menu");
-      var boxes = menu ? Array.prototype.slice.call(menu.querySelectorAll('input[type="checkbox"]')) : [];
+      var radios = menu ? Array.prototype.slice.call(menu.querySelectorAll('input[type="radio"]')) : [];
+      var rows = menu ? Array.prototype.slice.call(menu.querySelectorAll("label")) : [];
+      var create = menu && menu.querySelector(".group-create");
+      var none = menu ? menu.querySelector('input[type="radio"][value=""]') : null;
       return {
         slug: card.dataset.slug,
         section: card.dataset.section || "",
@@ -750,10 +755,20 @@ const HELPERS = `
         hasPopup: btn ? btn.getAttribute("aria-haspopup") : null,
         pickHidden: card.querySelector(".group-pick") ? card.querySelector(".group-pick").hidden : null,
         menuHidden: menu ? menu.hidden : null,
-        boxes: boxes.map(function (box) { return box.value; }),
-        checked: boxes.filter(function (box) { return box.checked; }).map(function (box) { return box.value; }),
-        clear: !!menu.querySelector(".group-clear"),
-        clearText: menu.querySelector(".group-clear") ? menu.querySelector(".group-clear").textContent.trim() : null,
+        // the rows of the single-choice list, "" being ไม่มีหมวด
+        values: radios.map(function (box) { return box.value; }),
+        names: radios.map(function (box) { return box.getAttribute("aria-label"); }),
+        checked: radios.filter(function (box) { return box.checked; }).map(function (box) { return box.value; }),
+        rows: rows.length,
+        current: rows.filter(function (row) { return row.dataset.current === "1"; }).map(function (row) { return row.textContent.trim(); }),
+        hasNone: !!none,
+        noneChecked: !!(none && none.checked),
+        create: !!create,
+        createText: create ? create.textContent.trim() : null,
+        // legacy names kept so the assertions below read the same way
+        boxes: radios.map(function (box) { return box.value; }),
+        clear: false,
+        clearText: null,
       };
     },
     one: function (slug, key) {
@@ -928,10 +943,21 @@ async function main() {
       cardTags.every((tag) => / data-slug="[^"]+"/.test(tag) && / data-groups="[^"]*"/.test(tag)),
     `${cardTags.length} card tags`,
   );
-  check("build: html ships the multi-select menu markup, not the old select", indexHtml.includes('class="group-menu"') && indexHtml.includes('aria-haspopup="true"') && !indexHtml.includes("select class=\"card-group\""));
+  check("build: html ships the popover menu markup, not the old select", indexHtml.includes('class="group-menu"') && indexHtml.includes('aria-haspopup="true"') && !indexHtml.includes("select class=\"card-group\""));
   const manifest = JSON.parse(await readFile(path.join(siteDir, "manifest.json"), "utf8"));
   const manifestBoards = Array.isArray(manifest.boards) ? manifest.boards : [];
-  check("build: manifest lists 3 boards with a groupIds array", manifestBoards.length === 3 && manifestBoards.every((board) => Array.isArray(board.groupIds)), `${manifestBoards.length} boards`);
+  check(
+    "build: manifest lists 3 boards, each with a groupId and a 0/1-id groupIds",
+    manifestBoards.length === 3 &&
+      manifestBoards.every(
+        (board) =>
+          typeof board.groupId === "string" &&
+          Array.isArray(board.groupIds) &&
+          board.groupIds.length <= 1 &&
+          (board.groupIds.length === 0 ? board.groupId === "" : board.groupIds[0] === board.groupId),
+      ),
+    JSON.stringify(manifestBoards.map((board) => [board.groupId, board.groupIds])),
+  );
 
   /* stub API */
   const stub = createStub(siteDir, SEEDS.map((seed) => seed.id));
@@ -965,12 +991,12 @@ async function main() {
     check("sections: one per group plus __none__, in group order", JSON.stringify(keys) === JSON.stringify([G1, G2, "__none__"]), JSON.stringify(keys));
 
     const alphaCopies = await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)})`);
-    check("sections: a board in two groups has two copies, one per section", alphaCopies.length === 2 && alphaCopies.every((copy) => copy.section === G1 || copy.section === G2), JSON.stringify(alphaCopies.map((copy) => copy.section)));
+    check("sections: a board in one group has exactly one card, in that section", alphaCopies.length === 1 && alphaCopies[0].section === G1, JSON.stringify(alphaCopies.map((copy) => copy.section)));
 
     const g1 = await cdp.evaluate(`__t.section(${JSON.stringify(G1)})`);
-    check("sections: group one shows alpha and beta", JSON.stringify(g1.unique.slice().sort()) === JSON.stringify([SEEDS[0].id, SEEDS[1].id].sort()), JSON.stringify(g1.unique));
+    check("sections: group one shows only alpha", JSON.stringify(g1.unique) === JSON.stringify([SEEDS[0].id]), JSON.stringify(g1.unique));
     const g2 = await cdp.evaluate(`__t.section(${JSON.stringify(G2)})`);
-    check("sections: group two shows only alpha", JSON.stringify(g2.unique) === JSON.stringify([SEEDS[0].id]), JSON.stringify(g2.unique));
+    check("sections: group two shows only beta", JSON.stringify(g2.unique) === JSON.stringify([SEEDS[1].id]), JSON.stringify(g2.unique));
     const none = await cdp.evaluate("__t.section('__none__')");
     check("sections: no-group board sits only in ไม่มีหมวดหมู่", JSON.stringify(none.unique) === JSON.stringify([SEEDS[2].id]), JSON.stringify(none.unique));
     check("sections: a board in a group is absent from __none__", !none.cards.includes(SEEDS[0].id) && !none.cards.includes(SEEDS[1].id));
@@ -981,26 +1007,21 @@ async function main() {
     check("chips: ทั้งหมด shows the board total", chips[0] && chips[0].key === "all" && chips[0].n === "3", JSON.stringify(chips[0]));
     const chipG1 = chips.find((chip) => chip.key === G1);
     const chipG2 = chips.find((chip) => chip.key === G2);
-    check("chips: a board in two groups is counted in both", chipG1 && chipG1.n === "2" && chipG2 && chipG2.n === "1", `${chipG1 && chipG1.n}/${chipG2 && chipG2.n}`);
+    check("chips: each group chip counts its own boards", chipG1 && chipG1.n === "1" && chipG2 && chipG2.n === "1", `${chipG1 && chipG1.n}/${chipG2 && chipG2.n}`);
     check("chips: chip carries the group colour dot", Boolean(chipG1 && chipG1.dot.includes("violet") && chipG2 && chipG2.dot.includes("teal")), `${chipG1 && chipG1.dot} | ${chipG2 && chipG2.dot}`);
 
     /* ------------------------------------------------- triggers and labels */
     const labels = [];
     for (const [slug, sectionKey] of [
       [SEEDS[0].id, G1],
-      [SEEDS[0].id, G2],
-      [SEEDS[1].id, G1],
+      [SEEDS[1].id, G2],
       [SEEDS[2].id, "__none__"],
     ]) {
       labels.push(await cdp.evaluate(`__t.one(${JSON.stringify(slug)}, ${JSON.stringify(sectionKey)})`));
     }
-    check(
-      "trigger label: 2 groups reads “2 หมวด” on every copy",
-      labels[0].label === "2 หมวด" && labels[1].label === "2 หมวด",
-      `${labels[0].label} | ${labels[1].label}`,
-    );
-    check("trigger label: 1 group reads the group name", labels[2].label === "ลูกค้า", labels[2].label);
-    check("trigger label: no group reads ไม่มีหมวด", labels[3].label === "ไม่มีหมวด", labels[3].label);
+    check("trigger label: a group member reads the group name", labels[0].label === "ลูกค้า", labels[0].label);
+    check("trigger label: the second group reads its own name", labels[1].label === "งานภายใน", labels[1].label);
+    check("trigger label: no group reads ไม่มีหมวด", labels[2].label === "ไม่มีหมวด", labels[2].label);
     check(
       "trigger: every copy is an aria-haspopup button with a closed menu",
       labels.every((copy) => copy.hasPopup === "true" && copy.menuHidden === true && copy.expanded === "false" && copy.pickHidden === false),
@@ -1013,9 +1034,20 @@ async function main() {
     await cdp.waitFor("__t.visibleMenus().length === 1", { label: "menu opens" });
     const opened = await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)})`);
     check(
-      "menu: opening lists one checkbox per group and a ล้างหมวด action",
-      JSON.stringify(opened.boxes) === JSON.stringify([G1, G2]) && opened.checked.length === 2 && opened.clear && opened.clearText === "ล้างหมวด",
-      JSON.stringify(opened.boxes),
+      "menu: opening lists ไม่มีหมวด, one radio per group and a + หมวดใหม่ row",
+      JSON.stringify(opened.values) === JSON.stringify(["", G1, G2]) &&
+        opened.hasNone &&
+        JSON.stringify(opened.checked) === JSON.stringify([G1]) &&
+        opened.rows === 3 &&
+        opened.create &&
+        opened.createText === "+ หมวดใหม่",
+      JSON.stringify([opened.values, opened.checked, opened.createText]),
+    );
+    check(
+      "menu: every row is a radio of one group per card, and only the current row is marked",
+      JSON.stringify(opened.names) === JSON.stringify(["ไม่มีหมวด", "ลูกค้า", "งานภายใน"]) &&
+        JSON.stringify(opened.current) === JSON.stringify(["ลูกค้า"]),
+      JSON.stringify([opened.names, opened.current]),
     );
     check("menu: the trigger reports aria-expanded and the menu is visible", opened.expanded === "true" && opened.menuHidden === false);
     check(
@@ -1049,12 +1081,12 @@ async function main() {
     const onlyOne = await cdp.evaluate("__t.visibleMenus()");
     check("menu: opening another card's menu closes the first", onlyOne.length === 1 && onlyOne[0].slug === SEEDS[0].id, JSON.stringify(onlyOne));
 
-    const stillTwo = await cdp.evaluate(
+    const stillGroup = await cdp.evaluate(
       `(() => ({ label: __t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).label }))()`,
     );
-    check("menu: the open card still reads “2 หมวด”", stillTwo.label === "2 หมวด", stillTwo.label);
+    check("menu: the open card still reads its group name", stillGroup.label === "ลูกค้า", stillGroup.label);
 
-    /* screenshots: menu open on a two-group card, light theme */
+    /* screenshots: menu open on a card, light theme */
     await cdp.quiet();
     const menuShot = await cdp.screenshot(path.join(OUT, "menu-light.png"));
     check("shots: menu screenshot captured", existsSync(menuShot), menuShot);
@@ -1081,9 +1113,8 @@ const visibleRows = () =>
   }))()`);
 
 const openMenuAt = async (key, slug) => {
-  /* the menu stays open across a tick by design, so opening is idempotent: a
-     second click on an open trigger would close it again. The open menu can
-     still sit on the section the card is leaving, so wait for the card to land. */
+  /* choosing a row closes the popover, so opening is always a plain click; the
+     card may still be drawn in the section it is leaving, so wait for it first */
   const openHere = `__t.visibleMenus().length === 1 && __t.visibleMenus()[0].slug === ${JSON.stringify(slug)} && __t.visibleMenus()[0].section === ${JSON.stringify(key)}`;
   if (await cdp.evaluate(openHere)) return;
   await cdp.waitFor(`__t.section(${JSON.stringify(key)}).unique.includes(${JSON.stringify(slug)})`, {
@@ -1123,129 +1154,95 @@ const fillField = async (selector, text) => {
 
 const countBy = (list) => list.reduce((acc, item) => ((acc[item] = (acc[item] || 0) + 1), acc), {});
 
-/* ------------------------------ one tick moves a board into a second group */
+/* ------------------------ choose another group: one PATCH, then it closes */
 await closeMenus();
 const writesBefore = metaWrites().length;
-await openMenuAt(G1, SEEDS[1].id);
-await cdp.click(boxSel(G1, SEEDS[1].id, G2));
-await until(() => JSON.stringify(membershipOf(SEEDS[1].id)) === JSON.stringify([G1, G2]), "beta membership [G1,G2]");
-await cdp.waitFor(`__t.section(${JSON.stringify(G2)}).unique.includes(${JSON.stringify(SEEDS[1].id)})`, { label: "beta appears in G2" });
-const tickWrites = metaWrites().slice(writesBefore);
-check("tick: one tick sends exactly one PATCH", tickWrites.length === 1, `${tickWrites.length} writes`);
+await openMenuAt(G2, SEEDS[1].id);
+await cdp.click(boxSel(G2, SEEDS[1].id, G1));
+await until(() => JSON.stringify(membershipOf(SEEDS[1].id)) === JSON.stringify([G1]), "beta membership [G1]");
+await cdp.waitFor(`__t.section(${JSON.stringify(G1)}).unique.includes(${JSON.stringify(SEEDS[1].id)}) && !__t.section(${JSON.stringify(G2)}).unique.includes(${JSON.stringify(SEEDS[1].id)})`, { label: "beta moved to G1" });
+const movedWrites = metaWrites().slice(writesBefore);
+check("choose: one click sends exactly one PATCH", movedWrites.length === 1, `${movedWrites.length} writes`);
 check(
-  "tick: the PATCH body is { groupIds: [...] } with both ids",
-  tickWrites.length === 1 &&
-    tickWrites[0].body &&
-    JSON.stringify(Object.keys(tickWrites[0].body)) === JSON.stringify(["groupIds"]) &&
-    tickWrites[0].body.groupIds.length === 2 &&
-    tickWrites[0].body.groupIds.includes(G1) &&
-    tickWrites[0].body.groupIds.includes(G2),
-  JSON.stringify(tickWrites[0] && tickWrites[0].body),
+  "choose: the body is { groupId } with the picked id, never a groupIds array",
+  movedWrites.length === 1 &&
+    movedWrites[0].body &&
+    JSON.stringify(movedWrites[0].body) === JSON.stringify({ groupId: G1 }),
+  JSON.stringify(movedWrites[0] && movedWrites[0].body),
 );
-check("tick: the server now holds both ids for the board", JSON.stringify(membershipOf(SEEDS[1].id)) === JSON.stringify([G1, G2]), JSON.stringify(membershipOf(SEEDS[1].id)));
-const betaCopies = await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[1].id)})`);
+check("choose: the server holds that one id", JSON.stringify(membershipOf(SEEDS[1].id)) === JSON.stringify([G1]), JSON.stringify(membershipOf(SEEDS[1].id)));
+const betaAfterMove = await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[1].id)})`);
 check(
-  "tick: the board is now drawn in both sections with the “2 หมวด” label",
-  betaCopies.length === 2 && betaCopies.every((copy) => copy.label === "2 หมวด") &&
-    betaCopies.map((copy) => copy.section).sort().join() === [G1, G2].sort().join(),
-  JSON.stringify(betaCopies.map((copy) => [copy.section, copy.label])),
-);
-const g1AfterTick = await cdp.evaluate(`__t.section(${JSON.stringify(G1)})`);
-const g2AfterTick = await cdp.evaluate(`__t.section(${JSON.stringify(G2)})`);
-const noneAfterTick = await cdp.evaluate("__t.section('__none__')");
-check(
-  "tick: heading counts follow the cards (2/2/1)",
-  g1AfterTick.count === 2 && g2AfterTick.count === 2 && noneAfterTick.count === 1,
-  `${g1AfterTick.count}/${g2AfterTick.count}/${noneAfterTick.count}`,
+  "choose: the board is drawn once, in its new section, reading the new name",
+  betaAfterMove.length === 1 && betaAfterMove[0].section === G1 && betaAfterMove[0].label === "ลูกค้า",
+  JSON.stringify(betaAfterMove.map((copy) => [copy.section, copy.label])),
 );
 check(
-  "tick: the menu stays open on the same board for further toggles",
-  JSON.stringify(await cdp.evaluate("__t.visibleMenus()")).includes(SEEDS[1].id),
+  "choose: the popover closes as soon as the choice lands",
+  (await cdp.evaluate("__t.visibleMenus().length")) === 0,
   JSON.stringify(await cdp.evaluate("__t.visibleMenus()")),
 );
+const g1AfterMove = await cdp.evaluate(`__t.section(${JSON.stringify(G1)})`);
+const g2AfterMove = await cdp.evaluate(`__t.section(${JSON.stringify(G2)})`);
 check(
-  "tick: every checkbox of the new member is ticked on both copies",
-  betaCopies.every((copy) => copy.checked.length === 2 && copy.checked.includes(G1) && copy.checked.includes(G2)),
-  JSON.stringify(betaCopies.map((copy) => copy.checked)),
+  "choose: heading counts follow the move (G1 2, G2 0 → empty and hidden)",
+  g1AfterMove.count === 2 && g1AfterMove.unique.length === 2 && g2AfterMove.count === 0 && g2AfterMove.hidden === true,
+  `${g1AfterMove.count}/${g2AfterMove.count} hidden=${g2AfterMove.hidden}`,
 );
+const movedMeta = await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[1].id)}, ${JSON.stringify(G1)})`);
+check("choose: exactly one radio is ticked on the moved card", JSON.stringify(movedMeta.checked) === JSON.stringify([G1]) && movedMeta.rows === 3, JSON.stringify(movedMeta.checked));
 
-/* ---------------------------- untick one of two leaves the other in place */
-const writesBeforeUntick = metaWrites().length;
+/* put beta back where the rest of the run expects it */
+await openMenuAt(G1, SEEDS[1].id);
 await cdp.click(boxSel(G1, SEEDS[1].id, G2));
-await until(() => JSON.stringify(membershipOf(SEEDS[1].id)) === JSON.stringify([G1]), "beta membership [G1]");
-await cdp.waitFor(`!__t.section(${JSON.stringify(G2)}).unique.includes(${JSON.stringify(SEEDS[1].id)})`, { label: "beta leaves G2" });
-const untickWrites = metaWrites().slice(writesBeforeUntick);
-check(
-  "untick: one PATCH with only the remaining id",
-  untickWrites.length === 1 && JSON.stringify(untickWrites[0].body) === JSON.stringify({ groupIds: [G1] }),
-  JSON.stringify(untickWrites[0] && untickWrites[0].body),
-);
-const betaAlone = await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[1].id)})`);
-check("untick: the card is back in one section and reads the group name", betaAlone.length === 1 && betaAlone[0].section === G1 && betaAlone[0].label === "ลูกค้า", JSON.stringify(betaAlone.map((copy) => [copy.section, copy.label])));
+await until(() => JSON.stringify(membershipOf(SEEDS[1].id)) === JSON.stringify([G2]), "beta back in G2");
+await cdp.waitFor(`__t.section(${JSON.stringify(G2)}).unique.includes(${JSON.stringify(SEEDS[1].id)})`, { label: "beta drawn in G2 again" });
 
-/* ------------------------ the last group: no group board → one group → none */
+/* ------------------------------- choosing the row it already has changes nothing */
 await closeMenus();
-await openMenuAt("__none__", SEEDS[2].id);
-check("clear path: a no-group board opens a menu with nothing ticked", (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[2].id)}, "__none__")`)).checked.length === 0);
-await cdp.click(boxSel("__none__", SEEDS[2].id, G2));
-await until(() => JSON.stringify(membershipOf(SEEDS[2].id)) === JSON.stringify([G2]), "gamma membership [G2]");
-await cdp.waitFor(`__t.section(${JSON.stringify(G2)}).unique.includes(${JSON.stringify(SEEDS[2].id)}) && !__t.section("__none__").unique.includes(${JSON.stringify(SEEDS[2].id)})`, { label: "gamma moved to G2" });
-const gammaInG2 = await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[2].id)}, ${JSON.stringify(G2)})`);
-check("tick from none: the board leaves ไม่มีหมวดหมู่ and reads its group name", gammaInG2.label === "งานภายใน" && gammaInG2.checked.join() === G2, JSON.stringify([gammaInG2.label, gammaInG2.checked]));
-
-const writesBeforeEmpty = metaWrites().length;
-await cdp.click(boxSel(G2, SEEDS[2].id, G2));
-await until(() => membershipOf(SEEDS[2].id).length === 0, "gamma membership cleared");
-await cdp.waitFor(`__t.section("__none__").unique.includes(${JSON.stringify(SEEDS[2].id)})`, { label: "gamma back in none" });
-const emptyWrites = metaWrites().slice(writesBeforeEmpty);
-check(
-  "untick the last group: the body carries an empty groupIds array",
-  emptyWrites.length === 1 && JSON.stringify(emptyWrites[0].body) === JSON.stringify({ groupIds: [] }),
-  JSON.stringify(emptyWrites[0] && emptyWrites[0].body),
-);
-const gammaBack = await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[2].id)}, "__none__")`);
-check("untick the last group: the card moves to ไม่มีหมวดหมู่", gammaBack.label === "ไม่มีหมวด" && gammaBack.checked.length === 0, JSON.stringify([gammaBack.label, gammaBack.checked]));
-
-/* ------------------------------------------- ล้างหมวด clears a multi-group card */
-await closeMenus();
+const sameBefore = metaWrites().length;
 await openMenuAt(G1, SEEDS[0].id);
-await cdp.click(`${cardSel(G1, SEEDS[0].id)} .group-clear`);
+await cdp.click(boxSel(G1, SEEDS[0].id, G1));
+await cdp.waitFor("__t.visibleMenus().length === 0", { label: "same row closes the menu" });
+check("same row: no PATCH is sent for a choice that is already stored", metaWrites().length === sameBefore, `${metaWrites().length - sameBefore} writes`);
+check("same row: the card stays where it was", JSON.stringify(membershipOf(SEEDS[0].id)) === JSON.stringify([G1]) && (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)})`)).length === 1);
+
+/* ------------------------------------- ไม่มีหมวด is a choice like any other */
+await openMenuAt(G1, SEEDS[0].id);
+await cdp.click(boxSel(G1, SEEDS[0].id, ""));
 await until(() => membershipOf(SEEDS[0].id).length === 0, "alpha cleared");
-await cdp.waitFor(`__t.section("__none__").unique.includes(${JSON.stringify(SEEDS[0].id)})`, { label: "alpha moved to none" });
+await cdp.waitFor(`__t.section("__none__").unique.includes(${JSON.stringify(SEEDS[0].id)}) && !__t.section(${JSON.stringify(G1)}).unique.includes(${JSON.stringify(SEEDS[0].id)})`, { label: "alpha moved to none" });
+const noneWrites = metaWrites().filter((entry) => entry.body && Object.prototype.hasOwnProperty.call(entry.body, "groupId"));
 check(
-  "ล้างหมวด: sends groupIds: [] and moves the two-group card to ไม่มีหมวดหมู่",
-  JSON.stringify(membershipOf(SEEDS[0].id)) === "[]" &&
-    !(await cdp.evaluate(`__t.section(${JSON.stringify(G1)}).unique.includes(${JSON.stringify(SEEDS[0].id)})`)),
-  JSON.stringify(membershipOf(SEEDS[0].id)),
+  "ไม่มีหมวด: sends { groupId: null } and the board lands in ไม่มีหมวดหมู่",
+  noneWrites.length >= 1 && JSON.stringify(noneWrites[noneWrites.length - 1].body) === JSON.stringify({ groupId: null }),
+  JSON.stringify(noneWrites[noneWrites.length - 1] && noneWrites[noneWrites.length - 1].body),
 );
-check("ล้างหมวด: the card reads ไม่มีหมวด afterwards", (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, "__none__")`)).label === "ไม่มีหมวด");
-/* put alpha back where the rest of the run expects it */
+const alphaNone = await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, "__none__")`);
+check("ไม่มีหมวด: the card reads ไม่มีหมวด and ticks the first row", alphaNone.label === "ไม่มีหมวด" && alphaNone.noneChecked, JSON.stringify([alphaNone.label, alphaNone.checked]));
+/* put alpha back in G1 for the rest of the run */
 await openMenuAt("__none__", SEEDS[0].id);
 await cdp.click(boxSel("__none__", SEEDS[0].id, G1));
 await until(() => JSON.stringify(membershipOf(SEEDS[0].id)) === JSON.stringify([G1]), "alpha back in G1");
-await openMenuAt(G1, SEEDS[0].id);
-await cdp.click(boxSel(G1, SEEDS[0].id, G2));
-await until(() => JSON.stringify(membershipOf(SEEDS[0].id)) === JSON.stringify([G1, G2]), "alpha back in G1+G2");
-await cdp.waitFor(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length === 2`, { label: "alpha two copies again" });
-check("restore: alpha is back in two groups for the rest of the run", (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)})`)).length === 2);
+await cdp.waitFor(`__t.section(${JSON.stringify(G1)}).unique.includes(${JSON.stringify(SEEDS[0].id)})`, { label: "alpha drawn in G1" });
+check("restore: alpha is back in G1 for the rest of the run", (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)})`)).length === 1);
 
-/* ----------------------------------------- a rejected PATCH reverts the tick */
+/* ----------------------------------------- a rejected PATCH reverts the choice */
 await closeMenus();
 await openMenuAt(G1, SEEDS[0].id);
-const beforeReject = await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)})`);
 stub.state.rejectMetaOnce = true;
 await cdp.click(boxSel(G1, SEEDS[0].id, G2));
 await cdp.waitFor(`(__t.toast().text || "").indexOf("ยังไม่ได้บันทึก") >= 0`, { label: "error toast" });
-const afterReject = await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)})`);
 const rejectToast = await cdp.evaluate("__t.toast()");
-check("404: an unknown group id keeps the server membership untouched", JSON.stringify(membershipOf(SEEDS[0].id)) === JSON.stringify([G1, G2]), JSON.stringify(membershipOf(SEEDS[0].id)));
+check("404: an unknown group id keeps the server membership untouched", JSON.stringify(membershipOf(SEEDS[0].id)) === JSON.stringify([G1]), JSON.stringify(membershipOf(SEEDS[0].id)));
 check(
-  "404: the checkbox the person just ticked is reverted",
-  afterReject.checked.sort().join() === beforeReject.checked.sort().join() && afterReject.checked.includes(G2),
-  JSON.stringify(afterReject.checked),
+  "404: the board snaps back to the group it had",
+  (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)})`)).length === 1 &&
+    (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).label`)) === "ลูกค้า",
+  JSON.stringify(await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).map((copy) => [copy.section, copy.label])`)),
 );
 check("404: an error toast explains the write did not land", rejectToast.hidden === false && rejectToast.text.includes("ไม่พบหมวดหรือกระดานนี้แล้ว"), JSON.stringify(rejectToast));
-check("404: no extra section copy appeared", (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)})`)).length === 2);
+check("404: the failed card did not land in the other section", !(await cdp.evaluate(`__t.section(${JSON.stringify(G2)}).unique.includes(${JSON.stringify(SEEDS[0].id)})`)));
 
 /* ------------------------------------------------- chip filter with copies */
 await closeMenus();
@@ -1257,10 +1254,11 @@ check(
   chipRows.filter((row) => !row.hidden).map((row) => row.key).join() === G1,
   JSON.stringify(chipRows.map((row) => [row.key, row.hidden])),
 );
-check("chip: the counter reads how many of the total are shown", (await cdp.evaluate("__t.text('#count')")) === "2 จาก 3", await cdp.evaluate("__t.text('#count')"));
+check("chip: the counter reads how many of the total are shown", (await cdp.evaluate("__t.text('#count')")) === "1 จาก 3", await cdp.evaluate("__t.text('#count')"));
 check(
-  "chip: a two-group board still appears once, in its own section",
-  (await cdp.evaluate(`(() => Array.prototype.filter.call(document.querySelectorAll('.card[data-slug="${SEEDS[0].id}"]'), (card) => !card.hidden).length)()`)) === 1,
+  "chip: the one card of that group is the only visible one",
+  (await cdp.evaluate(`(() => Array.prototype.filter.call(document.querySelectorAll('.card[data-slug="${SEEDS[0].id}"]'), (card) => !card.hidden).length)()`)) === 1 &&
+    (await cdp.evaluate(`(() => Array.prototype.filter.call(document.querySelectorAll('.card[data-slug="${SEEDS[1].id}"]'), (card) => !card.hidden).length)()`)) === 0,
 );
 await cdp.click(`#group-chips .chip[data-group="${G2}"]`);
 await cdp.waitFor("__t.text('#count') === \"1 จาก 3\"", { label: "G2 chip" });
@@ -1274,17 +1272,19 @@ await cdp.click("#q");
 await cdp.type("alpha");
 await cdp.waitFor("__t.sections().every((section) => section.hidden || section.unique.length === section.cards.length)", { label: "search applied" });
 const searchState = await cdp.evaluate("({ counter: __t.text('#count'), searching: __t.searchOn(), empty: __t.emptyState() })");
-check("search: counts the board once, not once per section", searchState.counter === "1 จาก 3", searchState.counter);
+check("search: counts the one matching board", searchState.counter === "1 จาก 3", searchState.counter);
 check("search: sets #sections.searching and keeps the honest empty state hidden", searchState.searching === true && searchState.empty.hidden === true, JSON.stringify(searchState.empty));
 const searchRows = await visibleRows();
 check(
-  "search: a board found in two sections shows one card per section, never twice in one",
+  "search: no section ever shows the same board twice",
   searchRows.every((row) => row.shown.length === new Set(row.shown).size),
   JSON.stringify(searchRows.map((row) => row.shown)),
 );
 check(
-  "search: the two copies of the matched board are both visible",
-  (await cdp.evaluate(`(() => Array.prototype.filter.call(document.querySelectorAll('.card[data-slug="${SEEDS[0].id}"]'), (card) => !card.hidden).length)()`)) === 2,
+  "search: the matching card is the only one visible, in its own section",
+  (await cdp.evaluate(`(() => Array.prototype.filter.call(document.querySelectorAll('.card[data-slug="${SEEDS[0].id}"]'), (card) => !card.hidden).length)()`)) === 1 &&
+    searchRows.filter((row) => !row.hidden).map((row) => row.key).join() === G1,
+  JSON.stringify(searchRows.map((row) => [row.key, row.hidden, row.shown])),
 );
 check("search: non-matching boards are hidden", (await cdp.evaluate(`(() => Array.prototype.filter.call(document.querySelectorAll('.card[data-slug="${SEEDS[1].id}"]'), (card) => !card.hidden).length)()`)) === 0);
 await cdp.click(`#group-chips .chip[data-group="${G1}"]`);
@@ -1297,7 +1297,8 @@ check(
   JSON.stringify(intersect.map((row) => [row.key, row.hidden, row.shown])),
 );
 await clearQuery();
-await cdp.waitFor("__t.text('#count') === \"2 จาก 3\"", { label: "query cleared under chip" });
+await cdp.waitFor("__t.searchOn() === false", { label: "query cleared under chip" });
+check("search ∩ chip: clearing the query keeps the chip and its one card", (await cdp.evaluate("__t.text('#count')")) === "1 จาก 3", await cdp.evaluate("__t.text('#count')"));
 await cdp.click(`#group-chips .chip[data-group="all"]`);
 await cdp.waitFor("__t.text('#count') === \"3 กระดาน\"", { label: "chip cleared" });
 check("search: clearing the query leaves the page exactly as before", (await visibleRows()).every((row) => !row.hidden) && (await cdp.evaluate("__t.searchOn()")) === false);
@@ -1312,13 +1313,13 @@ await cdp.click("#q");
 await cdp.type("alpha");
 await cdp.waitFor("__t.searchOn() === true", { label: "searching" });
 check("fold: a search reveals the folded section's cards", (await cdp.evaluate(`__t.section(${JSON.stringify(G1)}).gridDisplay`)) === "grid");
-check("fold: the folded section still holds both of its cards", (await cdp.evaluate(`__t.section(${JSON.stringify(G1)}).cards.length`)) === 2);
+check("fold: the folded section still holds its card", (await cdp.evaluate(`__t.section(${JSON.stringify(G1)}).cards.length`)) === 1);
 await clearQuery();
 await cdp.waitFor("__t.searchOn() === false", { label: "search cleared" });
 check("fold: clearing the search folds it again", (await cdp.evaluate(`__t.section(${JSON.stringify(G1)}).gridDisplay`)) === "none");
 await cdp.reload();
 await cdp.waitFor(`typeof __t === "object" && __t.keys().length === 3`, { label: "reload after fold" });
-await until(async () => JSON.stringify(membershipOf(SEEDS[0].id)) === JSON.stringify([G1, G2]), "membership after reload");
+await until(async () => JSON.stringify(membershipOf(SEEDS[0].id)) === JSON.stringify([G1]), "membership after reload");
 await cdp.waitFor(`__t.section(${JSON.stringify(G1)}).collapsed === "1"`, { label: "fold persisted" });
 check("fold: the collapsed section survives a reload", (await cdp.evaluate(`__t.section(${JSON.stringify(G1)}).gridDisplay`)) === "none");
 await cdp.click(`${sectionSel(G1)} .sect-toggle`);
@@ -1343,24 +1344,30 @@ check("create: the new group gets a section and a chip", G3.startsWith("grp_") &
 check("create: an empty new group shows zero cards in its heading", (await cdp.evaluate(`__t.section(${JSON.stringify(G3)}).count`)) === 0);
 check("create: the dialog closes and a toast confirms", (await cdp.evaluate("__t.modal('group-modal').hidden")) === true && (await cdp.evaluate("__t.toast().text")).includes("ทดสอบหมวดใหม่"));
 check(
-  "create: every menu now offers the third group",
-  (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G2)}).boxes.length`)) === 3,
-  String(await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G2)}).boxes.length`)),
+  "create: every menu now offers the third group (ไม่มีหมวด + 3 rows)",
+  (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).rows`)) === 4 &&
+    (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).values`)).includes(G3),
+  JSON.stringify(await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).values`)),
 );
 
-/* ------------------------------ alpha joins the third group: three sections */
+/* ---------------------------- alpha moves to the third group, and only there */
 await closeMenus();
 await openMenuAt(G1, SEEDS[0].id);
 await cdp.click(boxSel(G1, SEEDS[0].id, G3));
-await until(() => membershipOf(SEEDS[0].id).includes(G3), "alpha in G3");
-await cdp.waitFor(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length === 3`, { label: "alpha three copies" });
-const threeCopies = await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)})`);
-check("three groups: one card per section, each labelled “3 หมวด”", threeCopies.length === 3 && threeCopies.every((copy) => copy.label === "3 หมวด"), JSON.stringify(threeCopies.map((copy) => copy.section)));
-check("three groups: the section count follows the copies", (await cdp.evaluate(`__t.section(${JSON.stringify(G3)}).count`)) === 1);
-check("three groups: the PATCH keeps all three ids", JSON.stringify(membershipOf(SEEDS[0].id)) === JSON.stringify([G1, G2, G3]), JSON.stringify(membershipOf(SEEDS[0].id)));
-check("three groups: the chip count follows the membership", (await cdp.evaluate(`__t.chips().find((chip) => chip.key === ${JSON.stringify(G3)}).n`)) === "1");
+await until(() => JSON.stringify(membershipOf(SEEDS[0].id)) === JSON.stringify([G3]), "alpha in G3 only");
+await cdp.waitFor(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length === 1 && __t.section(${JSON.stringify(G3)}).unique.includes(${JSON.stringify(SEEDS[0].id)})`, { label: "alpha drawn in G3" });
+const movedToG3 = await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)})`);
+check(
+  "third group: the card is drawn once, in the new section, labelled with its name",
+  movedToG3.length === 1 && movedToG3[0].section === G3 && movedToG3[0].label === "ทดสอบหมวดใหม่",
+  JSON.stringify(movedToG3.map((copy) => [copy.section, copy.label])),
+);
+check("third group: the section count follows the move", (await cdp.evaluate(`__t.section(${JSON.stringify(G3)}).count`)) === 1);
+check("third group: the PATCH replaced the old id, never kept both", JSON.stringify(membershipOf(SEEDS[0].id)) === JSON.stringify([G3]), JSON.stringify(membershipOf(SEEDS[0].id)));
+check("third group: the chip count follows the membership", (await cdp.evaluate(`__t.chips().find((chip) => chip.key === ${JSON.stringify(G3)}).n`)) === "1");
+check("third group: G1 is empty and hidden again", (await cdp.evaluate(`__t.section(${JSON.stringify(G1)}).hidden`)) === true);
 
-/* put gamma into the new group so delete has a board that leaves for none */
+/* put gamma into the new group so delete has two boards to move */
 await closeMenus();
 await openMenuAt("__none__", SEEDS[2].id);
 await cdp.click(boxSel("__none__", SEEDS[2].id, G3));
@@ -1373,15 +1380,22 @@ await closeMenus();
 await cdp.click(`${sectionSel(G3)} [data-act="group-del"]`);
 await cdp.waitFor("__t.modal('group-del-modal').hidden === false", { label: "group delete dialog" });
 const deleteNote = await cdp.evaluate("__t.text('#group-del-detail')");
-check("delete: the dialog counts the boards and explains who moves where", deleteNote.includes("2 ใบ") && deleteNote.includes("ไม่มีหมวดอื่น"), deleteNote);
+check("delete: the dialog counts the boards and explains where they go", deleteNote.includes("2 ใบ") && deleteNote.includes("ไม่มีหมวดหมู่") && deleteNote.includes("ไม่ถูกลบ"), deleteNote);
 await cdp.click("#group-del-confirm");
 await cdp.waitFor(`__t.keys().length === 3 && !__t.keys().includes(${JSON.stringify(G3)})`, { label: "group removed" });
 await cdp.waitFor(`__t.section("__none__").unique.includes(${JSON.stringify(SEEDS[2].id)})`, { label: "gamma to none" });
 const delToast = await cdp.evaluate("__t.toast()");
-check("delete: the multi-group board keeps its other memberships", JSON.stringify(membershipOf(SEEDS[0].id)) === JSON.stringify([G1, G2]), JSON.stringify(membershipOf(SEEDS[0].id)));
-check("delete: the single-group board loses its only group and lands in ไม่มีหมวดหมู่", membershipOf(SEEDS[2].id).length === 0 && (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[2].id)}, "__none__").label`)) === "ไม่มีหมวด");
-check("delete: two cards now, so the copy count follows", (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length`)) === 2);
-check("delete: the toast reports one moved to none and one still in another group", delToast.text.includes("ย้าย 1 ใบไปไม่มีหมวดหมู่") && delToast.text.includes("1 ใบยังอยู่ในหมวดอื่น"), delToast.text);
+check("delete: both members lose their only group and land in ไม่มีหมวดหมู่", JSON.stringify(membershipOf(SEEDS[0].id)) === "[]" && JSON.stringify(membershipOf(SEEDS[2].id)) === "[]", JSON.stringify([membershipOf(SEEDS[0].id), membershipOf(SEEDS[2].id)]));
+check("delete: the cards read ไม่มีหมวด afterwards", (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, "__none__").label`)) === "ไม่มีหมวด" && (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[2].id)}, "__none__").label`)) === "ไม่มีหมวด");
+check("delete: each board still has exactly one card", (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length`)) === 1 && (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[2].id)}).length`)) === 1);
+check("delete: the toast reports both boards moved to ไม่มีหมวดหมู่", delToast.text.includes("ย้าย 2 ใบไปไม่มีหมวดหมู่"), delToast.text);
+
+/* restore alpha to G1 for the sections that follow */
+await closeMenus();
+await openMenuAt("__none__", SEEDS[0].id);
+await cdp.click(boxSel("__none__", SEEDS[0].id, G1));
+await until(() => JSON.stringify(membershipOf(SEEDS[0].id)) === JSON.stringify([G1]), "alpha back in G1 after delete");
+await cdp.waitFor(`__t.section(${JSON.stringify(G1)}).unique.includes(${JSON.stringify(SEEDS[0].id)})`, { label: "alpha drawn in G1 again" });
 
 /* ------------------------------------------------------------ rename group */
 await cdp.click(`${sectionSel(G1)} [data-act="group-rename"]`);
@@ -1394,9 +1408,9 @@ const groupPatch = requestLog().filter((entry) => entry.method === "PATCH" && en
 check("rename group: PATCH carries the new name", groupPatch.length === 1 && groupPatch[0].body.name === "ลูกค้าใหม่", JSON.stringify(groupPatch[0] && groupPatch[0].body));
 check("rename group: the section heading and chip follow", (await cdp.evaluate(`__t.chips().find((chip) => chip.key === ${JSON.stringify(G1)}).label`)).includes("ลูกค้าใหม่"));
 check(
-  "rename group: single-group card labels follow the new name",
-  (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[1].id)}, ${JSON.stringify(G1)}).label`)) === "ลูกค้าใหม่",
-  await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[1].id)}, ${JSON.stringify(G1)}).label`),
+  "rename group: card labels follow the new name",
+  (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).label`)) === "ลูกค้าใหม่",
+  await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).label`),
 );
 
 /* duplicate name: 409 shows the note and keeps the dialog open */
@@ -1417,18 +1431,24 @@ await cdp.reload();
 await cdp.waitFor(`typeof __t === "object" && __t.keys().length === 3`, { label: caseTail("legacy") });
 await until(async () => (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length`)) === 1, "legacy single membership");
 check(
-  "legacy server: groupId only still paints one section per board",
-  (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length`)) === 1 &&
-    (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).label`)) === "ลูกค้าใหม่",
+  "legacy server: groupId only paints the same one section per board",
+  (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).label`)) === "ลูกค้าใหม่" &&
+    (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[1].id)}).length`)) === 1,
+  await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).label`),
 );
 check("legacy server: a no-group board still lands in ไม่มีหมวดหมู่", (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[2].id)}, "__none__").label`)) === "ไม่มีหมวด");
 
 stub.state.mode = "none";
 await cdp.reload();
 await cdp.waitFor(`typeof __t === "object" && __t.keys().length === 3`, { label: caseTail("none") });
-await until(async () => (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length`)) === 2, "meta fallback restores both groups");
-check("no inline membership: the per-card meta fallback still fills both sections", (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).map((copy) => copy.section).sort().join()`)) === [G1, G2].sort().join());
-check("no inline membership: labels and counts survive the fallback", (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)})[0].label`)) === "2 หมวด");
+await until(async () => (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length`)) === 1, "meta fallback restores the group");
+check(
+  "no inline membership: the per-card meta fallback still finds the group",
+  (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)})[0].section`)) === G1 &&
+    (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[1].id)})[0].section`)) === G2,
+  JSON.stringify(await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).map((copy) => copy.section)`)),
+);
+check("no inline membership: the label survives the fallback", (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)})[0].label`)) === "ลูกค้าใหม่");
 
 stub.state.mode = "inline";
 stub.state.groupsDisabled = true;
@@ -1439,15 +1459,15 @@ check("no /api/groups: the per-card control is hidden, not broken", (await cdp.e
 stub.state.groupsDisabled = false;
 await cdp.reload();
 await cdp.waitFor("typeof __t === 'object' && __t.keys().length === 3", { label: caseTail("groups back") });
-await until(async () => (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length`)) === 2, "sections back");
+await until(async () => (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length`)) === 1, "sections back");
 
 /* --------------------------------------------------------------- 393 px */
 await cdp.viewport(393, 852);
 await cdp.reload();
 await cdp.waitFor("typeof __t === 'object' && __t.keys().length === 3", { label: "mobile sections" });
-await until(async () => (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length`)) === 2, "mobile membership");
+await until(async () => (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length`)) === 1, "mobile membership");
 await closeMenus();
-await openMenuAt(G2, SEEDS[0].id);
+await openMenuAt(G1, SEEDS[0].id);
 const mobileBox = await cdp.evaluate(`__t.menuBox(${JSON.stringify(SEEDS[0].id)})`);
 check(
   "393px: the menu opens inside its card",
@@ -1457,7 +1477,7 @@ check(
 const mobileOverflow = await cdp.evaluate("__t.overflow()");
 check("393px: the page does not scroll sideways", mobileOverflow.scrollWidth === mobileOverflow.clientWidth, JSON.stringify(mobileOverflow));
 const tap = await cdp.evaluate(
-  `(() => { const r = document.querySelector('${triggerSel(G2, SEEDS[0].id)}').getBoundingClientRect(); return { w: r.width, h: r.height }; })()`,
+  `(() => { const r = document.querySelector('${triggerSel(G1, SEEDS[0].id)}').getBoundingClientRect(); return { w: r.width, h: r.height }; })()`,
 );
 check("393px: the trigger is still there, full-width and tappable", tap.w > 120 && tap.h >= 24, JSON.stringify(tap));
 await cdp.quiet();
@@ -1508,7 +1528,7 @@ await fillField("#rename-input", "ชื่อใหม่ Alpha");
 await cdp.click("#rename-save");
 await cdp.waitFor(`__t.text('${cardSel(G1, SEEDS[0].id)} h2') === "ชื่อใหม่ Alpha"`, { label: "title renamed" });
 check(
-  "rename board: every copy of the card shows the new title",
+  "rename board: the card shows the new title",
   (await cdp.evaluate(
     `(() => Array.prototype.every.call(document.querySelectorAll('.card[data-slug="${SEEDS[0].id}"] h2'), (h2) => h2.textContent === "ชื่อใหม่ Alpha"))()`,
   )) === true,
@@ -1523,8 +1543,8 @@ await cdp.hold("#del-hold", 1400);
 await cdp.waitFor(`document.querySelectorAll('.card[data-slug="${SEEDS[2].id}"]').length === 0`, { label: "board card removed" });
 check(
   "delete board: the board disappears from the grid and the API",
-  (await cdp.evaluate("document.querySelectorAll('#sections .card').length")) === 3 && !stub.state.boards.has(SEEDS[2].id),
-  `${deleteVisible} copies before, 3 cards left (alpha twice, beta once)`,
+  (await cdp.evaluate("document.querySelectorAll('#sections .card').length")) === 2 && !stub.state.boards.has(SEEDS[2].id),
+  `${deleteVisible} cards before, 2 left (alpha and beta)`,
 );
 check("delete board: the counter drops to the remaining boards", (await cdp.evaluate("__t.text('#count')")) === "2 กระดาน", await cdp.evaluate("__t.text('#count')"));
 

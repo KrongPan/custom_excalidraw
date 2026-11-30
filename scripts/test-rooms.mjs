@@ -481,7 +481,7 @@ try {
     assert.equal((await patchMeta(base, posterId, { groupId: hidden.body.group.id }, ALICE)).status, 404);
     assert.equal((await patchMeta(base, posterId, { groupIds: ["grp_11112222"] }, ALICE)).status, 404, "a default-room group on a design-room board");
     assert.equal((await patchMeta(base, posterId, { groupId: made.body.group.id }, ALICE)).status, 200);
-    assert.deepEqual((await readJson(join(dataDir, posterId, "meta.json"))).groupIds, [made.body.group.id]);
+    assert.equal((await readJson(join(dataDir, posterId, "meta.json"))).groupId, made.body.group.id);
     // the group in the room it belongs to keeps working
     assert.equal((await patchMeta(base, looseId, { groupId: "grp_11112222" }, ALICE)).status, 200);
     assert.equal((await api(base, "/api/groups", { headers: ADMIN })).body.groups.find((g) => g.id === "grp_11112222").count, 1);
@@ -492,7 +492,7 @@ try {
     assert.equal((await api(base, `/api/rooms/${defaultRoom}/members`, json("POST", { userId: "u-bob" }, BOB))).status, 403, "bob is not in the default room yet");
     assert.equal((await api(base, `/api/rooms/${defaultRoom}/members`, json("POST", { userId: "u-bob" }, ADMIN))).status, 201);
     assert.equal((await patchMeta(base, "board-a", { groupId: "grp_11112222" }, ADMIN)).status, 200);
-    assert.deepEqual((await readJson(join(dataDir, "board-a", "meta.json"))).groupIds, ["grp_11112222"]);
+    assert.equal((await readJson(join(dataDir, "board-a", "meta.json"))).groupId, "grp_11112222");
 
     // both fields at once is ambiguous, so it is refused
     assert.equal((await patchMeta(base, "board-a", { roomId: designRoom, groupIds: [] }, BOB)).status, 400);
@@ -509,7 +509,9 @@ try {
     assert.deepEqual(moved.body.groupIds, [], "a move clears the groups");
     const saved = await readJson(join(dataDir, "board-a", "meta.json"));
     assert.equal(saved.roomId, designRoom);
-    assert.deepEqual(saved.groupIds, []);
+    // one group per board, so a move leaves a null groupId (no array to keep)
+    assert.equal(saved.groupId, null);
+    assert.ok(!("groupIds" in saved), "the sidecar carries a single groupId");
     assert.equal(saved.title, "ห้องเอ", "the move keeps the rest of the sidecar");
     // board-a answers in its new room and is gone from the old one
     assert.equal((await api(base, "/api/boards/board-a", { headers: ALICE })).status, 200);

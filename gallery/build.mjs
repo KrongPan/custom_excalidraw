@@ -120,6 +120,18 @@ function readMetaFile(metaPath) {
   }
 }
 
+/**
+ * The one group a board is filed under, read from its sidecar: `groupId` is the
+ * stored form, and a sidecar the many-to-many release wrote still carries
+ * `groupIds` — the first id of it is the one the server would keep.
+ */
+function sceneGroupId(meta) {
+  const ids = Array.isArray(meta && meta.groupIds) ? meta.groupIds : [];
+  const first = ids.find((id) => typeof id === "string" && id);
+  if (first) return first;
+  return meta && typeof meta.groupId === "string" ? meta.groupId : "";
+}
+
 function isDirectory(path) {
   try {
     return statSync(path).isDirectory();
@@ -451,26 +463,18 @@ async function main() {
     .map(({ scene, info, thumb }) => {
       const file = join(THUMBS, `${scene.slug}.png`);
       const px = thumb ? pngSize(file) : null;
+      const groupId = sceneGroupId(scene.meta);
       return {
         id: scene.id,
         slug: scene.slug,
         title: scene.meta.title || humanize(scene.slug),
         subtitle: scene.meta.subtitle || "",
         tags: scene.meta.tags || [],
-        // meta.json may remember the catalogue group(s); the API is
+        // meta.json may remember the board's one group; the API is
         // authoritative, this only avoids a flash of "ไม่มีหมวดหมู่" on first paint
-        groupId: Array.isArray(scene.meta.groupIds)
-          ? typeof scene.meta.groupIds[0] === "string"
-            ? scene.meta.groupIds[0]
-            : ""
-          : typeof scene.meta.groupId === "string"
-            ? scene.meta.groupId
-            : "",
-        groupIds: Array.isArray(scene.meta.groupIds)
-          ? scene.meta.groupIds.filter((id) => typeof id === "string" && id)
-          : typeof scene.meta.groupId === "string" && scene.meta.groupId
-            ? [scene.meta.groupId]
-            : [],
+        groupId,
+        // []/[id] so a card written by an older page still reads a membership
+        groupIds: groupId ? [groupId] : [],
         elements: info.elements,
         frames: info.frames,
         // scene bounds, not the preview bitmap's pixels: every thumb is the
