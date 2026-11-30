@@ -892,10 +892,37 @@ try {
   .bar-toggle .chev { display: inline-flex; transition: transform .18s ease; }
   header[data-bar="folded"] .bar-toggle .chev,
   html[data-bar="folded"] .bar-toggle .chev { transform: rotate(180deg); }
-  /* html[data-bar] is the pre-paint hook: it hides the bar before the header's
-     own script state exists, so a folded bar never flashes on load */
-  header[data-bar="folded"] #groupbar,
-  html[data-bar="folded"] #groupbar { display: none; }
+  /* html[data-bar] is the pre-paint hook: it folds the bar before the header's
+     own script state exists, so a folded bar never flashes on load. The fold is
+     a one-cell grid whose row goes 1fr -> 0fr: the wrapper's height follows the
+     transition every frame, so the header and the cards under it resize with
+     the bar instead of snapping. .group-clip keeps the chips from spilling out
+     of a zero-height row. */
+  .group-wrap { display: grid; grid-template-rows: 1fr; }
+  .group-clip { min-height: 0; overflow: hidden; }
+  html[data-bar="folded"] .group-wrap,
+  header[data-bar="folded"] .group-wrap { grid-template-rows: 0fr; }
+  /* a folded bar takes no space, no clicks and no Tab stops; the visibility
+     flip is delayed to the end of the close (see below) so the fade is seen */
+  html[data-bar="folded"] #groupbar,
+  header[data-bar="folded"] #groupbar { opacity: 0; visibility: hidden; }
+  /* transitions arrive only after the first paint (html[data-bar-anim]), so a
+     page that boots folded paints folded instead of animating itself shut */
+  html[data-bar-anim="1"] .group-wrap { transition: grid-template-rows .24s ease-out; }
+  html[data-bar-anim="1"] #groupbar {
+    transition: opacity .24s ease-out, visibility 0s linear 0s;
+  }
+  html[data-bar-anim="1"][data-bar="folded"] .group-wrap { transition-timing-function: ease-in; }
+  html[data-bar-anim="1"][data-bar="folded"] #groupbar {
+    transition: opacity .24s ease-in, visibility 0s linear .24s;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html[data-bar-anim="1"] .group-wrap,
+    html[data-bar-anim="1"] #groupbar,
+    html[data-bar-anim="1"][data-bar="folded"] .group-wrap,
+    html[data-bar-anim="1"][data-bar="folded"] #groupbar,
+    .bar-toggle .chev { transition: none; }
+  }
   /* still filtering by a group while the bar is folded: a dot says so */
   .bar-toggle[data-filter="1"] { border-color: var(--accent); color: var(--accent); }
   .bar-toggle[data-filter="1"]::after {
@@ -1263,9 +1290,13 @@ try {
       <a class="app-link" href="/new">+ กระดานใหม่</a>
     </div>
   </div>
-  <div id="groupbar" hidden>
-    <div id="group-chips" role="group" aria-label="กรองตามหมวดหมู่"></div>
-    <button id="group-new" type="button">+ หมวดใหม่</button>
+  <div id="groupwrap" class="group-wrap">
+    <div class="group-clip">
+      <div id="groupbar" hidden>
+        <div id="group-chips" role="group" aria-label="กรองตามหมวดหมู่"></div>
+        <button id="group-new" type="button">+ หมวดใหม่</button>
+      </div>
+    </div>
   </div>
 </header>
 <div id="server-banner" role="alert" hidden>
@@ -2051,6 +2082,7 @@ ${cards}
   const headerEl = document.querySelector("header");
   const barToggle = document.getElementById("bar-toggle");
   const barSummary = document.getElementById("bar-summary");
+  const groupWrap = document.getElementById("groupwrap");
   // the pre-paint script parked the saved choice on <html>, which also lets CSS
   // hide the bar before this script runs; from here the flag is the source
   let barFoldedState = document.documentElement.getAttribute("data-bar") === "folded";
@@ -2077,7 +2109,12 @@ ${cards}
       if (label) label.textContent = filtered ? "กรอง: " + filtered.name : "";
       barSummary.hidden = !filtered;
     }
-    groupbar.hidden = folded || groups.length === 0;
+    // the bar now folds by collapsing its grid row, so it keeps its DOM: only
+    // "there are no groups at all" still removes it. inert keeps the chips out
+    // of the tab order and the a11y tree from the first frame of the close
+    const hasGroups = groups.length > 0;
+    groupbar.hidden = !hasGroups;
+    if (groupWrap) groupWrap.inert = folded || !hasGroups;
   }
 
   function setBar(folded, remember) {
@@ -2094,6 +2131,13 @@ ${cards}
 
   if (barToggle) barToggle.addEventListener("click", () => setBar(!barFoldedState, true));
   syncBarChrome();
+  // arm the fold transition only after the first paint: a page that boots
+  // folded has to be folded on frame one, not animate itself shut on load
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      document.documentElement.setAttribute("data-bar-anim", "1");
+    });
+  });
 
   /* ---------------------------------------------------------------- groups */
   function apiJson(method, url, body) {
