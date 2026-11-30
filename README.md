@@ -142,8 +142,10 @@ app/                    # ตัวแอป (React + @excalidraw/excalidraw 0.1
   src/GridAddControl.jsx  # ปุ่ม + ที่เส้นตาราง / - ที่ขอบนอก (แทรกและลบแถว-คอลัมน์)
   src/GridResizeControl.jsx # ลากเส้นแบ่งช่องเพื่อยืดแถว/คอลัมน์
   src/Minimap.jsx       # แผนที่ย่อของกระดาน
+  src/HistoryPanel.jsx  # แผงประวัติ + การกู้คืน
   src/tools/LassoTool.jsx
   server.mjs            # node:http API + WebSocket ต่อกระดาน + static (dependency เดียว: ws)
+  identity.mjs          # ชั้นระบุตัวผู้ใช้ (pluggable ตาม AUTH_MODE) — ใช้ทั้ง HTTP และ WebSocket
   Dockerfile            # multi-stage: vite build -> node:24-slim (build context = repo root)
 gallery/
   scenes/               # ← กระดานทั้งหมด (<id>/scene.excalidraw) ไดเรกทอรีเดียวกับที่ API อ่าน/เขียน
@@ -164,7 +166,8 @@ scripts/                # CLI สร้างตาราง, migrate, watch-pre
 ```
 gallery/scenes/<id>/
   scene.excalidraw               ← ไฟล์ที่ editor อ่าน/เขียน (JSON มาตรฐานของ Excalidraw)
-  meta.json                      ← ชื่อ/คำอธิบาย/หมวด (ไม่มีก็ได้)
+  meta.json                      ← ชื่อ/คำอธิบาย/หมวด + ผู้สร้าง/ผู้แก้ล่าสุด (ไม่มีก็ได้)
+  history/index.json             ← ใครเป็นคนเซฟที่ทำให้เกิด snapshot แต่ละไฟล์ (ไม่มีก็ได้)
   history/changes/<เวลา ISO>.excalidraw.gz  ← สำเนาก่อนถูกเขียนทับ (ทุก 30 ครั้งที่เซฟ)
   history/daily/<วันที่>.excalidraw.gz      ← สำเนาสุดท้ายของแต่ละวัน (เก็บ 30 วัน)
 ```
@@ -186,28 +189,127 @@ gallery/scenes/<id>/
 
 ---
 
+## ผู้ใช้และการยืนยันตัวตน
+
+วันนี้แอป **ไม่มีการล็อกอิน** — ทุกคนที่เปิดลิงก์แก้กระดานได้ และค่าเริ่มต้นยังเป็นแบบนั้นเป๊ะ
+แต่ฝั่งเซิร์ฟเวอร์แยก "ใครเป็นคนเขียน" ออกมาเป็นชั้นเดียว (`app/identity.mjs`) ที่เลือกด้วย `AUTH_MODE`
+เพื่อให้ต่อระบบผู้ใช้ทีหลังได้โดยไม่ต้องแก้ตัวเรียกใช้ที่เหลือ
+
+| `AUTH_MODE` | พฤติกรรม |
+|---|---|
+| `none` (ค่าเริ่มต้น) | ทุกคำขอเป็น anonymous `{id:null, name:null}` — ไฟล์และ API เหมือนเดิมทุกไบต์ |
+| `header` | อ่านตัวตนจาก header ที่ reverse proxy ใส่ให้ (ต้องมาจาก peer ที่อยู่ใน `AUTH_TRUSTED_PROXIES`) |
+| `oidc` | ยังไม่มี — ชั้นนี้เผื่อไว้ ใส่เพิ่มได้โดยไม่แตะ API/editor |
+
+ทุกคำขอ HTTP และทุกการ upgrade WebSocket ผ่าน `resolveUser(req)` ตัวเดียวกัน และมี `GET /api/me` ให้ฝั่งหน้าเว็บถามว่า "ฉันคือใคร":
+
+```bash
+curl -s localhost:5002/api/me
+# ไม่ตั้งอะไรเลย        -> {"anonymous":true}
+# มี header และ proxy ไว้ใจได้ -> {"id":"u-1","name":"ออม","email":"om@example.com","roles":["admin"],"source":"header"}
+```
+
+โหมด `header` ใช้ 4 header นี้ (เปลี่ยนชื่อได้ด้วย env):
+
+| env | header เริ่มต้น | ความหมาย |
+|---|---|---|
+| `AUTH_HEADER_ID` | `x-user-id` | id ถาวรของผู้ใช้ (ไม่บังคับ แต่ควรมี) |
+| `AUTH_HEADER_NAME` | `x-user-name` | ชื่อที่ใช้แสดง — รองรับภาษาไทย |
+| `AUTH_HEADER_EMAIL` | `x-user-email` | อีเมล (ไม่บังคับ) |
+| `AUTH_HEADER_ROLES` | `x-user-roles` | สิทธิ์ คั่นด้วย comma เช่น `admin,editor` |
+
+- **เชื่อ header เฉพาะเมื่อ peer อยู่ใน `AUTH_TRUSTED_PROXIES`** (ค่าเริ่มต้น `127.0.0.1,::1`; ใส่ IP หรือ CIDR คั่นด้วย comma ได้) — ถ้าไม่ได้รันหลัง proxy ให้ตั้งเป็น IP ของ proxy ตัวนั้น ไม่งั้นใครก็ปลอม header ได้
+- ค่า header ถูกอ่านเป็น UTF-8 (ชื่อไทยไม่เพี้ยน) และถูกลัดความยาว; ค่าที่ URL-encode มาก็ถอดให้
+- `AUTH_REQUIRED=1` = บังคับมีตัวตน: `/api/*` ตอบ `401` และ WebSocket upgrade ถูกปฏิเสธ `401` — ยกเว้น `GET /api/health` กับ `GET /api/me` (ต้องตอบได้เสมอ เพื่อให้ healthcheck และหน้าเว็บที่ยังไม่ล็อกอินรู้สถานะ) และไฟล์ static ยังเสิร์ฟตามปกติ
+- `AUTH_MODE` ที่ไม่รู้จัก หรือ `AUTH_TRUSTED_PROXIES` ที่ผิดรูปแบบ → เซิร์ฟเวอร์ **ไม่ยอม start** และบอกสาเหตุใน log
+- ตัวอย่างหลัง nginx ที่ยืนยันตัวตนด้วย `auth_request` ไว้แล้ว:
+
+```nginx
+location / {
+  auth_request /_auth;                 # ตัวตรวจสอบ session ของคุณ
+  auth_request_set $uid  $upstream_http_x_user_id;
+  auth_request_set $uname $upstream_http_x_user_name;
+  proxy_set_header x-user-id   $uid;
+  proxy_set_header x-user-name $uname;
+  proxy_pass http://127.0.0.1:5002;
+}
+```
+
+แล้วตั้ง `AUTH_MODE=header AUTH_TRUSTED_PROXIES=127.0.0.1` ให้เซิร์ฟเวอร์
+
+> **⚠️ Docker: อย่าไว้ใจ IP ที่เกิดจาก "การ publish port"**
+> ถ้า publish port ของ boards ออกมา (`0.0.0.0:5001->5002` หรือแบบที่ compose ทำให้) และมี userland proxy/NAT ของ Docker ขวางอยู่
+> ทุก client — **รวมถึงเครื่องอื่นใน LAN ที่ไม่ได้ผ่าน auth proxy เลย** — จะเข้าถึงคอนเทนเนอร์ในชื่อ **bridge gateway** (`172.x.0.1`)
+> ใครก็ตามที่เอา IP นี้ (หรือ `172.16.0.0/12`, `0.0.0.0/0`, `::/0`) ไปใส่ `AUTH_TRUSTED_PROXIES` จึงเท่ากับ **เชื่อทั้ง LAN**
+> แล้วทุกคนปลอม `x-user-id` เป็นใครก็ได้; เซิร์ฟเวอร์จะพิมพ์เตือนหนึ่งบรรทัดตอน start ถ้าเจอ proxy list แบบนี้
+> (`docker-compose.yml` ในรีโปนี้ publish `5001:5002` อยู่ — ใช้ได้ตราบที่ยังเป็น `AUTH_MODE=none`;
+> พอเปิด header mode ต้องเอา `ports:` นี้ออกหรือผูกกับ `127.0.0.1` ให้ proxy เป็นทางเข้าทางเดียว)
+
+วิธีที่ปลอดภัย (proxy กับ boards อยู่ network เดียวกัน, ไม่ publish port ของ boards):
+
+```yaml
+services:
+  boards:
+    # ไม่มี ports: เลย — proxy เข้าถึงผ่านชื่อ service ใน network นี้เท่านั้น
+    expose: ["5002"]
+    networks: [boards-net]
+    environment:
+      AUTH_MODE: header
+      AUTH_TRUSTED_PROXIES: "172.19.0.2" # ที่อยู่คอนเทนเนอร์ proxy ใน network นี้
+  proxy:
+    ports: ["5001:80"]        # พอร์ตเดียวที่เปิดออกนอก
+    networks: [boards-net]
+
+networks:
+  boards-net:
+```
+
+1. ถ้าจำเป็นต้อง publish จริง ๆ ให้ผูกกับ loopback: `ports: ["127.0.0.1:5001:5002"]` (แล้วให้ proxy บนเครื่อง host ต่อเข้ามา)
+2. `AUTH_TRUSTED_PROXIES` ต้องเป็น **ที่อยู่/ซับเน็ตของคอนเทนเนอร์ proxy** เท่านั้น — ไม่ใช่ subnet ของ bridge ที่ client เดินเข้ามา
+   (`docker network inspect <net>` ดู gateway; IP ที่ลงท้าย `.1` คือฝั่งที่ทุก client ดูเหมือนมาจาก — ห้ามใส่)
+3. ตรวจจากเครื่องอื่นใน LAN (ไม่ใช่จาก host): ยิง header ปลอมตรงไปที่ port ของ boards
+   `curl -H "x-user-id: fake" http://<host>:5001/api/me` ต้องได้ `{"anonymous":true}` หรือ **ต่อไม่ติดเลย** (ไม่มีทางเข้าตรง = ดีที่สุด)
+   ถ้าได้ `{"id":"fake",…}` แปลว่ายังเปิดช่องอยู่ — และถ้า log ตอน start ขึ้นบรรทัด `warn AUTH_TRUSTED_PROXIES trusts …` ก็แปลว่า proxy list กว้างเกิน
+
+**ใครถูกบันทึกบ้าง** (ทุกฟิลด์เป็น optional — ข้อมูลเก่าที่ไม่มีฟิลด์นี้ยังอ่าน/เขียนได้ปกติ):
+
+| ที่ | ฟิลด์ |
+|---|---|
+| `meta.json` ของกระดาน | `createdBy`, `updatedBy` = `{id,name}` + `updatedAt` (ตอนสร้างบันทึกแค่ `createdBy`) |
+| `meta.json` — เปลี่ยนชื่อ/คำอธิบาย/หมวด | `updatedBy` + `updatedAt` |
+| `.groups.json` | `createdBy` ตอนสร้าง, `updatedBy` ตอนเปลี่ยนชื่อ/สี |
+| `history/index.json` | `{ "<ไฟล์>.excalidraw.gz": { by, savedAt } }` — actor คือคนที่กดเซฟครั้งที่ทำให้เกิด snapshot นั้น; GET history แนบ `by` มาให้ทุกแถว (ไฟล์ `.gz` ไม่ถูกแตะ) |
+| การกู้คืนประวัติ | ทั้ง snapshot ที่เกิดจากการกู้คืน และ snapshot "ก่อนกู้คืน" ถูกบันทึกด้วยชื่อคนที่กดกู้คืน |
+
+โหมด `none` ไม่มีตัวตนจริง แต่ editor ยังส่งชื่อที่ผู้ใช้ตั้งเอง (ค่าเริ่มต้น `แขก NN`, เก็บใน `localStorage`) มากับคำขอเขียน
+เซิร์ฟเวอร์จึงเก็บเป็น **soft actor** `{id:null, name:"แขก 42", soft:true}` เพื่อให้ panel ประวัติขึ้น "โดย …" ได้
+ชื่อนี้เป็นแค่ป้าย ไม่ใช่ตัวตน: พอมี `AUTH_MODE=header` ชื่อจาก header ชนะเสมอ และ editor จะเลิกใช้ชื่อที่ตั้งเอง
+
+---
+
 ## API
 
 | method | path | หมายเหตุ |
 |---|---|---|
-| GET | `/api/health` | `{ ok: true, commit, date, dataDir }` — `commit`/`date` มาจากตอน build (ไม่ตั้ง = `"dev"`) |
+| GET | `/api/health` | `{ ok: true, commit, date, dataDir }` — `commit`/`date` มาจากตอน build (ไม่ตั้ง = `"dev"`); ตอบเสมอแม้เปิด `AUTH_REQUIRED=1` |
+| GET | `/api/me` | `{id,name,email,roles,source}` ของผู้เรียก หรือ `{anonymous:true}` — ตอบเสมอแม้เปิด `AUTH_REQUIRED=1` |
 | GET | `/api/boards` | `{boards:[{id,title,subtitle,groupId,groupIds,bytes,updated,elements}]}` (`groupIds` = หมวดทั้งหมดของกระดาน) |
 | POST | `/api/boards` | สร้างใหม่ body `{"name":"..."}` คืน `{id, scene}` |
 | GET | `/api/boards/:id` | scene เต็ม |
 | PUT | `/api/boards/:id` | เขียนทับ (validate `type === "excalidraw"`, `elements` เป็น array) |
-| GET | `/api/boards/:id/history` | `{id, every, keep, days, changes:[{name,bytes,savedAt}], daily:[{name,date,bytes,savedAt}]}` ใหม่สุดก่อน — ไฟล์เป็น gzip |
+| GET | `/api/boards/:id/history` | `{id, every, keep, days, changes:[{name,bytes,savedAt,by}], daily:[{name,date,bytes,savedAt,by}]}` ใหม่สุดก่อน — ไฟล์เป็น gzip; `by` = `{id,name}` ของคนที่ทำให้เกิด snapshot หรือ `null` |
 | GET | `/api/boards/:id/history/changes/:name` | เนื้อ scene ใน snapshot (แตก gzip ให้แล้ว); ชื่อผิดรูปแบบ 400, ไม่พบไฟล์ 404 |
 | GET | `/api/boards/:id/history/daily/:name` | เหมือนข้างบน แต่ของชั้น `daily` |
 | POST | `/api/boards/:id/history/restore` | body `{"tier":"changes"\|"daily","name":"…"}` → เขียน snapshot นั้นทับ scene ของกระดาน คืน **scene ที่กู้คืน**; ก่อนเขียนจะเก็บ scene ปัจจุบันเป็น snapshot ใหม่ในชั้น `changes` ก่อนเสมอ (แม้ตัวนับยังไม่ครบ `HISTORY_EVERY`) แล้ว broadcast `{type:"update", scene, restore:true}` ให้ทุกแท็บของกระดาน (แท็บที่ได้ `restore` แทนที่ element ทั้งชุด ไม่ merge); `tier`/`name` ผิดรูปแบบหรือ traversal 400, ไม่พบไฟล์ 404 |
-| GET | `/api/boards/:id/meta` | `{id,title,subtitle,tags,groupId,groupIds}` — `title` ว่างแปลว่าใช้ `id`, `groupIds` เป็น array เสมอ (`[]` = ไม่มีหมวด) |
+| GET | `/api/boards/:id/meta` | `{id,title,subtitle,tags,groupId,groupIds,createdBy?,updatedBy?,updatedAt?}` — `title` ว่างแปลว่าใช้ `id`, `groupIds` เป็น array เสมอ (`[]` = ไม่มีหมวด); ฟิลด์ผู้ใช้มีเฉพาะเมื่อรู้ตัวตนจริง (หรือมีชื่อจาก editor) |
 | PATCH | `/api/boards/:id/meta` | เปลี่ยนชื่อ/หมวด — `{"title":"..."}`, `{"groupIds":["grp_a","grp_b"]}` (แทนทั้งลิสต์, `[]` = ล้าง, id ไม่มีจริง 404, เกิน 20 ตัว 400) หรือแบบเดิม `{"groupId":"grp_…"}` (แทนลิสต์ด้วยตัวเดียว, `""`/`null` = ล้าง) |
 | DELETE | `/api/boards/:id` | ลบทั้งโฟลเดอร์ + แจ้ง socket (`{type:"deleted"}`) |
-| GET | `/api/groups` | `{groups:[{id,name,color,createdAt,updatedAt,count}]}` — `count` = จำนวนกระดานที่ *รวม* หมวดนี้ (กระดานอยู่หลายหมวดนับในทุกหมวด) |
+| GET | `/api/groups` | `{groups:[{id,name,color,createdAt,updatedAt,createdBy?,updatedBy?,count}]}` — `count` = จำนวนกระดานที่ *รวม* หมวดนี้ (กระดานอยู่หลายหมวดนับในทุกหมวด) |
 | POST | `/api/groups` | สร้างหมวด `{"name":"...","color":"..."}` (ไม่ใส่สี = `violet`); ชื่อซ้ำ 409 |
 | PATCH | `/api/groups/:id` | เปลี่ยนชื่อ/สี |
 | DELETE | `/api/groups/:id` | ลบหมวด — ถอดเฉพาะ id นั้นออกจากทุกกระดาน หมวดอื่นของกระดานยังอยู่; คืน `{deleted, moved}` |
 
-WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหัสแท็บ>` — ฝั่งเซิร์ฟเวอร์ส่ง `welcome`, `presence`, `update`
+WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหัสแท็บ>` — ตัวตนมาจาก `resolveUser()` ตัวเดียวกับ HTTP (`name` ใน query เป็นแค่ชื่อของแท็บในโหมด `none`; เปิด `AUTH_REQUIRED=1` แล้วไม่มีตัวตน = upgrade ถูกปฏิเสธ 401) — ฝั่งเซิร์ฟเวอร์ส่ง `welcome`, `presence`, `update`
 (มี `restore: true` เมื่อมาจากการกู้คืนประวัติ), `saved`/`save-failed`, `pointer`, `meta`, `deleted`
 
 ---
@@ -232,6 +334,13 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 | `GALLERY_BUILD` | `/srv/tools/build.mjs` | สคริปต์ที่เซิร์ฟเวอร์เรียกหลังกระดานเปลี่ยน (`--no-render`); ไม่ตั้ง = ไม่ refresh เอง |
 | `SKIP_MIGRATE` | `0` | `1` = ไม่ migrate กระดานรุ่นแบนตอน start |
 | `SKIP_GALLERY` | `0` | `1` = ไม่เขียน catalog ตอน start (เช่น mount `/gallery` แบบอ่านอย่างเดียว) |
+| `AUTH_MODE` | `none` | `none` = ไม่มีผู้ใช้ (พฤติกรรมเดิม), `header` = อ่านตัวตนจาก header ของ proxy; ค่าอื่น = ไม่ยอม start |
+| `AUTH_REQUIRED` | `0` | `1` = `/api/*` และ WebSocket ต้องมีตัวตน (401) — `/api/health`, `/api/me`, ไฟล์ static ยังตอบได้ |
+| `AUTH_TRUSTED_PROXIES` | `127.0.0.1,::1` | IP/CIDR ของ peer ที่เชื่อ header ได้ (คั่นด้วย comma) |
+| `AUTH_HEADER_ID` | `x-user-id` | header ของ id ผู้ใช้ (โหมด `header`) |
+| `AUTH_HEADER_NAME` | `x-user-name` | header ของชื่อที่แสดง (รองรับไทย) |
+| `AUTH_HEADER_EMAIL` | `x-user-email` | header ของอีเมล |
+| `AUTH_HEADER_ROLES` | `x-user-roles` | header ของสิทธิ์ คั่นด้วย comma |
 
 ---
 
@@ -244,6 +353,7 @@ node scripts/test-board-storage.mjs    # โฟลเดอร์ต่อกร
 node scripts/test-history.mjs          # history 2 ชั้น: ทุก 30 เซฟ, daily ต่อวัน, prune, counter, migrate ไฟล์เก่า, traversal
 node scripts/test-history-restore.mjs  # กู้คืน: เขียนทับด้วย snapshot ที่เลือก, เก็บ scene เดิมก่อนเสมอ (undo ได้), 400/404, broadcast, save ที่ค้างใน debounce ถูกเขียนก่อน
 node scripts/test-board-meta.mjs       # เปลี่ยนชื่อ/คำอธิบาย + broadcast
+node scripts/test-identity.mjs         # ชั้นตัวตน: AUTH_MODE none/header, trusted proxy, AUTH_REQUIRED 401 + WS 401, /api/me, createdBy/updatedBy/by, กู้คืน, config ผิดต้องไม่ start
 node scripts/test-board-presence.mjs   # presence, sid ซ้ำ, heartbeat, relay เฟรม pointer/เลเซอร์
 node scripts/test-preview-watcher.mjs  # พรีวิว render ครั้งแรก, แก้ scene แล้ว render ใหม่, stamp ตาม scene
 node scripts/test-grid-resize.mjs      # ตาราง: ย่อ/ขยายแถวและคอลัมน์

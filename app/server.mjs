@@ -44,6 +44,7 @@ import { extname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlib, gzip, gunzip } from "node:zlib";
 import { WebSocketServer } from "ws";
+import { createIdentity, decodeHeaderValue, isAnonymous } from "./identity.mjs";
 
 const PORT = Number(process.env.PORT || 5002);
 const DATA_DIR = resolve(process.env.DATA_DIR || "./gallery/scenes");
@@ -107,6 +108,25 @@ const BUILD = { commit: process.env.BUILD_COMMIT || "dev", date: process.env.BUI
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const formatBytes = (n) =>
   n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1024 * 1024)).toFixed(1)} MB`;
+
+/*
+ * Who is calling is decided in identity.mjs (AUTH_MODE=none|header). A
+ * misconfigured identity refuses the start instead of serving everybody as
+ * nobody — silently dropping an AUTH_MODE typo would look like it worked.
+ */
+let identity;
+try {
+  identity = createIdentity(process.env);
+} catch (error) {
+  console.error(`identity: ${error.message}`);
+  process.exit(1);
+}
+
+/** GET /api/me: the resolved user, or the fact that nobody is signed in. */
+const meView = (user) =>
+  isAnonymous(user)
+    ? { anonymous: true }
+    : { id: user.id, name: user.name, email: user.email, roles: user.roles, source: user.source };
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -491,10 +511,66 @@ async function bumpSaveCount(id) {
   return count;
 }
 
-async function writeSnapshot(dir, name, bytes) {
+/*
+ * `history/index.json` annotates the two tiers: which actor a snapshot belongs
+ * to, and when it was taken.
+ *
+ *   { "version": 1, "files": { "<name>": { "by": { id, name } | null, "savedAt": "…" } } }
+ *
+ * The .gz files stay byte-for-byte what they were — snapshots from before the
+ * index simply have no entry and read as "unknown" — and nothing that lists a
+ * tier consults this file, so a lost or hand-mangled index costs names, never
+ * history. Writes are best effort: a save must not fail over an annotation.
+ */
+const HISTORY_INDEX_VERSION = 1;
+const historyIndexPath = (id) => join(historyDir(id), "index.json");
+
+async function readHistoryIndex(id) {
+  try {
+    const files = JSON.parse(await readFile(historyIndexPath(id), "utf8"))?.files;
+    return files && typeof files === "object" && !Array.isArray(files) ? files : {};
+  } catch {
+    return {}; // missing or unreadable: every snapshot reads as "unknown"
+  }
+}
+
+/** Index entry of one snapshot, or null when it predates the index. */
+const indexEntry = (files, name) => {
+  const entry = files[name];
+  if (!entry || typeof entry !== "object") return null;
+  return { by: actorRecord(entry.by), savedAt: typeof entry.savedAt === "string" ? entry.savedAt : null };
+};
+
+/**
+ * Note one snapshot in the index. Keys whose file is gone are dropped on the
+ * way, so pruning a tier or hand-deleting a .gz cannot leave the sidecar
+ * describing snapshots nobody can restore.
+ */
+async function noteSnapshot(id, name, actor) {
+  try {
+    const files = await readHistoryIndex(id);
+    files[name] = { by: actor || null, savedAt: new Date().toISOString() };
+    const live = new Set([
+      ...(await listChanges(id)).map((file) => file.name),
+      ...(await listDaily(id)).map((file) => file.name),
+      name, // noted right after its own write, before any prune
+    ]);
+    for (const key of Object.keys(files)) if (!live.has(key)) delete files[key];
+    await mkdir(historyDir(id), { recursive: true });
+    await writeAtomic(
+      historyIndexPath(id),
+      `${JSON.stringify({ version: HISTORY_INDEX_VERSION, files }, null, 2)}\n`,
+    );
+  } catch (error) {
+    log("history index not updated", id, name, error?.message);
+  }
+}
+
+async function writeSnapshot(id, dir, name, bytes, actor = null) {
   await mkdir(dir, { recursive: true });
   const packed = await gzipped(bytes, { level: 6 });
   await writeAtomic(join(dir, name), packed);
+  await noteSnapshot(id, name, actor);
   return packed.length;
 }
 
@@ -530,10 +606,10 @@ async function pruneDaily(id) {
 }
 
 /** Change tier: keep the scene this save is about to replace. */
-async function changeSnapshot(id, bytes) {
+async function changeSnapshot(id, bytes, actor = null) {
   if (await sameBytes((await listChanges(id))[0], bytes)) return false; // the scene did not move
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  await writeSnapshot(changesDir(id), await changeName(id, stamp), bytes);
+  await writeSnapshot(id, changesDir(id), await changeName(id, stamp), bytes, actor);
   await pruneChanges(id);
   return true;
 }
@@ -543,11 +619,11 @@ async function changeSnapshot(id, bytes) {
  * i.e. the last state of the day before. A day without edits leaves no file,
  * and a day whose content duplicates the newest daily is skipped.
  */
-async function dailySnapshot(id, day, bytes) {
+async function dailySnapshot(id, day, bytes, actor = null) {
   const name = `${day}.excalidraw.gz`;
   if (await fileExists(join(dailyDir(id), name))) return false; // that day is already on disk
   if (await sameBytes((await listDaily(id))[0], bytes)) return false;
-  await writeSnapshot(dailyDir(id), name, bytes);
+  await writeSnapshot(id, dailyDir(id), name, bytes, actor);
   await pruneDaily(id);
   return true;
 }
@@ -596,7 +672,7 @@ async function migrateHistoryBoard(id) {
   let daily = 0;
   for (const day of days) {
     if (await fileExists(join(dailyDir(id), `${day}.excalidraw.gz`))) continue;
-    await writeSnapshot(dailyDir(id), `${day}.excalidraw.gz`, await readFile(byDay.get(day).path));
+    await writeSnapshot(id, dailyDir(id), `${day}.excalidraw.gz`, await readFile(byDay.get(day).path));
     daily += 1;
   }
 
@@ -610,7 +686,7 @@ async function migrateHistoryBoard(id) {
     const bytes = await readFile(file.path);
     if (await sameBytes(newest, bytes)) continue;
     const name = await changeName(id, new Date(file.mtimeMs).toISOString().replace(/[:.]/g, "-"));
-    await writeSnapshot(changesDir(id), name, bytes);
+    await writeSnapshot(id, changesDir(id), name, bytes);
     newest = { name, path: join(changesDir(id), name), bytes: 0 };
     changes += 1;
   }
@@ -661,7 +737,7 @@ async function migrateAllHistories() {
  * Keep the scene this save is about to overwrite, in whichever tier is due.
  * Never throws: a full disk or a corrupt snapshot must not cost the edit.
  */
-async function recordHistory(id) {
+async function recordHistory(id, actor = null) {
   if (HISTORY_KEEP === 0) return; // history is off: no dir, no counter, no snapshots
   try {
     await migrateHistoryBoard(id); // a board that still had flat snapshots converts now
@@ -678,8 +754,8 @@ async function recordHistory(id) {
       !(await fileExists(join(dailyDir(id), `${replacedDay}.excalidraw.gz`)));
     if (!changeDue && !dailyDue) return;
     const bytes = await readFile(source);
-    if (dailyDue) await dailySnapshot(id, replacedDay, bytes);
-    if (changeDue) await changeSnapshot(id, bytes);
+    if (dailyDue) await dailySnapshot(id, replacedDay, bytes, actor);
+    if (changeDue) await changeSnapshot(id, bytes, actor);
   } catch (error) {
     log("history snapshot failed", id, error?.message);
   }
@@ -690,13 +766,13 @@ async function recordHistory(id) {
  * A restore calls this first: the version it is about to replace has to stay
  * recoverable even when the automatic every-N-saves snapshot is not due.
  */
-async function snapshotNow(id) {
+async function snapshotNow(id, actor = null) {
   if (HISTORY_KEEP === 0) return false; // history is off: no tier to keep it in
   const source = await sceneFile(id);
   if (!source) return false;
   const info = await stat(source).catch(() => null);
   if (!info?.isFile() || info.size === 0) return false;
-  return changeSnapshot(id, await readFile(source));
+  return changeSnapshot(id, await readFile(source), actor);
 }
 
 function emptyScene() {
@@ -781,13 +857,14 @@ async function writeAtomic(path, contents) {
 }
 
 /** Write a board: keep the old copy in history, then atomically replace the file. */
-async function saveScene(id, scene) {
+async function saveScene(id, scene, actor = null) {
   await mkdir(DATA_DIR, { recursive: true });
   await migrateLegacy(id); // a legacy flat board moves into its folder on the first write
-  await recordHistory(id);
+  await recordHistory(id, actor);
   await mkdir(boardDir(id), { recursive: true });
   await sweepSceneTemps(boardDir(id)); // leftovers of a crashed writer, before adding another
   await writeAtomic(scenePath(id), `${JSON.stringify(scene, null, 2)}\n`);
+  await stampMetaActor(id, actor); // who last wrote the board rides with the board
 }
 
 /** Serialise writes per board: two editors saving at once must not interleave. */
@@ -800,6 +877,81 @@ function withBoardLock(id, fn) {
     next.catch(() => {}),
   );
   return next;
+}
+
+/* ----------------------------------------------------------------- actors */
+
+/*
+ * Who wrote something. A resolved user (identity.mjs) is an identity; in
+ * AUTH_MODE=none the editor's own display name is all there is, so it becomes
+ * a "soft" actor — a label for the history list, never proof of who did it.
+ * Nothing to attribute (no user, no name) records null rather than `{}`, and
+ * every reader treats a missing field as "unknown" so old boards keep working.
+ */
+const ACTOR_ID_MAX = 200;
+const ACTOR_NAME_MAX = 80;
+
+/** A stored/normalised actor: { id, name }, { id: null, name, soft: true } or null. */
+function actorRecord(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const id = typeof raw.id === "string" ? raw.id.trim().slice(0, ACTOR_ID_MAX) : "";
+  const name = typeof raw.name === "string" ? [...raw.name.trim()].slice(0, ACTOR_NAME_MAX).join("") : "";
+  if (!id && !name) return null;
+  return id ? { id, name: name || null } : { id: null, name, soft: true };
+}
+
+/**
+ * The actor behind one write: the signed-in user when there is one, otherwise
+ * the name the client claimed for itself (`softName`). A soft name never
+ * upgrades a real identity — one tab could otherwise write as somebody else.
+ */
+function actorOf(user, softName) {
+  if (!isAnonymous(user)) return actorRecord({ id: user.id, name: user.name });
+  return actorRecord({ id: null, name: softName || "" });
+}
+
+/*
+ * The client's own display name rides along as a header on the write calls in
+ * "none" mode (the editor already knows it — it is the same name the presence
+ * list shows). It is percent-encoded there because header values are Latin-1,
+ * and it is only ever a label: actorOf() ignores it once a real identity exists.
+ */
+const CLIENT_NAME_HEADER = "x-boards-name";
+const actorOfRequest = (req) => actorOf(req.user, decodeHeaderValue(req.headers?.[CLIENT_NAME_HEADER]));
+
+const sameActor = (a, b) => (a?.id || null) === (b?.id || null) && (a?.name || null) === (b?.name || null);
+
+/**
+ * Record the writer in the board's sidecar. Runs under the board lock, after
+ * the bytes are on disk: an unwritable sidecar must cost nothing but a log
+ * line, and a save by the person who wrote last time writes no file at all
+ * (autosave would otherwise rewrite meta.json every few hundred ms).
+ */
+async function stampMetaActor(id, actor, { created = false } = {}) {
+  if (!actor) return false;
+  try {
+    const current = await readMeta(id);
+    const next = { ...current };
+    let changed = false;
+    if (created && !actorRecord(current.createdBy)) {
+      next.createdBy = actor;
+      changed = true;
+    }
+    // creating a board is not an update: createdBy says who made it, and
+    // updatedBy stays absent until somebody actually changes it
+    if (!created && !sameActor(current.updatedBy, actor)) {
+      next.updatedBy = actor;
+      next.updatedAt = new Date().toISOString();
+      changed = true;
+    }
+    if (!changed) return false;
+    await mkdir(boardDir(id), { recursive: true });
+    await writeAtomic(metaPath(id), `${JSON.stringify(next, null, 2)}\n`);
+    return true;
+  } catch (error) {
+    log("actor not recorded", id, error?.message);
+    return false;
+  }
 }
 
 /* --------------------------------------------------------------------- meta */
@@ -888,6 +1040,7 @@ async function apiMetaGet(res, id) {
 
 async function apiMetaPatch(res, req, id) {
   if (!(await boardExists(id))) return fail(res, 404, `board not found: ${id}`);
+  const actor = actorOfRequest(req);
 
   let body;
   try {
@@ -984,8 +1137,19 @@ async function apiMetaPatch(res, req, id) {
         next.groupId = null;
       }
 
+      // the actors are annotations, not content: a rename keeps who created the
+      // board and records who renamed it, in the same shape a save uses
+      const createdBy = actorRecord(current.createdBy);
+      if (createdBy) next.createdBy = createdBy;
+      const updatedBy = actor || actorRecord(current.updatedBy);
+      if (updatedBy) {
+        next.updatedBy = updatedBy;
+        const updatedAt = actor ? new Date().toISOString() : current.updatedAt;
+        if (typeof updatedAt === "string" && updatedAt) next.updatedAt = updatedAt;
+      }
+
       // nothing custom left: the sidecar goes away instead of holding `{}`
-      const empty = !next.title && !next.subtitle && !next.tags && !nextIds.length;
+      const empty = !next.title && !next.subtitle && !next.tags && !nextIds.length && !createdBy && !updatedBy;
       if (!empty) {
         await mkdir(boardDir(id), { recursive: true });
         await writeAtomic(metaPath(id), `${JSON.stringify(next, null, 2)}\n`);
@@ -1039,13 +1203,19 @@ function groupRecord(raw) {
   const name = typeof raw.name === "string" ? raw.name.trim() : "";
   if (!GROUP_ID_RE.test(id) || !name) return null;
   const now = new Date().toISOString();
-  return {
+  const record = {
     id,
     name,
     color: GROUP_COLORS.includes(raw.color) ? raw.color : "violet",
     createdAt: typeof raw.createdAt === "string" && raw.createdAt ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === "string" && raw.updatedAt ? raw.updatedAt : now,
   };
+  // absent on groups created before identities existed: keep the key off
+  const createdBy = actorRecord(raw.createdBy);
+  const updatedBy = actorRecord(raw.updatedBy);
+  if (createdBy) record.createdBy = createdBy;
+  if (updatedBy) record.updatedBy = updatedBy;
+  return record;
 }
 
 /** The group store; a missing or unreadable file reads as zero groups. */
@@ -1100,8 +1270,25 @@ async function groupCounts() {
   return counts;
 }
 
-/** Public shape of a group; `count` is added by the list endpoint only. */
-const groupView = ({ id, name, color, createdAt, updatedAt }) => ({ id, name, color, createdAt, updatedAt });
+/**
+ * Public shape of a group; `count` is added by the list endpoint only. The
+ * actors are optional annotations: a group nobody signed for keeps the shape
+ * it had before identities existed, so older clients see no new keys at all.
+ */
+function groupView(group) {
+  const view = {
+    id: group.id,
+    name: group.name,
+    color: group.color,
+    createdAt: group.createdAt,
+    updatedAt: group.updatedAt,
+  };
+  const createdBy = actorRecord(group.createdBy);
+  const updatedBy = actorRecord(group.updatedBy);
+  if (createdBy) view.createdBy = createdBy;
+  if (updatedBy) view.updatedBy = updatedBy;
+  return view;
+}
 
 /** `grp_` + 8 hex chars, never colliding with an existing group. */
 async function newGroupId(groups) {
@@ -1152,6 +1339,7 @@ async function apiGroupCreate(res, req) {
   const input = groupInput(body, { required: true });
   if (input.error) return fail(res, 400, input.error);
 
+  const actor = actorOfRequest(req);
   const outcome = await withGroupsLock(async () => {
     const { groups } = await readGroupStore();
     if (groups.some((group) => sameGroupName(group.name, input.name))) return { conflict: true };
@@ -1163,6 +1351,7 @@ async function apiGroupCreate(res, req) {
       createdAt: now,
       updatedAt: now,
     };
+    if (actor) group.createdBy = actor;
     groups.push(group); // group order is array order: new groups append
     await writeGroupStore(groups);
     return { group };
@@ -1187,6 +1376,7 @@ async function apiGroupPatch(res, req, id) {
   if (input.error) return fail(res, 400, input.error);
   if (input.name === undefined && input.color === undefined) return fail(res, 400, 'expected "name" or "color" to be set');
 
+  const actor = actorOfRequest(req);
   const outcome = await withGroupsLock(async () => {
     const { groups } = await readGroupStore();
     const group = groups.find((entry) => entry.id === id);
@@ -1197,6 +1387,7 @@ async function apiGroupPatch(res, req, id) {
     if (input.name !== undefined) group.name = input.name;
     if (input.color !== undefined) group.color = input.color;
     group.updatedAt = new Date().toISOString();
+    if (actor) group.updatedBy = actor;
     await writeGroupStore(groups);
     return { group };
   });
@@ -1374,6 +1565,7 @@ async function apiCreate(res, req) {
   const scene = emptyScene();
   await mkdir(boardDir(id), { recursive: true });
   await writeAtomic(scenePath(id), `${JSON.stringify(scene, null, 2)}\n`);
+  await stampMetaActor(id, actorOfRequest(req), { created: true });
   log("created", id);
   scheduleGalleryRebuild();
   json(res, 201, { id, scene });
@@ -1409,7 +1601,7 @@ async function apiPut(res, req, id) {
   // a tab left open on a board that somebody deleted must not bring it back:
   // only POST /api/boards creates a board, a PUT writes an existing one
   if (!(await boardExists(id))) return fail(res, 404, `board not found: ${id}`);
-  await withBoardLock(id, () => saveScene(id, scene));
+  await withBoardLock(id, () => saveScene(id, scene, actorOfRequest(req)));
   scheduleGalleryRebuild();
   json(res, 200, { id, elements: scene.elements.length, savedAt: Date.now() });
 }
@@ -1452,11 +1644,18 @@ async function apiDelete(res, id) {
  */
 async function apiHistory(res, id) {
   if (!(await boardExists(id))) return fail(res, 404, `board not found: ${id}`);
-  const entry = ({ name, bytes, mtimeMs }) => ({
-    name,
-    bytes,
-    savedAt: new Date(mtimeMs).toISOString(),
-  });
+  // `by` comes from history/index.json: null for snapshots taken before the
+  // index existed (or by an anonymous writer), never invented here.
+  const files = await readHistoryIndex(id);
+  const entry = ({ name, bytes, mtimeMs }) => {
+    const note = indexEntry(files, name);
+    return {
+      name,
+      bytes,
+      savedAt: note?.savedAt || new Date(mtimeMs).toISOString(),
+      by: note?.by || null,
+    };
+  };
   const changes = (await listChanges(id)).map(entry);
   const daily = (await listDaily(id)).map((file) => ({ ...entry(file), date: file.name.slice(0, 10) }));
   json(res, 200, { id, every: HISTORY_EVERY, keep: HISTORY_KEEP, days: HISTORY_DAYS, changes, daily });
@@ -1503,6 +1702,7 @@ async function apiHistoryFile(res, id, tier, name) {
  */
 async function apiHistoryRestore(res, req, id) {
   if (!(await boardExists(id))) return fail(res, 404, `board not found: ${id}`);
+  const actor = actorOfRequest(req);
   const raw = await readBody(req);
   let payload;
   try {
@@ -1536,8 +1736,8 @@ async function apiHistoryRestore(res, req, id) {
     // replaced: write it first so it lands in the pre-restore snapshot
     await flushQueuedPersist(id);
     await withBoardLock(id, async () => {
-      await snapshotNow(id);
-      await saveScene(id, scene);
+      await snapshotNow(id, actor);
+      await saveScene(id, scene, actor);
     });
   } catch (error) {
     log("history restore failed", id, name, error?.message);
@@ -1606,17 +1806,20 @@ const presenceOf = (id) => ({
 const announce = (id) => broadcast(id, presenceOf(id));
 
 /** Debounced write: a burst of dragging becomes one snapshot on disk. */
-function queuePersist(id, scene, done) {
+function queuePersist(id, scene, done, actor = null) {
   let entry = saveQueue.get(id);
-  if (!entry) saveQueue.set(id, (entry = { scene: null, timer: 0, waiters: [] }));
+  if (!entry) saveQueue.set(id, (entry = { scene: null, actor: null, timer: 0, waiters: [] }));
   entry.scene = scene;
+  entry.actor = actor;
   entry.waiters.push(done);
   if (entry.timer) return;
   entry.timer = setTimeout(async () => {
     entry.timer = 0;
     const payload = entry.scene;
+    const writer = entry.actor;
     const waiters = entry.waiters.splice(0);
     entry.scene = null;
+    entry.actor = null;
     if (!payload) return;
     try {
       // deleting a board closes its room, but a frame already in flight would
@@ -1625,7 +1828,7 @@ function queuePersist(id, scene, done) {
         for (const w of waiters) w(false);
         return;
       }
-      await withBoardLock(id, () => saveScene(id, payload));
+      await withBoardLock(id, () => saveScene(id, payload, writer));
       for (const w of waiters) w(true);
     } catch (error) {
       log("ws save failed", id, error?.message);
@@ -1644,13 +1847,15 @@ async function flushQueuedPersist(id) {
   const entry = saveQueue.get(id);
   if (!entry || !entry.scene) return;
   const payload = entry.scene;
+  const writer = entry.actor;
   const waiters = entry.waiters.splice(0);
   entry.scene = null;
+  entry.actor = null;
   if (entry.timer) clearTimeout(entry.timer);
   entry.timer = 0;
   saveQueue.delete(id);
   try {
-    await withBoardLock(id, () => saveScene(id, payload));
+    await withBoardLock(id, () => saveScene(id, payload, writer));
     for (const w of waiters) w(true);
   } catch (error) {
     log("ws save failed", id, error?.message);
@@ -1664,9 +1869,16 @@ live.on("connection", (ws, request, id) => {
   if (!rooms.has(id)) roomOf(id);
   const room = roomOf(id);
   const params = new URL(request.url, "http://x").searchParams;
+  // the identity resolved at the upgrade stays on the connection: every save
+  // this socket causes is attributed to it, and a real user's name wins over
+  // the ?name= the tab picked for itself
+  ws.user = request.user || identity.resolveUser(request);
+  const claimed = String(params.get("name") || "");
   const sidParam = String(params.get("sid") || "");
   ws.peerSid = SID_RE.test(sidParam) ? sidParam : null;
-  ws.peerName = String(params.get("name") || "").slice(0, 40) || "ไม่ระบุชื่อ";
+  ws.peerName =
+    String(isAnonymous(ws.user) ? claimed : ws.user.name || "").slice(0, 40) || "ไม่ระบุชื่อ";
+  ws.actor = actorOf(ws.user, claimed);
 
   // the same tab reconnecting (reload, network blip) takes its old slot back:
   // dropping the previous socket keeps one person at one place in the room
@@ -1711,7 +1923,7 @@ live.on("connection", (ws, request, id) => {
     if (message.type === "update") {
       const scene = message.scene;
       if (scene?.type !== "excalidraw" || !Array.isArray(scene.elements)) return;
-      queuePersist(id, scene, (ok) => send({ type: ok ? "saved" : "save-failed", at: Date.now() }));
+      queuePersist(id, scene, (ok) => send({ type: ok ? "saved" : "save-failed", at: Date.now() }), ws.actor);
       broadcast(id, { type: "update", from: ws.peerId, scene }, ws);
       return;
     }
@@ -1778,8 +1990,21 @@ const server = createServer(async (req, res) => {
   const path = decodeURIComponent(url.pathname);
   const method = req.method || "GET";
 
+  // one resolution per request: every writer below reads req.user, and the
+  // websocket upgrade resolves the same way on the same connection
+  const user = identity.resolveUser(req);
+  req.user = user;
+
   try {
     if (path === "/api/health") return json(res, 200, { ok: true, commit: BUILD.commit, date: BUILD.date, dataDir: DATA_DIR });
+
+    // These two answer even with AUTH_REQUIRED on: a signed-out tab has to be
+    // able to learn it is signed out, and a container healthcheck has to stay
+    // healthy. Everything else under /api/ is a 401 without an identity.
+    if (path === "/api/me") return json(res, 200, meView(user));
+    if (path.startsWith("/api/") && identity.required && isAnonymous(user)) {
+      return fail(res, 401, "authentication required");
+    }
 
     if (path === "/api/boards") {
       if (method === "GET") return await apiList(res);
@@ -1910,6 +2135,15 @@ const server = createServer(async (req, res) => {
 });
 
 server.on("upgrade", (request, socket, head) => {
+  // the same rule as the API, checked before the board id: a tab that cannot
+  // identify itself has no business joining a live room either
+  request.user = identity.resolveUser(request);
+  if (identity.required && isAnonymous(request.user)) {
+    socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+
   let id = null;
   try {
     const match = new URL(request.url, "http://localhost").pathname.match(/^\/ws\/board\/([^/]+)$/);
@@ -1959,6 +2193,8 @@ if (precompressAt !== -1) {
 
 async function boot() {
   log(`build ${BUILD.commit} (${BUILD.date})`);
+  log(identity.describe());
+  if (identity.warning) log(identity.warning); // a trusted range that also covers the LAN
   // a crashed writer's temps must go before anything lists or saves boards
   await sweepAllSceneTemps().catch((error) => log("temp sweep failed:", error?.message));
   // flat history from older releases becomes the two gzip tiers, once

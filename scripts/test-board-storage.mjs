@@ -236,7 +236,9 @@ try {
     assert.deepEqual(res.body.daily, [], "two saves on one day need no daily snapshot");
     const [newest, oldest] = res.body.changes;
     for (const entry of res.body.changes) {
-      assert.deepEqual(Object.keys(entry).sort(), ["bytes", "name", "savedAt"]);
+      // `by` is the actor from history/index.json; anonymous writes record null
+      assert.deepEqual(Object.keys(entry).sort(), ["by", "bytes", "name", "savedAt"]);
+      assert.equal(entry.by, null, "no identity configured, so no name to show");
       assert.ok(entry.bytes > 0, "snapshot should report its size");
       assert.match(entry.name, /^\d{4}-\d{2}-\d{2}T.*\.excalidraw\.gz$/, `unexpected snapshot name ${entry.name}`);
       assert.ok(Date.parse(entry.savedAt) > 0, `unexpected savedAt ${entry.savedAt}`);
