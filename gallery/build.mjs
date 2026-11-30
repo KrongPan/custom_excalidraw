@@ -699,6 +699,7 @@ try {
   }
   #groupbar[hidden] { display: none; }
   #group-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  #group-chips[hidden] { display: none; }
   .chip {
     display: inline-flex; align-items: center; gap: 6px; height: 27px; padding: 0 10px;
     border-radius: 999px; cursor: pointer; white-space: nowrap;
@@ -794,6 +795,14 @@ try {
   }
   .group-menu .group-clear:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-bg); }
   .group-menu .group-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  /* no groups yet: the popover's one action is creating the first one */
+  .group-menu .group-create {
+    font: inherit; font-size: 11px; text-align: left; margin-top: 1px; padding: 5px 6px;
+    border: 1px dashed var(--accent); border-radius: 6px;
+    background: transparent; color: var(--accent); cursor: pointer;
+  }
+  .group-menu .group-create:hover { background: var(--accent-soft); }
+  .group-menu .group-create:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .card {
     display: flex; flex-direction: column; overflow: hidden;
     background: linear-gradient(180deg, var(--card-a), var(--card-b));
@@ -919,6 +928,13 @@ try {
      flip is delayed to the end of the close (see below) so the fade is seen */
   html[data-bar="folded"] #groupbar,
   header[data-bar="folded"] #groupbar { opacity: 0; visibility: hidden; }
+  /* ยังไม่มีหมวด: the bar holds the only way to create the first group, so a
+     saved fold must not hide it. The preference stays untouched and folds the
+     bar again as soon as the first group exists. */
+  html[data-bar-empty="1"] .group-wrap,
+  header[data-bar-empty="1"] .group-wrap { grid-template-rows: 1fr; }
+  html[data-bar-empty="1"] #groupbar,
+  header[data-bar-empty="1"] #groupbar { opacity: 1; visibility: visible; }
   /* transitions arrive only after the first paint (html[data-bar-anim]), so a
      page that boots folded paints folded instead of animating itself shut */
   html[data-bar-anim="1"] .group-wrap { transition: grid-template-rows .24s ease-out; }
@@ -1280,14 +1296,14 @@ try {
      wide segments would overlap and steal each other's taps. */
   .themebtn, .view-btn, .chip, #group-new, .sect-toggle, .sect-btn, .iconbtn,
   .card-group, .app-link, .primary, .ghost, .dangerbtn, .group-menu .group-clear,
-  #server-banner .banner-retry, #server-banner .banner-close {
+  .group-menu .group-create, #server-banner .banner-retry, #server-banner .banner-close {
     position: relative;
   }
   .themebtn::before, .bar-toggle::before, .view-btn::before, .chip::before,
   #group-new::before, .sect-toggle::before, .sect-btn::before, .iconbtn::before,
   .card-group::before, .app-link::before, .primary::before, .ghost::before,
   .dangerbtn::before, .group-menu .group-clear::before,
-  #server-banner .banner-retry::before, #server-banner .banner-close::before {
+  .group-menu .group-create::before, #server-banner .banner-retry::before, #server-banner .banner-close::before {
     content: ""; position: absolute; left: 50%; top: 50%;
     width: max(100%, 40px); height: max(100%, 40px);
     transform: translate(-50%, -50%);
@@ -1299,7 +1315,7 @@ try {
   }
   @media (max-width: 520px) {
     .chip, .chip .n, #group-new, .sect-count, .sect-btn, .bar-summary,
-    .group-menu label, .group-menu .group-clear, footer { font-size: 12px; }
+    .group-menu label, .group-menu .group-clear, .group-menu .group-create, footer { font-size: 12px; }
     .meta { font-size: 13px; }
     button.card-group { font-size: 12px; }
     body[data-view="bento"] button.card-group { font-size: 12px; }
@@ -1727,7 +1743,9 @@ ${cards}
       if (!card) continue;
       const slug = card.dataset.slug;
       const own = groupsOf(slug);
-      pick.hidden = groups.length === 0;
+      // while /api/groups is unknown the control stays hidden; once it answers,
+      // even with zero groups, this is the board's way into the first one
+      pick.hidden = !groupsLoaded;
       const trigger = pick.querySelector("button.card-group");
       if (trigger) {
         trigger.dataset.slug = slug;
@@ -1739,6 +1757,18 @@ ${cards}
       const menu = pick.querySelector(".group-menu");
       if (!menu) continue;
       const frag = document.createDocumentFragment();
+      if (!groups.length) {
+        // zero groups: no checklist to show, only the way to make the first one
+        const add = document.createElement("button");
+        add.type = "button";
+        add.className = "group-create";
+        add.textContent = "+ หมวดใหม่";
+        add.setAttribute("aria-label", "สร้างหมวดใหม่และใส่ " + cardTitle(slug) + " ไว้ในหมวด");
+        frag.appendChild(add);
+        menu.replaceChildren(frag);
+        menu.hidden = !(openMenu && openMenu.slug === slug);
+        continue;
+      }
       for (const group of groups) {
         const label = document.createElement("label");
         const box = document.createElement("input");
@@ -1763,7 +1793,7 @@ ${cards}
 
   /* One PATCH carries the whole new membership; a tick re-renders the sections
      but keeps the menu (and the checkbox just used) under the pointer. */
-  function commitMembership(slug, nextIds, focusValue) {
+  function commitMembership(slug, nextIds, focusValue, message) {
     const card = boardsEl.querySelector('.card[data-slug="' + safeId(slug) + '"]');
     const section = card ? card.dataset.section || "" : "";
     const boxes = card ? [...card.querySelectorAll(".group-menu input[type=checkbox]")] : [];
@@ -1777,9 +1807,10 @@ ${cards}
         else membership.delete(slug);
         const names = nextIds.map((id) => (groupById(id) || {}).name).filter(Boolean);
         toast(
-          nextIds.length
-            ? "ตั้งหมวดของ “" + title + "” เป็น " + names.join(", ")
-            : "ย้าย “" + title + "” ออกจากทุกหมวดแล้ว",
+          message ||
+            (nextIds.length
+              ? "ตั้งหมวดของ “" + title + "” เป็น " + names.join(", ")
+              : "ย้าย “" + title + "” ออกจากทุกหมวดแล้ว"),
         );
         openMenu = { slug, section, focus: focusValue || null };
         layout();
@@ -1909,6 +1940,12 @@ ${cards}
   }
 
   function renderChips() {
+    // zero groups: the bar keeps only the "+ หมวดใหม่" chip, so there is no
+    // "ทั้งหมด" row to show and nothing to filter by
+    if (!groups.length) {
+      groupChips.replaceChildren();
+      return;
+    }
     const frag = document.createDocumentFragment();
     const all = document.createElement("button");
     all.className = "chip";
@@ -2316,6 +2353,9 @@ ${cards}
   // true once /api/groups has answered: only then is "no groups at all" a fact,
   // so the button is not hidden on a guess while the request is still open
   let groupsSettled = false;
+  // true only after a successful answer: an empty list is still a fact (show
+  // the first-group affordances), while a failed request knows nothing
+  let groupsLoaded = false;
 
   function syncBarChrome() {
     const folded = barFoldedState;
@@ -2337,11 +2377,16 @@ ${cards}
       barSummary.hidden = !filtered;
     }
     // the bar now folds by collapsing its grid row, so it keeps its DOM: only
-    // "there are no groups at all" still removes it. inert keeps the chips out
-    // of the tab order and the a11y tree from the first frame of the close
+    // "no groups at all" still removes it. inert keeps the chips out of the tab
+    // order and the a11y tree from the first frame of the close.
+    // An empty-but-loaded catalogue keeps the bar for its one child, the
+    // "+ หมวดใหม่" chip that creates the first group.
     const hasGroups = groups.length > 0;
-    groupbar.hidden = !hasGroups;
-    if (groupWrap) groupWrap.inert = folded || !hasGroups;
+    groupbar.hidden = !groupsLoaded;
+    groupChips.hidden = !hasGroups;
+    if (groupsLoaded && !hasGroups) document.documentElement.setAttribute("data-bar-empty", "1");
+    else document.documentElement.removeAttribute("data-bar-empty");
+    if (groupWrap) groupWrap.inert = folded && hasGroups;
   }
 
   function setBar(folded, remember) {
@@ -2408,6 +2453,7 @@ ${cards}
         if (!data || !Array.isArray(data.groups)) throw new Error("bad /api/groups answer");
         groups = data.groups.map(normalizeGroup).filter(Boolean);
         if (!groupById(activeGroup)) activeGroup = "all";
+        groupsLoaded = true;
         groupsSettled = true;
         syncBarChrome();
         layout();
@@ -2417,6 +2463,7 @@ ${cards}
       .catch((error) => {
         groups = [];
         groupsSettled = true;
+        groupsLoaded = false;
         showBanner(GROUPS_DOWN_TEXT);
         console.warn("boot: /api/groups failed", error);
         syncBarChrome();
@@ -2494,6 +2541,9 @@ ${cards}
   const groupColors = document.getElementById("group-colors");
   let groupEditId = null;
   let groupBusy = false;
+  // set when the dialog was opened from a board's popover: the board joins the
+  // group as soon as the server has created it
+  let groupAssignSlug = null;
 
   function pickedColor() {
     const picked = groupColors.querySelector('input[name="group-color"]:checked');
@@ -2507,14 +2557,17 @@ ${cards}
     else if (first) first.checked = true;
   }
 
-  function openGroupModal(group, trigger) {
+  function openGroupModal(group, trigger, assignSlug) {
     if (!groupModal.hidden) return;
     groupEditId = group ? group.id : null;
+    groupAssignSlug = group ? null : assignSlug || null;
     groupBusy = false;
     groupTitle.textContent = group ? "แก้ชื่อหมวด" : "หมวดใหม่";
     groupSub.textContent = group
       ? "เปลี่ยนชื่อหรือสีของหมวดนี้ — กระดานข้างในไม่ถูกย้าย"
-      : "ตั้งชื่อหมวดเพื่อจัดกลุ่มกระดานในหน้ารวมนี้";
+      : groupAssignSlug
+        ? "ตั้งชื่อหมวดแรก — กระดาน “" + cardTitle(groupAssignSlug) + "” จะถูกใส่ในหมวดนี้"
+        : "ตั้งชื่อหมวดเพื่อจัดกลุ่มกระดานในหน้ารวมนี้";
     groupSave.textContent = group ? "บันทึกการแก้ไข" : "สร้างหมวด";
     groupNote.hidden = true;
     groupNote.textContent = "";
@@ -2539,6 +2592,7 @@ ${cards}
     syncModals();
     groupModal._trigger = null;
     groupEditId = null;
+    groupAssignSlug = null;
     if (trigger && trigger.isConnected) trigger.focus();
   }
 
@@ -2570,6 +2624,8 @@ ${cards}
         if (!ok) throw new Error(groupErrorText(status));
         const group = normalizeGroup(data && data.group);
         if (!group) throw new Error("เซิร์ฟเวอร์ตอบกลับไม่ถูกต้อง");
+        const assignSlug = groupAssignSlug;
+        const firstGroup = !editing && groups.length === 0;
         if (editing) {
           const old = groupById(editing);
           const keep = old ? old.name : editing;
@@ -2577,7 +2633,8 @@ ${cards}
           toast("แก้ชื่อหมวดเป็น “" + group.name + "” แล้ว" + (keep === group.name ? "" : ""));
         } else {
           groups = groups.concat([group]);
-          toast("สร้างหมวด “" + group.name + "” แล้ว");
+          // from a board's popover the combined toast comes after the PATCH
+          if (!assignSlug) toast("สร้างหมวด “" + group.name + "” แล้ว");
         }
         groupBusy = false;
         groupSave.disabled = false;
@@ -2587,9 +2644,26 @@ ${cards}
         syncModals();
         groupModal._trigger = null;
         groupEditId = null;
+        groupAssignSlug = null;
+        // the first group turns the flat grid into sections and reveals the
+        // chips and the fold toggle; the saved fold is dropped for this page
+        // only, so the group that was just created is visible
+        if (firstGroup) barFoldedState = false;
+        syncBarChrome();
         layout();
         applyFilter();
-        if (trigger && trigger.isConnected) trigger.focus();
+        if (assignSlug) {
+          const next = groupsOf(assignSlug);
+          if (!next.includes(group.id)) next.push(group.id);
+          commitMembership(
+            assignSlug,
+            next,
+            group.id,
+            "สร้างหมวด “" + group.name + "” แล้ว และใส่ “" + cardTitle(assignSlug) + "” ไว้ในหมวดนี้",
+          );
+        } else if (trigger && trigger.isConnected) {
+          trigger.focus();
+        }
       })
       .catch((err) => {
         groupBusy = false;
@@ -2907,6 +2981,15 @@ ${cards}
       const menu = card.querySelector(".group-menu");
       if (menu && !menu.hidden) hideMenus(false);
       else openCardMenu(card, null);
+      return;
+    }
+    const create = target.closest && target.closest(".group-menu .group-create");
+    if (create) {
+      const card = create.closest(".card");
+      if (!card) return;
+      const trigger = card.querySelector("button.card-group");
+      hideMenus(false);
+      openGroupModal(null, trigger, card.dataset.slug);
       return;
     }
     const clear = target.closest && target.closest(".group-clear");

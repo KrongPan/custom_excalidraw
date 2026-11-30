@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Excalidraw } from "@excalidraw/excalidraw";
+import { Excalidraw, MainMenu } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import ErrorBoundary from "./ErrorBoundary.jsx";
 import { LANG_CODE } from "./i18n.js";
 import TableBuilder from "./TableBuilder.jsx";
 import ErBuilder from "./ErBuilder.jsx";
+import HistoryPanel from "./HistoryPanel.jsx";
 import {
   buildClass,
   classRowAt,
@@ -185,6 +186,15 @@ const IconMinimap = () => (
   </svg>
 );
 
+/* History: a clock with its hand running back, one size under the table icon. */
+const IconClock = () => (
+  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
+    <circle cx="12" cy="12" r="8.4" />
+    <path d="M12 7.4V12l3.1 1.9" />
+    <path d="M3.2 12a8.8 8.8 0 0 1 2.2-5.7" strokeWidth={1.9} />
+  </svg>
+);
+
 /* "แขก 42" has to render as one Thai cluster, not a dotted-circle vowel: a
    leading vowel (เ แ โ ใ ไ) is its own grapheme cluster, so glue it to the
    consonant that follows. */
@@ -240,6 +250,18 @@ function stableOf(body) {
   }
   stableCache = { body, stable };
   return stable;
+}
+
+/**
+ * What a scene holds, ignoring app state and order. A restore replaces the whole
+ * board, and Excalidraw can still hand back the board it replaced one frame
+ * later; this is how that echo is recognised.
+ */
+function sceneKey(elements) {
+  return (elements || [])
+    .map((el) => `${el.id}:${el.version}:${el.versionNonce}:${el.isDeleted ? 1 : 0}`)
+    .sort()
+    .join("|");
 }
 
 function payloadFor(elements, appState, files) {
@@ -425,6 +447,8 @@ export default function App() {
   const [laserOn, setLaserOn] = useState(false);
   // "saved" | "saving" | "error": the pill in the top-right corner tells the board's save state
   const [saveState, setSaveState] = useState({ kind: "saved", at: 0 });
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [toast, setToast] = useState(null); // { text, at } — brief confirmation over the canvas
   // the html element carries the theme so the page chrome and the canvas agree
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -448,6 +472,11 @@ export default function App() {
   const pendingRef = useRef(null);
   const lastSavedRef = useRef(null);
   const lastSentRef = useRef(null);
+  // The scene the canvas held right before a restore: the onChange Excalidraw
+  // fires when updateScene commits still carries it, and saving that echo would
+  // write the replaced board back over the restore.
+  const staleSceneRef = useRef(null);
+  const staleUntilRef = useRef(0);
   const timerRef = useRef(0);
   const armedAtRef = useRef(0);
   const armReplayRef = useRef(null); // an edit that arrived before the board was armed
@@ -756,6 +785,18 @@ export default function App() {
     const ws = wsRef.current;
     const body = pendingRef.current;
     if (!body || goneRef.current) return;
+    // A restore replaces the board as a whole: whatever timer was armed with the
+    // board it replaced must not write that board back over it.
+    if (staleSceneRef.current && Date.now() < staleUntilRef.current) {
+      try {
+        if (sceneKey(JSON.parse(body).elements) === staleSceneRef.current) {
+          pendingRef.current = null;
+          return;
+        }
+      } catch {
+        /* unreadable body: let the save path report it */
+      }
+    }
     if (ws && ws.readyState === 1) {
       lastSentRef.current = body;
       ws.send(JSON.stringify({ type: "update", scene: JSON.parse(body) }));
@@ -769,6 +810,10 @@ export default function App() {
     (elements, appState, files) => {
       if (!boardId || goneRef.current) return;
       const body = payloadFor(elements, appState, files);
+      if (staleSceneRef.current && Date.now() < staleUntilRef.current && sceneKey(elements) === staleSceneRef.current) {
+        pendingRef.current = null;
+        return;
+      }
       // Excalidraw fires onChange for cursor and selection movement too; without
       // this an identical body would re-arm the debounce forever and the save
       // would never actually happen.
@@ -835,6 +880,76 @@ export default function App() {
     pendingRef.current = null;
     queueSave(api.getSceneElements(), api.getAppState(), api.getFiles());
   }, [queueSave, saveState.kind]);
+
+  /* ---------------------------------------------------------------- history */
+
+  /* Two entry points share it: the ⋮ overflow row (desktop, where it fits the
+     toolbar island) and Excalidraw's own ☰ menu (every width, phones included). */
+  const openHistory = useCallback(() => {
+    setPanelOpen(false);
+    setErPanelOpen(false);
+    setHistoryOpen(true);
+  }, []);
+
+  /* The tab also receives the restored scene over its socket, so by the time the
+     HTTP reply lands the canvas may already show it. The board being replaced is
+     therefore taken before the request goes out. */
+  const beginRestore = useCallback(() => {
+    const api = apiRef.current;
+    if (!api) return;
+    staleSceneRef.current = sceneKey(api.getSceneElementsIncludingDeleted?.() ?? api.getSceneElements());
+    staleUntilRef.current = Date.now() + 3000;
+  }, []);
+
+  /* The server already wrote the restored scene, so the canvas adopts it and
+     treats it as saved: queueing a write here would race the restored version
+     with whatever the tab held a moment earlier. */
+  const applyRestored = useCallback(
+    (restored) => {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = 0;
+      pendingRef.current = null;
+      lastSentRef.current = null;
+      remoteRef.current = null;
+      const api = apiRef.current;
+      const elements = Array.isArray(restored?.elements) ? restored.elements : [];
+      if (!api || goneRef.current) return;
+      const incomingFiles = restored?.files && typeof restored.files === "object" ? restored.files : {};
+      const knownFiles = api.getFiles() || {};
+      const missingFiles = Object.values(incomingFiles).filter(
+        (file) => file && typeof file.id === "string" && !knownFiles[file.id],
+      );
+      if (missingFiles.length) {
+        try {
+          api.addFiles(missingFiles);
+        } catch (error) {
+          console.error("[history] files", error);
+        }
+      }
+      forgetResizeDrag();
+      if (!staleSceneRef.current) {
+        // a restore that did not announce itself still needs its replaced board
+        staleSceneRef.current = sceneKey(api.getSceneElementsIncludingDeleted?.() ?? api.getSceneElements());
+      }
+      staleUntilRef.current = Date.now() + 900;
+      // a restore is the whole board, not a delta: replace rather than merge
+      api.updateScene({ elements });
+      const body = payloadFor(api.getSceneElements(), api.getAppState(), api.getFiles());
+      window.clearTimeout(timerRef.current);
+      pendingRef.current = null;
+      lastSavedRef.current = body;
+      lastSentRef.current = body;
+      setSaveState({ kind: "saved", at: Date.now() });
+      setToast({ text: "กู้คืนแล้ว", at: Date.now() });
+    },
+    [forgetResizeDrag],
+  );
+
+  useEffect(() => {
+    if (!toast) return undefined;
+    const timer = window.setTimeout(() => setToast(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   /** Everything the table panel needs to know about one grid. */
   const describeGrid = useCallback((elements, gridId) => {
@@ -962,6 +1077,12 @@ export default function App() {
       }
       const cellSummary = describeCellSelection(elements, cellPicks);
       setCellSel((prev) => (sameCellSel(prev, cellSummary) ? prev : cellSummary));
+
+      // A matching scene inside the window is the board the restore replaced:
+      // saving it would put the old elements back over the restored ones.
+      if (staleSceneRef.current && Date.now() < staleUntilRef.current && sceneKey(elements) === staleSceneRef.current) {
+        return;
+      }
 
       if (Date.now() < armedAtRef.current) {
         // The burst that follows a load is Excalidraw restoring what the file
@@ -1173,19 +1294,19 @@ export default function App() {
   );
 
   /** Apply a scene that came from the other side of the websocket. */
-  const applyRemote = useCallback((remote) => {
+  const applyRemote = useCallback((remote, options = {}) => {
     const api = apiRef.current;
     if (!api || !remote) return;
     const state = api.getAppState();
 
     // never yank elements out from under a drag or an open text editor
     if (state.draggingElement || state.newElement || state.editingElement) {
-      remoteRef.current = remote;
+      remoteRef.current = { scene: remote, options };
       window.clearTimeout(remoteTimerRef.current);
       remoteTimerRef.current = window.setTimeout(() => {
         const next = remoteRef.current;
         remoteRef.current = null;
-        if (next) applyRemote(next);
+        if (next) applyRemote(next.scene, next.options);
       }, 250);
       return;
     }
@@ -1207,6 +1328,20 @@ export default function App() {
       } catch (error) {
         console.error("[live] files", error);
       }
+    }
+
+    // A restore is authoritative: the version it installed is the whole board,
+    // so local elements it does not contain must be dropped instead of being
+    // merged back (the merge below would treat them as this tab's own work).
+    if (options.restore) {
+      api.updateScene({ elements: remote.elements || [] });
+      const restoredBody = payloadFor(api.getSceneElements(), api.getAppState(), api.getFiles());
+      window.clearTimeout(timerRef.current);
+      pendingRef.current = null;
+      lastSavedRef.current = restoredBody;
+      lastSentRef.current = restoredBody;
+      setSaveState((state) => (state.kind === "saving" ? { kind: "saved", at: Date.now() } : state));
+      return;
     }
 
     const local = api.getSceneElements();
@@ -1321,7 +1456,7 @@ export default function App() {
           });
           flushCollaborators();
         } else if (message.type === "update") {
-          applyRemote(message.scene);
+          applyRemote(message.scene, { restore: Boolean(message.restore) });
         } else if (message.type === "saved") {
           if (lastSentRef.current) lastSavedRef.current = lastSentRef.current;
           pendingRef.current = null;
@@ -2464,6 +2599,17 @@ export default function App() {
       },
     },
     {
+      key: "history",
+      label: "ประวัติ",
+      hint: "ดูย้อนหลัง · กู้คืน",
+      icon: <IconClock />,
+      active: historyOpen,
+      onSelect: () => {
+        if (historyOpen) setHistoryOpen(false);
+        else openHistory();
+      },
+    },
+    {
       key: "minimap",
       label: "แผนที่ย่อ",
       hint: minimapOn ? "เปิด" : "ปิด",
@@ -2533,7 +2679,32 @@ export default function App() {
               apiRef.current = api;
               window.__boardsApi = api; // handy for the e2e harness
             }}
-          />
+          >
+            {/* Excalidraw's ☰ menu is the only entry point that fits a phone: the
+                ⋮ row hides at 560px, this one exists at every width. Passing a
+                MainMenu replaces the built-in one, so its default items are
+                listed here in the same order to keep the menu as it was. */}
+            <MainMenu>
+              <MainMenu.DefaultItems.LoadScene />
+              <MainMenu.DefaultItems.SaveToActiveFile />
+              <MainMenu.DefaultItems.Export />
+              <MainMenu.DefaultItems.SaveAsImage />
+              <MainMenu.DefaultItems.SearchMenu />
+              <MainMenu.DefaultItems.Help />
+              <MainMenu.DefaultItems.ClearCanvas />
+              <MainMenu.Separator />
+              <MainMenu.Item icon={<IconClock />} data-testid="main-menu-history" onSelect={openHistory}>
+                ประวัติ
+              </MainMenu.Item>
+              <MainMenu.Separator />
+              <MainMenu.Group title="Excalidraw links">
+                <MainMenu.DefaultItems.Socials />
+              </MainMenu.Group>
+              <MainMenu.Separator />
+              <MainMenu.DefaultItems.ToggleTheme />
+              <MainMenu.DefaultItems.ChangeCanvasBackground />
+            </MainMenu>
+          </Excalidraw>
         </ErrorBoundary>
         <GridAddControl
           apiRef={apiRef}
@@ -2595,6 +2766,20 @@ export default function App() {
         onConnect={connectPickedClasses}
         onUpdate={(spec) => applyClass(selectedClass, spec)}
       />
+
+      <HistoryPanel
+        open={historyOpen}
+        boardId={boardId}
+        onClose={() => setHistoryOpen(false)}
+        onRestore={applyRestored}
+        onRestoreStart={beginRestore}
+      />
+
+      {toast ? (
+        <div className="toast" role="status" aria-live="polite">
+          {toast.text}
+        </div>
+      ) : null}
     </div>
   );
 }

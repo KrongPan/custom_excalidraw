@@ -34,6 +34,7 @@ http://localhost:5001          # catalog + ตัวแก้ไข อยู่
 - **Minimap**: ภาพย่อของกระดานทั้งใบ มีกรอบบอกตำแหน่งที่มองอยู่ คลิก/ลากในแผนที่เพื่อเลื่อนจอ (เปิด/ปิดจากเมนู `เครื่องมือเพิ่มเติม`)
 - **Lasso**: ลากเส้นรอบสิ่งที่ต้องการเลือก (Excalidraw 0.18 ยังไม่มี lasso ในตัว) — เปิดจากเมนู `เครื่องมือเพิ่มเติม`, `Esc` ยกเลิก
 - **แคปซูลสถานะการบันทึก** มุมขวาบน: `กำลังบันทึก…` → `บันทึกแล้ว HH:MM` / `บันทึกไม่สำเร็จ` (กดเพื่อลองใหม่)
+- **ประวัติกระดาน**: เข้าถึงได้สองทาง — `เครื่องมือเพิ่มเติม` (⋮) → `ประวัติ` บนเดสก์ท็อป และเมนู ☰ ของ Excalidraw เอง (ทุกความกว้าง รวมมือถือที่มีแต่เมนูนี้ เพราะ ⋮ ถูกซ่อน ≤560px) ซึ่งคงรายการเริ่มต้นของ Excalidraw ไว้ครบและเพิ่ม `ประวัติ` ต่อท้าย `รีเซ็ทผืนผ้าใบ`; ทั้งคู่เปิดแผงกระจกด้านขวา (เต็มจอบนมือถือ ≤560px, อยู่เหนือ chrome ของเอดิเตอร์ทุกชิ้น — ปุ่มย้อนกลับ, ถ้วยบันทึก, ปุ่มธีม, presence, toolbar — หัวแผงและปุ่มปิด 40px ยังกดได้ และเว้น safe-area ด้านบน/ล่าง) แสดง snapshot ทั้งสองชั้นใหม่สุดก่อน — `รายวัน` (วันที่แบบไทย เช่น `27 พ.ย.`) และ `ทุก 30 การบันทึก` (`วันนี้ 14:32`) พร้อมขนาดไฟล์; คลิกแถวเพื่อเปิด **ตัวอย่างแบบอ่านอย่างเดียว** (เรนเดอร์ด้วย `exportToSvg` ของ Excalidraw) แล้วกด `กู้คืนฉบับนี้` → ยืนยัน → กระดานถูกแทนที่และขึ้น toast `กู้คืนแล้ว`; ก่อนเขียนทับเซิร์ฟเวอร์เก็บ scene ปัจจุบันเป็น snapshot ใหม่ในชั้น `changes` เสมอ (ไม่รอครบ 30 เซฟ) จึงย้อนกลับได้ทันที และ scene ที่กู้คืนถูก broadcast ให้ทุกแท็บของกระดานนั้นแบบ authoritative (แท็บอื่น *แทนที่* ไม่ใช่ merge); `Esc` ปิดตัวอย่างก่อนแล้วจึงปิดแผง, focus วนอยู่ในแผงขณะเปิด
 - **คนในกระดาน**: avatar stack เกาะอยู่ในแถวเมนูขวาบนของ Excalidraw ข้างปุ่ม `Library`
 - **ปากกาเลเซอร์**: เปิดจากเมนู `เครื่องมือเพิ่มเติม` (⋮) แถวแรก — กดค้างแล้วลาก จะเห็นเส้นสีแดงจางหายเหมือน excalidraw.com และคนอื่นในกระดานเห็นเส้นเดียวกัน (สีเดียวกับสีชื่อของคนนั้น) กดปุ่มเดิมซ้ำหรือคีย์ `K` ขณะโฟกัสบนกระดานเพื่อกลับไปโหมดเลือก; หัวลูกศรของคนอื่นยังปิดไว้ เห็นกันแค่เส้นเลเซอร์
 
@@ -197,6 +198,7 @@ gallery/scenes/<id>/
 | GET | `/api/boards/:id/history` | `{id, every, keep, days, changes:[{name,bytes,savedAt}], daily:[{name,date,bytes,savedAt}]}` ใหม่สุดก่อน — ไฟล์เป็น gzip |
 | GET | `/api/boards/:id/history/changes/:name` | เนื้อ scene ใน snapshot (แตก gzip ให้แล้ว); ชื่อผิดรูปแบบ 400, ไม่พบไฟล์ 404 |
 | GET | `/api/boards/:id/history/daily/:name` | เหมือนข้างบน แต่ของชั้น `daily` |
+| POST | `/api/boards/:id/history/restore` | body `{"tier":"changes"\|"daily","name":"…"}` → เขียน snapshot นั้นทับ scene ของกระดาน คืน **scene ที่กู้คืน**; ก่อนเขียนจะเก็บ scene ปัจจุบันเป็น snapshot ใหม่ในชั้น `changes` ก่อนเสมอ (แม้ตัวนับยังไม่ครบ `HISTORY_EVERY`) แล้ว broadcast `{type:"update", scene, restore:true}` ให้ทุกแท็บของกระดาน (แท็บที่ได้ `restore` แทนที่ element ทั้งชุด ไม่ merge); `tier`/`name` ผิดรูปแบบหรือ traversal 400, ไม่พบไฟล์ 404 |
 | GET | `/api/boards/:id/meta` | `{id,title,subtitle,tags,groupId,groupIds}` — `title` ว่างแปลว่าใช้ `id`, `groupIds` เป็น array เสมอ (`[]` = ไม่มีหมวด) |
 | PATCH | `/api/boards/:id/meta` | เปลี่ยนชื่อ/หมวด — `{"title":"..."}`, `{"groupIds":["grp_a","grp_b"]}` (แทนทั้งลิสต์, `[]` = ล้าง, id ไม่มีจริง 404, เกิน 20 ตัว 400) หรือแบบเดิม `{"groupId":"grp_…"}` (แทนลิสต์ด้วยตัวเดียว, `""`/`null` = ล้าง) |
 | DELETE | `/api/boards/:id` | ลบทั้งโฟลเดอร์ + แจ้ง socket (`{type:"deleted"}`) |
@@ -205,7 +207,8 @@ gallery/scenes/<id>/
 | PATCH | `/api/groups/:id` | เปลี่ยนชื่อ/สี |
 | DELETE | `/api/groups/:id` | ลบหมวด — ถอดเฉพาะ id นั้นออกจากทุกกระดาน หมวดอื่นของกระดานยังอยู่; คืน `{deleted, moved}` |
 
-WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหัสแท็บ>`
+WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหัสแท็บ>` — ฝั่งเซิร์ฟเวอร์ส่ง `welcome`, `presence`, `update`
+(มี `restore: true` เมื่อมาจากการกู้คืนประวัติ), `saved`/`save-failed`, `pointer`, `meta`, `deleted`
 
 ---
 
@@ -239,6 +242,7 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 ```bash
 node scripts/test-board-storage.mjs    # โฟลเดอร์ต่อกระดาน, history (changes/daily), meta, DELETE
 node scripts/test-history.mjs          # history 2 ชั้น: ทุก 30 เซฟ, daily ต่อวัน, prune, counter, migrate ไฟล์เก่า, traversal
+node scripts/test-history-restore.mjs  # กู้คืน: เขียนทับด้วย snapshot ที่เลือก, เก็บ scene เดิมก่อนเสมอ (undo ได้), 400/404, broadcast, save ที่ค้างใน debounce ถูกเขียนก่อน
 node scripts/test-board-meta.mjs       # เปลี่ยนชื่อ/คำอธิบาย + broadcast
 node scripts/test-board-presence.mjs   # presence, sid ซ้ำ, heartbeat, relay เฟรม pointer/เลเซอร์
 node scripts/test-preview-watcher.mjs  # พรีวิว render ครั้งแรก, แก้ scene แล้ว render ใหม่, stamp ตาม scene
@@ -272,6 +276,18 @@ node scripts/e2e-catalog.mjs                                 # หน้า cata
 
 `e2e-catalog.mjs` ตั้งโลกของตัวเองทั้งหมด (DATA_DIR/GALLERY_DIR ชั่วคราว + fixture 8 กระดาน 3 หมวดหมู่
 + เซิร์ฟเวอร์พอร์ตสุ่ม) จึงไม่ต้องมีเซิร์ฟเวอร์รันอยู่ก่อน และไม่แตะข้อมูลจริง
+
+`probe-history.mjs` ตรวจแผงประวัติ + การกู้คืนแบบเห็นภาพ: ตั้งเซิร์ฟเวอร์ทิ้งได้เอง (พอร์ตว่าง + `DATA_DIR` ชั่วคราว
+ที่มีกระดานตัวอย่าง 3 change + 2 daily snapshot) เปิด headless Chrome สองแท็บ แล้วยืนยันเมนู `ประวัติ`, จำนวนแถว/ป้ายวันที่ภาษาไทย,
+จำนวน element ในพรีวิว, focus trap, `Esc`, การกู้คืน (canvas + scene บนเซิร์ฟเวอร์ + แท็บที่สองได้รับภายใน 3 วินาที +
+รายการเพิ่มขึ้นหนึ่งแถวที่เก็บ scene เดิม) และ layout 393×852; จากนั้นเปิดหน้าที่ **โหลดใหม่ที่ 393×852 โดยตรง** แล้วเข้าประวัติทางเมนู ☰
+ด้วยเมาส์จริงเท่านั้น ตรวจว่า `elementFromPoint` ที่กลางหัวข้อและกลางปุ่มปิดคืน element ของแผงเอง (ไม่ใช่ chrome ของเอดิเตอร์),
+ปุ่มปิด ≥ 40px, ปิดด้วย X, เปิดใหม่, พรีวิว และกู้คืนที่ 393 ได้; ภาพ light/dark/มือถือลง `/tmp/fix-history/`
+ต้องมี `app/dist` ล่าสุด (`cd app && npm run build`) ไม่ต้องมีเซิร์ฟเวอร์รันอยู่ก่อน:
+
+```bash
+node scripts/probe-history.mjs       # CHROME=/path/to/chrome ถ้าไม่ได้อยู่ที่ default ของ macOS
+```
 
 ---
 

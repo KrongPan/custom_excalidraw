@@ -70,6 +70,7 @@ const FOLD_SHOTS = "/tmp/fix-fold";
 const BENTO_SHOTS = "/tmp/fix-bento2";
 // card/list preview evidence for the cover fix; before/after copies live here
 const COVER_SHOTS = "/tmp/fix-cover";
+const FIRST_SHOTS = "/tmp/fix-firstgroup";
 
 const GROUPS = [
   { id: "grp_aaaaaaaa", name: "งาน", color: "violet" },
@@ -222,6 +223,23 @@ async function seedEmpty(dataDir) {
   );
 }
 
+// The live bug's shape: real boards, no groups at all. The build writes no
+// group hints, so the page can only learn "zero" from /api/groups.
+async function seedZeroGroups(dataDir) {
+  await seed(dataDir);
+  await writeFile(
+    path.join(dataDir, ".groups.json"),
+    JSON.stringify({ version: 1, groups: [] }, null, 2),
+  );
+  for (const board of BOARDS) {
+    const metaPath = path.join(dataDir, board.id, "meta.json");
+    const meta = JSON.parse(await readFile(metaPath, "utf8"));
+    delete meta.groupIds;
+    delete meta.groupId;
+    await writeFile(metaPath, JSON.stringify(meta));
+  }
+}
+
 async function buildSite(dataDir, siteDir, args = []) {
   await mkdir(siteDir, { recursive: true });
   const result = await run(process.execPath, [BUILD, ...args], {
@@ -241,7 +259,26 @@ async function buildSite(dataDir, siteDir, args = []) {
 // is how the warning banner and the stale-list guard get exercised.
 function serve(siteDir, dataDir, port, state = { boards: "ok", groups: "ok" }) {
   const manifest = JSON.parse(readFileSync(path.join(siteDir, "manifest.json"), "utf8"));
-  const groups = JSON.parse(readFileSync(path.join(dataDir, ".groups.json"), "utf8")).groups;
+  const seeded = JSON.parse(readFileSync(path.join(dataDir, ".groups.json"), "utf8")).groups;
+  // The probe creates groups through the real page, so the stub keeps the list
+  // in memory: each scenario can empty it again without rebuilding the site.
+  if (!Array.isArray(state.groupList)) state.groupList = seeded.map((group) => ({ ...group }));
+  if (!(state.membership instanceof Map)) state.membership = new Map();
+  if (!Array.isArray(state.patches)) state.patches = [];
+  if (!(state.missing instanceof Set)) state.missing = new Set();
+  if (!Number.isInteger(state.groupSeq)) state.groupSeq = 0;
+  const json = (res, status, body) => {
+    res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify(body));
+  };
+  const bodyOf = (req) =>
+    new Promise((resolve) => {
+      let raw = "";
+      req.on("data", (chunk) => { raw += chunk; });
+      req.on("end", () => {
+        try { resolve(raw ? JSON.parse(raw) : null); } catch (error) { resolve(null); }
+      });
+    });
   const counts = new Map();
   for (const board of manifest.boards) {
     for (const id of board.groupIds || []) counts.set(id, (counts.get(id) || 0) + 1);
@@ -255,7 +292,7 @@ function serve(siteDir, dataDir, port, state = { boards: "ok", groups: "ok" }) {
     ".css": "text/css; charset=utf-8",
     ".excalidraw": "application/json; charset=utf-8",
   };
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://localhost");
     const pathname = decodeURIComponent(url.pathname);
     if (pathname === "/api/boards") {
@@ -280,17 +317,90 @@ function serve(siteDir, dataDir, port, state = { boards: "ok", groups: "ok" }) {
         res.end("boom");
         return;
       }
-      res.writeHead(200, { "content-type": types[".json"] });
-      res.end(
-        JSON.stringify({
-          groups: groups.map((group) => ({
-            id: group.id,
-            name: group.name,
-            color: group.color,
-            count: counts.get(group.id) || 0,
-          })),
-        }),
-      );
+      if (req.method === "POST") {
+        const body = await bodyOf(req);
+        const name = String((body && body.name) || "").trim();
+        if (!name || name.length > 60) {
+          json(res, 400, { error: "name required" });
+          return;
+        }
+        if (state.groupList.some((group) => group.name === name)) {
+          json(res, 409, { error: "duplicate name" });
+          return;
+        }
+        state.groupSeq += 1;
+        const stamp = new Date().toISOString();
+        const group = {
+          id: "grp_probe_" + state.groupSeq,
+          name,
+          color: body && body.color ? body.color : "violet",
+          createdAt: stamp,
+          updatedAt: stamp,
+        };
+        state.groupList.push(group);
+        state.lastGroup = group;
+        json(res, 201, { group: { ...group, count: 0 } });
+        return;
+      }
+      json(res, 200, {
+        groups: state.groupList.map((group) => ({
+          id: group.id,
+          name: group.name,
+          color: group.color,
+          count: counts.get(group.id) || 0,
+        })),
+      });
+      return;
+    }
+    // test hook: let a board disappear server-side, so the page's 404 path can
+    // be exercised through the real form instead of a missing route
+    if (pathname === "/api/__probe/missing" && req.method === "POST") {
+      const body = await bodyOf(req);
+      const slug = body && typeof body.slug === "string" ? body.slug : "";
+      if (!slug) {
+        json(res, 400, { error: "slug required" });
+        return;
+      }
+      state.missing.add(slug);
+      json(res, 200, { ok: true });
+      return;
+    }
+    const metaPath = pathname.match(/^\/api\/boards\/([^/]+)\/meta$/);
+    if (metaPath && req.method === "PATCH") {
+      const slug = metaPath[1];
+      const body = await bodyOf(req);
+      const groupIds =
+        body && Array.isArray(body.groupIds)
+          ? body.groupIds.filter((id) => typeof id === "string" && id)
+          : [];
+      if (state.missing.has(slug) || !manifest.boards.some((board) => board.id === slug)) {
+        json(res, 404, { error: "unknown board" });
+        return;
+      }
+      if (groupIds.some((id) => !state.groupList.some((group) => group.id === id))) {
+        json(res, 400, { error: "unknown group" });
+        return;
+      }
+      state.membership.set(slug, groupIds.slice());
+      state.patches.push({ slug, groupIds: groupIds.slice() });
+      json(res, 200, { ok: true, groupIds });
+      return;
+    }
+    const groupPath = pathname.match(/^\/api\/groups\/([^/]+)$/);
+    if (groupPath && req.method === "DELETE") {
+      const id = groupPath[1];
+      const before = state.groupList.length;
+      const kept = state.groupList.filter((group) => group.id !== id);
+      state.groupList.splice(0, state.groupList.length, ...kept);
+      for (const [slug, ids] of [...state.membership]) {
+        const next = ids.filter((value) => value !== id);
+        if (next.length) state.membership.set(slug, next);
+        else state.membership.delete(slug);
+      }
+      json(res, before === kept.length ? 404 : 200, {
+        ok: before !== kept.length,
+        moved: 0,
+      });
       return;
     }
     let file = null;
@@ -963,6 +1073,22 @@ function check(ok, label, detail = "") {
   }
 }
 
+async function waitForPage(page, expression, label, tries = 50) {
+  for (let i = 0; i < tries; i += 1) {
+    if (await page.eval(expression).catch(() => false)) return;
+    await sleep(100);
+  }
+  throw new Error("timed out waiting for " + label);
+}
+
+async function waitForNode(predicate, label, tries = 50) {
+  for (let i = 0; i < tries; i += 1) {
+    if (predicate()) return;
+    await sleep(100);
+  }
+  throw new Error("timed out waiting for " + label);
+}
+
 function approx(a, b, tolerance) {
   return Math.abs(a - b) <= tolerance;
 }
@@ -1513,8 +1639,17 @@ async function measureToast(page, timing) {
   );
   check(!attrs.visible, "the toast starts hidden");
 
-  // A group tick PATCHes membership; the stub answers 404, which is exactly the
-  // error path that has to stay readable.
+  // A group tick PATCHes membership; the stub is told the board is gone, which
+  // is exactly the error path that has to stay readable.
+  const toastSlug = await page.eval('document.querySelector(".card").dataset.slug');
+  const gone = await page.eval(
+    `fetch("/api/__probe/missing", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ slug: ${JSON.stringify(toastSlug)} })
+    }).then((response) => response.status)`,
+  );
+  check(gone === 200, "the toast test can hide a board from the stub", String(gone));
   await page.eval('document.querySelector(".card .card-group").click()');
   await sleep(180);
   const menu = await page.eval('!!document.querySelector(".card .group-menu input[type=checkbox]")');
@@ -1645,6 +1780,308 @@ async function measureZeroBoards(page, emptyBase, base) {
   const banner = await page.eval(BANNER);
   check(!banner.visible, "zero boards is not an error: no banner", banner.text);
   await page.goto(base);
+}
+
+/* ------------------------------------------------- zero groups, real boards */
+const FIRST_GROUP_STATE = `(() => {
+  const shown = (el) => {
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.display !== "none" &&
+      style.visibility !== "hidden" && !el.closest("[inert]");
+  };
+  const bar = document.getElementById("groupbar");
+  const wrap = document.getElementById("groupwrap");
+  const add = document.getElementById("group-new");
+  const toggle = document.getElementById("bar-toggle");
+  const rect = add.getBoundingClientRect();
+  const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  return {
+    barHidden: bar.hidden,
+    barVisible: shown(bar),
+    barHeight: Math.round(bar.getBoundingClientRect().height * 100) / 100,
+    wrapInert: wrap.inert,
+    addVisible: shown(add),
+    addHit: !!hit && (hit === add || add.contains(hit)),
+    chips: document.querySelectorAll("#group-chips .chip").length,
+    toggleHidden: toggle.hidden,
+    toggleShown: shown(toggle),
+    dataBar: document.documentElement.getAttribute("data-bar"),
+    dataBarEmpty: document.documentElement.getAttribute("data-bar-empty"),
+    storedBar: (() => { try { return localStorage.getItem("boards-bar"); } catch (error) { return null; } })(),
+    text: bar.textContent.trim(),
+  };
+})()`;
+
+const FIRST_GROUP_CREATED = `(() => {
+  const chips = [...document.querySelectorAll("#group-chips .chip")];
+  const group = chips.find((chip) => chip.dataset.group && chip.dataset.group !== "all");
+  const toggle = document.getElementById("bar-toggle");
+  return {
+    chipCount: chips.length,
+    groupId: group ? group.dataset.group : "",
+    groupText: group ? group.textContent.trim() : "",
+    sections: [...document.querySelectorAll(".board-section")].map((section) => section.dataset.group),
+    toggleHidden: toggle.hidden,
+    toggleShown: !toggle.hidden && toggle.getClientRects().length > 0,
+    dataBarEmpty: document.documentElement.getAttribute("data-bar-empty"),
+    barHidden: document.getElementById("groupbar").hidden,
+    chipRowHidden: document.getElementById("group-chips").hidden,
+    toast: document.getElementById("toast").textContent,
+    noReload: window.__probeNoReload === 1,
+    storedBar: (() => { try { return localStorage.getItem("boards-bar"); } catch (error) { return null; } })(),
+  };
+})()`;
+
+const ZERO_PICK = `(() => {
+  const card = document.querySelector(".card");
+  const pick = card && card.querySelector(".group-pick");
+  const trigger = card && card.querySelector("button.card-group");
+  const menu = card && card.querySelector(".group-menu");
+  const add = menu && menu.querySelector(".group-create");
+  const box = add ? add.getBoundingClientRect() : null;
+  const hit = box ? document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) : null;
+  return {
+    slug: card ? card.dataset.slug : "",
+    title: card ? card.querySelector("h2").textContent.trim() : "",
+    pickVisible: !!pick && !pick.hidden && pick.getClientRects().length > 0,
+    triggerText: trigger ? trigger.textContent.trim() : "",
+    menuOpen: !!menu && !menu.hidden,
+    createText: add ? add.textContent.trim() : "",
+    createVisible: !!add && add.getClientRects().length > 0,
+    createHit: !!hit && (hit === add || add.contains(hit)),
+    checkboxes: menu ? menu.querySelectorAll('input[type="checkbox"]').length : 0,
+    clearButtons: menu ? menu.querySelectorAll(".group-clear").length : 0,
+    noReload: window.__probeNoReload === 1,
+  };
+})()`;
+
+const GROUP_DIALOG = `(() => {
+  const modal = document.getElementById("group-modal");
+  return {
+    open: !modal.hidden,
+    title: document.getElementById("group-modal-title").textContent,
+    sub: document.getElementById("group-modal-sub").textContent,
+    focused: document.activeElement === document.getElementById("group-name"),
+  };
+})()`;
+
+async function measureFirstGroup(page, zeroBase, zero, width, theme, folded) {
+  await mkdir(FIRST_SHOTS, { recursive: true });
+  const tag = `${width}px ${theme}${folded ? " · folded" : ""}`;
+  const name = `หมวดแรก ${width} ${theme}${folded ? " พับ" : ""}`;
+  const phone = width <= 520;
+  const shot = (suffix) =>
+    page.shot(`firstgroup-${width}-${theme}${folded ? "-folded" : ""}-${suffix}`, FIRST_SHOTS);
+
+  // the zero fixture has its own origin, so the first navigation also gives
+  // localStorage somewhere to live
+  await page.viewport(width, phone ? 852 : 900, phone);
+  await page.goto(zeroBase);
+  await page.eval(
+    `localStorage.setItem("boards-theme", ${JSON.stringify(theme)});` +
+      (folded
+        ? ' localStorage.setItem("boards-bar", "folded");'
+        : ' localStorage.removeItem("boards-bar");'),
+  );
+  await page.emulateMedia("light");
+  zero.groupList.splice(0);
+  zero.groupSeq = 0;
+  zero.membership.clear();
+  zero.patches.splice(0);
+  zero.lastGroup = null;
+  await page.goto(zeroBase);
+  await waitForPage(
+    page,
+    'document.getElementById("groupbar").hidden === false && document.getElementById("group-new").getClientRects().length > 0',
+    "the empty group bar",
+  );
+  await sleep(360); // let a saved fold finish being overridden
+  const before = await page.eval(FIRST_GROUP_STATE);
+  await shot("empty");
+  check(
+    before.barVisible && before.addVisible && !before.barHidden,
+    `${tag}: zero groups still shows the "+ หมวดใหม่" chip`,
+    before.text,
+  );
+  check(before.addHit, `${tag}: the create chip is the top element at its centre`);
+  check(
+    before.chips === 0 && before.chipRowHidden !== false,
+    `${tag}: no "ทั้งหมด" chip when there is nothing to filter`,
+    `${before.chips} chip(s)`,
+  );
+  check(
+    before.toggleHidden && !before.toggleShown,
+    `${tag}: the fold toggle stays hidden with zero groups`,
+  );
+  check(!before.wrapInert, `${tag}: the empty bar is not inert`);
+  check(
+    before.dataBarEmpty === "1" && before.barHeight > 20,
+    `${tag}: a saved fold cannot hide the only create button`,
+    `data-bar=${before.dataBar} · ${before.barHeight}px`,
+  );
+  if (folded) {
+    check(
+      before.storedBar === "folded",
+      `${tag}: the saved fold preference is kept, not rewritten`,
+      String(before.storedBar),
+    );
+  }
+
+  await page.eval("window.__probeNoReload = 1");
+  await page.eval('document.getElementById("group-new").click()');
+  await sleep(180);
+  const dialog = await page.eval(GROUP_DIALOG);
+  check(
+    dialog.open && /หมวดใหม่/.test(dialog.title),
+    `${tag}: clicking the chip opens the create dialog`,
+    dialog.title,
+  );
+  await page.eval(
+    `(() => { const input = document.getElementById("group-name"); input.value = ${JSON.stringify(name)}; })()`,
+  );
+  await page.eval('document.getElementById("group-save").click()');
+  await waitForNode(() => zero.groupList.length === 1, "the bar-flow POST /api/groups");
+  await waitForPage(
+    page,
+    'document.querySelectorAll("#group-chips .chip[data-group]:not([data-group=all])").length === 1',
+    "the first group chip",
+  );
+  await sleep(320);
+  const created = await page.eval(FIRST_GROUP_CREATED);
+  const groupId = zero.groupList[0].id;
+  check(
+    zero.lastGroup && zero.lastGroup.name === name && created.groupId === groupId,
+    `${tag}: saving a name creates the group through the API`,
+    `${groupId} · ${created.groupText}`,
+  );
+  check(
+    created.groupText.includes(name),
+    `${tag}: the new chip appears without a reload`,
+    created.groupText,
+  );
+  check(
+    !created.toggleHidden && created.toggleShown && !created.barHidden && !created.chipRowHidden,
+    `${tag}: chips and the fold toggle appear with the first group`,
+  );
+  check(created.dataBarEmpty === null, `${tag}: the empty-bar override is gone`);
+  check(
+    created.sections.includes(groupId) && created.sections.includes("__none__"),
+    `${tag}: sections replace the flat grid`,
+    created.sections.join(", "),
+  );
+  check(created.noReload, `${tag}: the first group was created in place, no navigation`);
+  check(
+    created.storedBar === (folded ? "folded" : null),
+    `${tag}: creating the first group does not rewrite the fold preference`,
+    String(created.storedBar),
+  );
+  await shot("created");
+
+  // ------------------------------------------------- from a board's popover
+  zero.groupList.splice(0);
+  zero.groupSeq = 0;
+  zero.membership.clear();
+  zero.patches.splice(0);
+  zero.lastGroup = null;
+  await page.goto(zeroBase);
+  await waitForPage(
+    page,
+    'document.getElementById("groupbar").hidden === false && !!document.querySelector(".card .group-pick") && !document.querySelector(".card .group-pick").hidden',
+    "zero groups again",
+  );
+  await page.eval('window.__probeNoReload = 1');
+  await page.eval('document.querySelector(".card .group-pick").scrollIntoView({ block: "center" })');
+  await sleep(160);
+  const pickBefore = await page.eval(ZERO_PICK);
+  check(
+    pickBefore.pickVisible && /ไม่มีหมวด/.test(pickBefore.triggerText),
+    `${tag}: a board still offers its group control`,
+    pickBefore.triggerText,
+  );
+  await page.eval('document.querySelector(".card button.card-group").click()');
+  await sleep(180);
+  const menu = await page.eval(ZERO_PICK);
+  check(
+    menu.menuOpen && menu.createVisible && menu.createText === "+ หมวดใหม่",
+    `${tag}: the empty popover offers "+ หมวดใหม่"`,
+    menu.createText,
+  );
+  check(
+    menu.checkboxes === 0 && menu.clearButtons === 0,
+    `${tag}: the empty popover has no checklist and no clear action`,
+  );
+  check(menu.createHit, `${tag}: the popover create action is the top element at its centre`);
+  await shot("popover");
+  await page.eval('document.querySelector(".card .group-create").click()');
+  await sleep(180);
+  const assignDialog = await page.eval(GROUP_DIALOG);
+  check(
+    assignDialog.open && assignDialog.sub.includes(pickBefore.title),
+    `${tag}: the popover action opens the same dialog, naming the board`,
+    assignDialog.sub,
+  );
+  await page.eval(
+    `(() => { const input = document.getElementById("group-name"); input.value = ${JSON.stringify(name)}; })()`,
+  );
+  await page.eval('document.getElementById("group-save").click()');
+  await waitForNode(() => zero.groupList.length === 1, "the card-flow POST /api/groups");
+  const createdId = zero.groupList[0].id;
+  const cardSelector = `.board-section[data-group="${createdId}"] .card[data-slug="${pickBefore.slug}"]`;
+  await waitForPage(
+    page,
+    `(() => {
+      const card = document.querySelector(${JSON.stringify(cardSelector)});
+      const menu = card && card.querySelector(".group-menu");
+      return !!card && !!menu && !menu.hidden;
+    })()`,
+    "the board filed into the new section",
+  );
+  await waitForNode(() => zero.patches.length === 1, "the membership PATCH");
+  await sleep(240);
+  const assigned = await page.eval(`(() => {
+    const card = document.querySelector(${JSON.stringify(cardSelector)});
+    const pick = card && card.querySelector(".group-pick");
+    const menu = card && card.querySelector(".group-menu");
+    return {
+      inSection: !!card,
+      label: pick ? pick.querySelector(".lbl").textContent : "",
+      menuOpen: !!menu && !menu.hidden,
+      checked: menu
+        ? [...menu.querySelectorAll("input[type=checkbox]")].filter((box) => box.checked).map((box) => box.value)
+        : [],
+      noReload: window.__probeNoReload === 1,
+      toggleShown: !document.getElementById("bar-toggle").hidden,
+      sections: [...document.querySelectorAll(".board-section")].map((section) => section.dataset.group),
+      toast: document.getElementById("toast").textContent,
+    };
+  })()`);
+  check(
+    zero.patches[0] && zero.patches[0].slug === pickBefore.slug &&
+      zero.patches[0].groupIds.length === 1 && zero.patches[0].groupIds[0] === createdId,
+    `${tag}: the board joins the new group with one PATCH`,
+    JSON.stringify(zero.patches[0] || null),
+  );
+  check(
+    assigned.inSection && assigned.label === name && assigned.checked.includes(createdId),
+    `${tag}: assigning works — the card sits under the new group, ticked`,
+    `${assigned.label} · [${assigned.checked.join(", ")}]`,
+  );
+  check(assigned.menuOpen, `${tag}: the popover stays open on the new membership`);
+  check(
+    assigned.sections.includes(createdId) && assigned.sections.includes("__none__") &&
+      assigned.toggleShown,
+    `${tag}: the normal sections and toggle are in place after assigning`,
+  );
+  check(
+    assigned.noReload && /สร้างหมวด/.test(assigned.toast),
+    `${tag}: the popover path never reloads and confirms the creation`,
+    assigned.toast,
+  );
+  await page.eval('document.querySelector(".card .group-pick").scrollIntoView({ block: "center" })');
+  await sleep(160);
+  await shot("assigned");
 }
 
 // ---------------------------------------------------------------------------
@@ -2398,11 +2835,16 @@ async function main() {
   const siteDir = path.join(TMP_ROOT, "site");
   const emptyData = path.join(TMP_ROOT, "empty-data");
   const emptySite = path.join(TMP_ROOT, "empty-site");
+  const zeroData = path.join(TMP_ROOT, "zero-group-data");
+  const zeroSite = path.join(TMP_ROOT, "zero-group-site");
+  await mkdir(FIRST_SHOTS, { recursive: true });
   await seed(dataDir);
   await seedEmpty(emptyData);
+  await seedZeroGroups(zeroData);
   console.log(`building catalogues from throwaway boards…`);
   await buildSite(dataDir, siteDir);
   await buildSite(emptyData, emptySite);
+  await buildSite(zeroData, zeroSite);
 
   console.log(`building ${BENTO_MIXES.length * BENTO_COUNTS.length} bento catalogues…`);
   const bentoFixtures = [];
@@ -2436,12 +2878,15 @@ async function main() {
   await buildSite(shotFixture.dataDir, shotFixture.siteDir);
 
   const state = { boards: "ok", groups: "ok" };
-  const [httpPort, debugPort, emptyPort] = await freePorts(3);
+  const zeroState = { boards: "ok", groups: "ok" };
+  const [httpPort, debugPort, emptyPort, zeroPort] = await freePorts(4);
   const server = await serve(siteDir, dataDir, httpPort, state);
   const emptyServer = await serve(emptySite, emptyData, emptyPort);
+  const zeroServer = await serve(zeroSite, zeroData, zeroPort, zeroState);
   const cdp = await launchChrome(debugPort, path.join(TMP_ROOT, "chrome"));
   const base = `http://127.0.0.1:${httpPort}/`;
   const emptyBase = `http://127.0.0.1:${emptyPort}/`;
+  const zeroBase = `http://127.0.0.1:${zeroPort}/`;
   const summary = {};
   // heights sampled while the bar folds and unfolds, per width and theme
   const folds = [];
@@ -2473,6 +2918,8 @@ async function main() {
     await measureEmpty(page);
     await measureBanners(page, base, state);
     await measureZeroBoards(page, emptyBase, base);
+    await measureFirstGroup(page, zeroBase, zeroState, 393, "light", false);
+    await measureFirstGroup(page, zeroBase, zeroState, 393, "light", true);
     folds.push(await measureBarFold(page, base, 393, "light"));
 
     console.log("\n393x852, dark");
@@ -2494,6 +2941,8 @@ async function main() {
     // The pre-paint script must put the dark theme-color back on a reload.
     await page.goto(base);
     await measureThemeColor(page, "dark");
+    await measureFirstGroup(page, zeroBase, zeroState, 393, "dark", false);
+    await measureFirstGroup(page, zeroBase, zeroState, 393, "dark", true);
     folds.push(await measureBarFold(page, base, 393, "dark"));
     summary.phone = { lightShot, scrolledShot, darkShot, darkScrolled };
     await page.close();
@@ -2515,6 +2964,8 @@ async function main() {
     await measureEmpty(page);
     await measureBanners(page, base, state);
     await measureZeroBoards(page, emptyBase, base);
+    await measureFirstGroup(page, zeroBase, zeroState, 1400, "light", false);
+    await measureFirstGroup(page, zeroBase, zeroState, 1400, "light", true);
     folds.push(await measureBarFold(page, base, 1400, "light"));
     const desktopLight = await page.shot("gallery-1400-light");
 
@@ -2525,6 +2976,8 @@ async function main() {
     await measureContrast(page);
     const desktopDarkPreview = await measurePreviewCover(page, 1400, "dark");
     await measureModals(page);
+    await measureFirstGroup(page, zeroBase, zeroState, 1400, "dark", false);
+    await measureFirstGroup(page, zeroBase, zeroState, 1400, "dark", true);
     folds.push(await measureBarFold(page, base, 1400, "dark"));
     const desktopDark = await page.shot("gallery-1400-dark");
     summary.desktop = { desktopLight, desktopDark };
@@ -2587,6 +3040,7 @@ async function main() {
     cdp.close();
     await new Promise((resolve) => server.close(resolve));
     await new Promise((resolve) => emptyServer.close(resolve));
+    await new Promise((resolve) => zeroServer.close(resolve));
     for (const listener of bentoServers) {
       await new Promise((resolve) => listener.close(resolve));
     }
@@ -2596,6 +3050,7 @@ async function main() {
     `\n${passed} check(s) passed, ${failures.length} failed · screenshots in ${SHOTS}`,
   );
   console.log(`bento screenshots in ${BENTO_SHOTS}`);
+  console.log(`first-group screenshots in ${FIRST_SHOTS}`);
   await writeFile(
     path.join(SHOTS, "probe.json"),
     JSON.stringify({ passed, failures, shots: summary, folds }, null, 2),
