@@ -35,8 +35,14 @@
  *     animation out, and interrupting a fold still settles
  *   - bento: at 1, 2, 3, 5, 6, 7 and 12 boards (every one large, and a mixed
  *     catalogue in two group sections) each row fills the grid width at
- *     1920x1080, 1400x900, 1180x800, 900x900 and 393x852, tiles keep a
- *     sensible shape and the page never scrolls sideways
+ *     1920x1080, 1400x900, 1180x800, 1000x900, 900x900 and 393x852, tiles keep
+ *     a sensible shape and the page never scrolls sideways
+ *   - bento rows stay short: a one-row tile is <= 190px, no tile is over 380px,
+ *     and a section holding a single board is one row instead of a poster
+ *   - bento tiles under 300px wide stack their buttons under the title, so the
+ *     title box spans the tile and the title itself stays on one line
+ *   - on a phone the gap under the group chip panel is empty: hiding the panel
+ *     changes no pixel there, so nothing (no clipped shadow) paints a band
  */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -46,6 +52,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { inflateSync } from "node:zlib";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -57,7 +64,7 @@ const TMP_ROOT = path.join(os.tmpdir(), `gallery-design-${process.pid}`);
 const SHOTS = "/tmp/fix-design";
 // mid-animation stills, kept apart from the design shots on purpose
 const FOLD_SHOTS = "/tmp/fix-fold";
-const BENTO_SHOTS = "/tmp/fix-bento";
+const BENTO_SHOTS = "/tmp/fix-bento2";
 
 const GROUPS = [
   { id: "grp_aaaaaaaa", name: "งาน", color: "violet" },
@@ -1785,6 +1792,7 @@ const BENTO_VIEWPORTS = [
   { width: 1920, height: 1080, name: "1920x1080", desktop: true },
   { width: 1400, height: 900, name: "1400x900", desktop: true },
   { width: 1180, height: 800, name: "1180x800", desktop: true },
+  { width: 1000, height: 900, name: "1000x900", desktop: true },
   { width: 900, height: 900, name: "900x900", desktop: true },
   { width: 393, height: 852, name: "393x852", desktop: false },
 ];
@@ -1916,6 +1924,8 @@ const BENTO_MEASURE = `(() => {
           width: box.width,
           height: box.height,
           tile: card.dataset.tile || "",
+          fit: card.dataset.fit || "",
+          span: Number((card.style.gridRow || "").replace(/[^0-9]/g, "")) || 1,
         });
       }
       const bands = [...rows.entries()]
@@ -1937,6 +1947,8 @@ const BENTO_MEASURE = `(() => {
             flattest: round(
               Math.max(...list.map((card) => card.width / Math.max(1, card.height))),
             ),
+            height: round(Math.max(...list.map((card) => card.height))),
+            rows: Math.max(...list.map((card) => card.span)),
           };
         });
       return {
@@ -1950,6 +1962,37 @@ const BENTO_MEASURE = `(() => {
         widths: [
           ...new Set(cards.map((card) => Math.round(card.getBoundingClientRect().width))),
         ],
+        // Tiles narrow enough that the buttons have to leave the title alone.
+        // The numbers say whether the title really got the whole width of the
+        // tile, or whether the buttons still sit beside it and squeeze it.
+        narrow: cards
+          .map((card) => {
+            const box = card.getBoundingClientRect();
+            if (box.width >= 300) return null;
+            const body = card.querySelector(".body");
+            const title = card.querySelector("h2");
+            const actions = card.querySelector(".actions");
+            const bodyStyle = body ? getComputedStyle(body) : null;
+            const titleStyle = title ? getComputedStyle(title) : null;
+            const padX = bodyStyle
+              ? (parseFloat(bodyStyle.paddingLeft) || 0) +
+                (parseFloat(bodyStyle.paddingRight) || 0)
+              : 0;
+            const titleBox = title ? title.getBoundingClientRect() : null;
+            const actionBox = actions ? actions.getBoundingClientRect() : null;
+            return {
+              top: round(box.top - rect.top),
+              width: round(box.width),
+              fit: card.dataset.fit || "",
+              room: body ? round(body.clientWidth - padX) : 0,
+              titleWidth: titleBox ? round(titleBox.width) : 0,
+              titleScroll: title ? title.scrollHeight : 0,
+              lineHeight: titleStyle ? round(parseFloat(titleStyle.lineHeight) || 0) : 0,
+              gapToActions:
+                actionBox && titleBox ? round(actionBox.top - titleBox.bottom) : -1,
+            };
+          })
+          .filter(Boolean),
         bands,
       };
     }),
@@ -2003,14 +2046,54 @@ async function measureBento(page, fixture, viewport) {
     `scrollWidth ${layout.scrollWidth} vs ${layout.innerWidth}`,
   );
   if (!viewport.desktop) return;
+  // Row height: one row unit is 175px and the packer never asks for more than
+  // two, so a one-row tile has to be a 190px strip or less and no tile may go
+  // past 380px. A section with one board in it is a banner, not a poster.
+  const tall = [];
+  const lonely = [];
+  let tallestSingle = 0;
+  let tallest = 0;
+  for (const section of sections) {
+    for (const band of section.bands) {
+      tallest = Math.max(tallest, band.height);
+      if (band.rows === 1) tallestSingle = Math.max(tallestSingle, band.height);
+      if (band.rows === 1 && band.height > 190) {
+        tall.push(`a one-row tile is ${Math.round(band.height)}px tall at ${band.top}`);
+      }
+      if (band.height > 380) {
+        tall.push(`a tile is ${Math.round(band.height)}px tall at ${band.top}`);
+      }
+      if (band.tiles === 1 && band.height > 230) {
+        lonely.push(`the only tile in a section is ${Math.round(band.height)}px tall`);
+      }
+    }
+  }
+  check(
+    tall.length === 0,
+    `${tag}: tiles stay short enough to read`,
+    tall.length
+      ? tall.slice(0, 2).join(", ")
+      : `tallest one-row ${Math.round(tallestSingle)}px, tallest ${Math.round(tallest)}px`,
+  );
+  check(
+    lonely.length === 0,
+    `${tag}: a section holding one board keeps one row`,
+    lonely.length ? lonely[0] : "no solo tile over 230px",
+  );
   const odd = [];
   let flattest = 0;
   let narrowest = Infinity;
   for (const section of sections) {
     for (const band of section.bands) {
-      flattest = Math.max(flattest, band.flattest);
       narrowest = Math.min(narrowest, band.narrowest);
-      if (band.flattest > 2.55) odd.push(`a tile is ${band.flattest}:1 wide at ${band.top}`);
+      // A banner row -- a section holding a single board -- is a wide flat strip
+      // on purpose (full width, one row), so the shape rule only judges tiles
+      // that share their row. 3.3 rather than 2.55: full rows plus short rows
+      // mean a wide tile is a strip, and a strip at 3:1 still shows a shape.
+      if (band.tiles > 1) {
+        flattest = Math.max(flattest, band.flattest);
+        if (band.flattest > 3.3) odd.push(`a tile is ${band.flattest}:1 wide at ${band.top}`);
+      }
       if (band.narrowest < 170) {
         odd.push(`a tile is ${Math.round(band.narrowest)}px wide at ${band.top}`);
       }
@@ -2021,7 +2104,28 @@ async function measureBento(page, fixture, viewport) {
     `${tag}: tiles keep a sensible shape`,
     odd.length
       ? odd.slice(0, 3).join(", ")
-      : `flattest ${flattest}:1, narrowest ${Math.round(narrowest)}px`,
+      : `flattest ${flattest ? `${flattest}:1` : "n/a"}, narrowest ${Math.round(narrowest)}px`,
+  );
+  const narrow = sections.flatMap((section) => section.narrow);
+  const loose = [];
+  for (const tile of narrow) {
+    if (tile.fit !== "stack") {
+      loose.push(`a ${Math.round(tile.width)}px tile keeps its buttons beside the title`);
+    }
+    if (tile.titleWidth < tile.room - 1) {
+      loose.push(`a title box is ${Math.round(tile.room - tile.titleWidth)}px short of its tile`);
+    }
+    if (tile.lineHeight > 0 && tile.titleScroll > tile.lineHeight * 1.3) {
+      loose.push(`a title wraps to ${tile.titleScroll}px against ${tile.lineHeight}px lines`);
+    }
+    if (tile.gapToActions < 0) {
+      loose.push(`the buttons sit on the title at ${tile.top}`);
+    }
+  }
+  check(
+    loose.length === 0,
+    `${tag}: a narrow tile spends its width on the title`,
+    loose.length ? loose.slice(0, 2).join(", ") : `${narrow.length} narrow tile(s), one line`,
   );
   if (fixture.count === 12 && fixture.mix.key === "mixed") {
     const widths = [...new Set(sections.flatMap((section) => section.widths))];
@@ -2031,6 +2135,145 @@ async function measureBento(page, fixture, viewport) {
       `${widths.length} width(s): ${widths.join("/")}`,
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// Pixels, for the things the DOM cannot answer.
+// ---------------------------------------------------------------------------
+
+// A PNG decoder good enough for a Chrome screenshot: 8-bit truecolour, no
+// interlace, all five filter types. The catalogue's group panel is cut off by
+// the fold wrapper it sits in, so a shadow it casts cannot fade out below it --
+// it stops dead at the clip edge and reads as a translucent band. That band is
+// not an element, so no query finds it; only the pixels say whether it is gone.
+function readPng(file) {
+  const buffer = readFileSync(file);
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let channels = 0;
+  const chunks = [];
+  while (offset < buffer.length) {
+    const length = buffer.readUInt32BE(offset);
+    const type = buffer.toString("ascii", offset + 4, offset + 8);
+    const data = buffer.subarray(offset + 8, offset + 8 + length);
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      if (data[8] !== 8) throw new Error(`png ${file}: only 8-bit samples are read`);
+      if (data[12] !== 0) throw new Error(`png ${file}: interlaced frames are not read`);
+      channels = { 2: 3, 6: 4 }[data[9]] || 0;
+      if (!channels) throw new Error(`png ${file}: colour type ${data[9]} is not read`);
+    } else if (type === "IDAT") {
+      chunks.push(Buffer.from(data));
+    } else if (type === "IEND") {
+      break;
+    }
+    offset += length + 12;
+  }
+  const raw = inflateSync(Buffer.concat(chunks));
+  const stride = width * channels;
+  const pixels = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[y * (stride + 1)];
+    const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    const out = pixels.subarray(y * stride, (y + 1) * stride);
+    const prior = y ? pixels.subarray((y - 1) * stride, y * stride) : null;
+    for (let i = 0; i < stride; i += 1) {
+      const left = i >= channels ? out[i - channels] : 0;
+      const up = prior ? prior[i] : 0;
+      const upLeft = prior && i >= channels ? prior[i - channels] : 0;
+      let value = line[i];
+      if (filter === 1) value += left;
+      else if (filter === 2) value += up;
+      else if (filter === 3) value += (left + up) >> 1;
+      else if (filter === 4) {
+        const guess = left + up - upLeft;
+        const pa = Math.abs(guess - left);
+        const pb = Math.abs(guess - up);
+        const pc = Math.abs(guess - upLeft);
+        value += pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
+      }
+      out[i] = value & 0xff;
+    }
+  }
+  return {
+    width,
+    height,
+    at(x, y) {
+      const base = y * stride + x * channels;
+      return [pixels[base], pixels[base + 1], pixels[base + 2]];
+    },
+  };
+}
+
+// The strip between the bottom of the group panel and the first section header.
+const BAR_STRIP = `(() => {
+  const bar = document.getElementById("groupbar");
+  const head = document.querySelector("#sections .sect-head");
+  if (!bar || !head) return null;
+  const barBox = bar.getBoundingClientRect();
+  const headBox = head.getBoundingClientRect();
+  const top = Math.round(barBox.bottom);
+  const bottom = Math.min(Math.round(headBox.top), top + 30);
+  return {
+    x: Math.round(barBox.left),
+    y: top,
+    width: Math.round(barBox.width),
+    height: bottom - top,
+  };
+})()`;
+
+async function measureGroupBarGap(page, base, width, theme) {
+  const tag = `group panel gap @${width} ${theme}`;
+  await page.viewport(width, 852, true);
+  await openThemed(page, base, theme);
+  await setBentoView(page);
+  const strip = await page.eval(BAR_STRIP);
+  check(
+    Boolean(strip) && strip.height >= 8 && strip.width > 100,
+    `${tag}: the panel has a gap under it to look at`,
+    strip ? `${strip.width}x${strip.height}px at ${strip.x},${strip.y}` : "no panel",
+  );
+  if (!strip || strip.height < 1) return;
+  const dir = path.join(TMP_ROOT, "shots");
+  const before = await page.shot(`gap-${width}-${theme}-a`, dir);
+  await page.eval(`(() => {
+    const style = document.createElement("style");
+    style.id = "probe-hide-groupbar";
+    style.textContent = "#groupbar { visibility: hidden !important }";
+    document.head.append(style);
+  })()`);
+  await sleep(160);
+  const after = await page.shot(`gap-${width}-${theme}-b`, dir);
+  await page.eval('document.getElementById("probe-hide-groupbar")?.remove()');
+  const one = readPng(before);
+  const two = readPng(after);
+  const scale = one.width / width;
+  let worst = 0;
+  const changed = [];
+  for (let y = 0; y < strip.height; y += 1) {
+    for (let x = 0; x < strip.width; x += 1) {
+      const px = Math.min(one.width - 1, Math.round((strip.x + x) * scale));
+      const py = Math.min(one.height - 1, Math.round((strip.y + y) * scale));
+      const a = one.at(px, py);
+      const b = two.at(px, py);
+      const delta = Math.max(
+        Math.abs(a[0] - b[0]),
+        Math.abs(a[1] - b[1]),
+        Math.abs(a[2] - b[2]),
+      );
+      if (delta > worst) worst = delta;
+      if (delta > 2) changed.push(`${px},${py}:${delta}`);
+    }
+  }
+  check(
+    changed.length === 0,
+    `${tag}: nothing paints a band under the panel`,
+    changed.length
+      ? `${changed.length} pixel(s) change when the panel is hidden, worst ${worst} at ${changed[0]}`
+      : `${strip.width}x${strip.height}px unchanged, worst delta ${worst}`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -2204,8 +2447,9 @@ async function main() {
     // Light and dark of the same six large boards, at the widths a person
     // actually opens the catalogue on.
     for (const [width, height] of [
-      [1920, 1080],
       [1400, 900],
+      [1000, 900],
+      [900, 900],
       [393, 852],
     ]) {
       for (const theme of ["light", "dark"]) {
@@ -2217,6 +2461,11 @@ async function main() {
           BENTO_SHOTS,
         );
       }
+    }
+    // Both themes on a phone: the panel is clipped by the fold wrapper, so a
+    // shadow under it would be a band rather than a soft edge.
+    for (const theme of ["light", "dark"]) {
+      await measureGroupBarGap(page, shotFixture.base, 393, theme);
     }
     await page.close();
   } finally {
