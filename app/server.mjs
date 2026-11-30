@@ -685,6 +685,20 @@ async function recordHistory(id) {
   }
 }
 
+/**
+ * Keep the scene that is on disk right now, whatever the save counter says.
+ * A restore calls this first: the version it is about to replace has to stay
+ * recoverable even when the automatic every-N-saves snapshot is not due.
+ */
+async function snapshotNow(id) {
+  if (HISTORY_KEEP === 0) return false; // history is off: no tier to keep it in
+  const source = await sceneFile(id);
+  if (!source) return false;
+  const info = await stat(source).catch(() => null);
+  if (!info?.isFile() || info.size === 0) return false;
+  return changeSnapshot(id, await readFile(source));
+}
+
 function emptyScene() {
   return {
     type: "excalidraw",
@@ -1473,6 +1487,71 @@ async function apiHistoryFile(res, id, tier, name) {
   send(res, 200, scene, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
 }
 
+/*
+ * POST /api/boards/:id/history/restore { tier, name } — put one saved version
+ * back on the board and return it.
+ *
+ * The scene it replaces is snapshotted into the changes tier first, whether or
+ * not the every-N-saves counter is due: a restore that cannot be taken back is
+ * a trap. The chosen version then goes through the normal save path (per-board
+ * lock, history bookkeeping, atomic write), so both tiers keep describing the
+ * same board. Every tab gets the result over the websocket as a regular remote
+ * update — nobody has to reload.
+ *
+ * `tier` and `name` are matched against the patterns that produced the files,
+ * so a crafted name can never leave the tier directory.
+ */
+async function apiHistoryRestore(res, req, id) {
+  if (!(await boardExists(id))) return fail(res, 404, `board not found: ${id}`);
+  const raw = await readBody(req);
+  let payload;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    return fail(res, 400, "body is not valid JSON");
+  }
+  const tier = payload?.tier;
+  const name = payload?.name;
+  if (tier !== "changes" && tier !== "daily") {
+    return fail(res, 400, 'expected { tier: "changes" | "daily", name }');
+  }
+  const pattern = tier === "changes" ? CHANGE_RE : DAILY_RE;
+  if (typeof name !== "string" || !pattern.test(name)) return fail(res, 400, "invalid history snapshot name");
+
+  let scene;
+  try {
+    const packed = await readFile(join(tier === "changes" ? changesDir(id) : dailyDir(id), name));
+    scene = JSON.parse((await gunzipped(packed)).toString("utf8"));
+  } catch (error) {
+    if (error?.code === "ENOENT") return fail(res, 404, `history snapshot not found: ${name}`);
+    log("history restore read failed", id, name, error?.message);
+    return fail(res, 500, `history snapshot is corrupt: ${name}`);
+  }
+  if (scene?.type !== "excalidraw" || !Array.isArray(scene.elements)) {
+    return fail(res, 500, `history snapshot is not a scene: ${name}`);
+  }
+
+  try {
+    // a save still sitting in a socket's debounce belongs to the board being
+    // replaced: write it first so it lands in the pre-restore snapshot
+    await flushQueuedPersist(id);
+    await withBoardLock(id, async () => {
+      await snapshotNow(id);
+      await saveScene(id, scene);
+    });
+  } catch (error) {
+    log("history restore failed", id, name, error?.message);
+    return fail(res, 500, `could not restore history snapshot: ${name}`);
+  }
+
+  // the frame a live edit produces, minus a sender: every tab applies it the
+  // usual way. `restore` marks it as authoritative (replace, do not merge back).
+  broadcast(id, { type: "update", scene, restore: true });
+  scheduleGalleryRebuild();
+  log("history restore", id, tier, name, `${scene.elements.length} element(s)`);
+  json(res, 200, scene);
+}
+
 /* -------------------------------------------------------------------- live */
 
 /*
@@ -1553,6 +1632,30 @@ function queuePersist(id, scene, done) {
       for (const w of waiters) w(false);
     }
   }, 350);
+}
+
+/**
+ * Write the scene a socket still holds in the debounce, before something else
+ * replaces it. A restore that skipped this could be undone a moment later by a
+ * drag that was already in flight — and worse, the restore's own snapshot would
+ * describe a board nobody was looking at.
+ */
+async function flushQueuedPersist(id) {
+  const entry = saveQueue.get(id);
+  if (!entry || !entry.scene) return;
+  const payload = entry.scene;
+  const waiters = entry.waiters.splice(0);
+  entry.scene = null;
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.timer = 0;
+  saveQueue.delete(id);
+  try {
+    await withBoardLock(id, () => saveScene(id, payload));
+    for (const w of waiters) w(true);
+  } catch (error) {
+    log("ws save failed", id, error?.message);
+    for (const w of waiters) w(false);
+  }
 }
 
 const live = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY });
@@ -1698,6 +1801,15 @@ const server = createServer(async (req, res) => {
       const [, id, tier, name] = historyFileMatch;
       if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
       if (method === "GET") return await apiHistoryFile(res, id, tier, name);
+      return fail(res, 405, "method not allowed");
+    }
+
+    // POST /history/restore: its own route, POST only, next to the downloads
+    const restoreMatch = path.match(/^\/api\/boards\/([^/]+)\/history\/restore$/);
+    if (restoreMatch) {
+      const id = restoreMatch[1];
+      if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
+      if (method === "POST") return await apiHistoryRestore(res, req, id);
       return fail(res, 405, "method not allowed");
     }
 

@@ -705,7 +705,7 @@ async function openEditor(boardId = BOARD) {
     })()`);
     check(
       "the overflow menu lists the extra tools under its button",
-      menuBox.rows.join("|") === "เลเซอร์พอยต์|สร้างตาราง|ER diagram|แผนที่ย่อ|เลือกแบบบ่วง" &&
+      menuBox.rows.join("|") === "เลเซอร์พอยต์|สร้างตาราง|ER diagram|ประวัติ|แผนที่ย่อ|เลือกแบบบ่วง" &&
         menuBox.role === "menu" && menuBox.expanded === "true" && menuBox.inside && menuBox.under,
       JSON.stringify(menuBox),
     );
