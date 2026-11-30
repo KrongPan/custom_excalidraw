@@ -164,19 +164,24 @@ scripts/                # CLI สร้างตาราง, migrate, watch-pre
 gallery/scenes/<id>/
   scene.excalidraw               ← ไฟล์ที่ editor อ่าน/เขียน (JSON มาตรฐานของ Excalidraw)
   meta.json                      ← ชื่อ/คำอธิบาย/หมวด (ไม่มีก็ได้)
-  history/<เวลา ISO>.excalidraw  ← สำเนาก่อนถูกเขียนทับ
+  history/changes/<เวลา ISO>.excalidraw.gz  ← สำเนาก่อนถูกเขียนทับ (ทุก 30 ครั้งที่เซฟ)
+  history/daily/<วันที่>.excalidraw.gz      ← สำเนาสุดท้ายของแต่ละวัน (เก็บ 30 วัน)
 ```
 
-- ทุกครั้งที่บันทึก เซิร์ฟเวอร์ copy ไฟล์เดิมไป `history/` แล้วเขียนไฟล์ใหม่แบบ atomic (`.tmp-…` แล้ว rename)
-- เก็บ snapshot **100 ชุดล่าสุดต่อกระดาน** (`HISTORY_KEEP`) เกินแล้วลบเก่าสุดก่อน
+- ทุกครั้งที่บันทึก เซิร์ฟเวอร์เขียนไฟล์ใหม่แบบ atomic (`.tmp-…` แล้ว rename); ของเดิมถูกเก็บเป็น snapshot บีบอัด gzip ไว้ใน `history/`
+- `history/` มี 2 ชั้น: **changes** = snapshot ก่อนถูกเขียนทับ ทุกๆ `HISTORY_EVERY` ครั้งที่เซฟ (เริ่มต้น 30) เก็บ `HISTORY_KEEP` ชุดล่าสุด (50); **daily** = เซฟแรกของวันใหม่จะเก็บ scene ที่ถูกเขียนทับของ *วันก่อน* เป็น `daily/<วันที่นั้น>.excalidraw.gz` เก็บ `HISTORY_DAYS` วัน (30)
+- ตัวนับการเซฟอยู่ที่ `history/.counter` — รีสตาร์ตแล้วไม่เริ่มนับใหม่; snapshot ที่เนื้อหาเหมือนชุดล่าสุดของชั้นเดียวกันจะถูกข้าม (ไม่เขียนไฟล์ซ้ำ)
+- `HISTORY_KEEP=0` = ปิด history ทั้งหมด (ไม่เขียนอะไรใต้ `history/` เลย)
+- เซิร์ฟเวอร์ **แปลงไฟล์ history รุ่นแบนตอน start ครั้งเดียว** (รันซ้ำได้): ไฟล์ใหม่สุดของแต่ละวัน → `daily/` (ไม่เกิน `HISTORY_DAYS` วัน), ที่เหลือใหม่สุด → `changes/` (ไม่เกิน `HISTORY_KEEP` ชุด) แล้วลบไฟล์เดิมที่เหลือทิ้ง; ปิดด้วย `HISTORY_MIGRATE=0`; สรุปหนึ่งบรรทัดต่อกระดานลง log
+  (วันของแต่ละ snapshot ดูจาก **mtime ของไฟล์** — คัดลอกข้อมูลด้วย `ditto`/`cp -a` เสมอ ถ้าเครื่องมือทิ้ง mtime ทุกไฟล์จะกลายเป็นวันเดียวกันและ log จะเตือน)
 - หมวดหมู่เก็บรวมที่ `gallery/scenes/.groups.json` ไฟล์เดียว (ขึ้นต้นด้วยจุด จึงไม่ถูกนับเป็นกระดาน)
 - ไฟล์ดิบของทุกกระดานอยู่ที่ `/scenes/<id>.excalidraw` — ดาวน์โหลดจากการ์ดในหน้ารวมได้
 - สำรอง: `cp -a gallery/scenes ~/backups/scenes-$(date +%F)` ได้ทั้ง scene, meta และ history
-- กู้ snapshot: `cp gallery/scenes/<id>/history/<ไฟล์>.excalidraw gallery/scenes/<id>/scene.excalidraw`
+- กู้ snapshot: `gunzip -c gallery/scenes/<id>/history/changes/<ไฟล์>.excalidraw.gz > gallery/scenes/<id>/scene.excalidraw` (ของชั้น `daily/` ก็แบบเดียวกัน)
   (snapshot ถูกเก็บ**ก่อน**เขียนทับ จึงเป็นเนื้อหาของเซฟครั้งก่อนหน้า; ถ้าแอปเปิดอยู่ให้หยุดแก้ก่อนวางไฟล์)
 - **undo ในตัว Excalidraw ไม่ใช่ history ที่เก็บถาวร** — undo stack อยู่ในหน่วยความจำแท็บนั้น สิ่งที่คงอยู่คือ snapshot ข้างต้น
 
-`id` ต้องตรง `/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/`; static ป้องกัน traversal ด้วยการเช็ก path ให้อยู่ใน root และ `/scenes/…` เสิร์ฟเฉพาะ id ที่ผ่าน regex (ยิง `history/` ผ่าน HTTP ไม่ได้)
+`id` ต้องตรง `/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/`; static ป้องกัน traversal ด้วยการเช็ก path ให้อยู่ใน root และ `/scenes/…` เสิร์ฟเฉพาะ id ที่ผ่าน regex (ยิง `history/` ผ่าน HTTP ไม่ได้ ต้องอ่านผ่าน `/api/boards/:id/history/…`)
 
 ---
 
@@ -189,7 +194,9 @@ gallery/scenes/<id>/
 | POST | `/api/boards` | สร้างใหม่ body `{"name":"..."}` คืน `{id, scene}` |
 | GET | `/api/boards/:id` | scene เต็ม |
 | PUT | `/api/boards/:id` | เขียนทับ (validate `type === "excalidraw"`, `elements` เป็น array) |
-| GET | `/api/boards/:id/history` | `{id, keep, history:[{name,bytes,savedAt}]}` ใหม่สุดก่อน |
+| GET | `/api/boards/:id/history` | `{id, every, keep, days, changes:[{name,bytes,savedAt}], daily:[{name,date,bytes,savedAt}]}` ใหม่สุดก่อน — ไฟล์เป็น gzip |
+| GET | `/api/boards/:id/history/changes/:name` | เนื้อ scene ใน snapshot (แตก gzip ให้แล้ว); ชื่อผิดรูปแบบ 400, ไม่พบไฟล์ 404 |
+| GET | `/api/boards/:id/history/daily/:name` | เหมือนข้างบน แต่ของชั้น `daily` |
 | GET | `/api/boards/:id/meta` | `{id,title,subtitle,tags,groupId,groupIds}` — `title` ว่างแปลว่าใช้ `id`, `groupIds` เป็น array เสมอ (`[]` = ไม่มีหมวด) |
 | PATCH | `/api/boards/:id/meta` | เปลี่ยนชื่อ/หมวด — `{"title":"..."}`, `{"groupIds":["grp_a","grp_b"]}` (แทนทั้งลิสต์, `[]` = ล้าง, id ไม่มีจริง 404, เกิน 20 ตัว 400) หรือแบบเดิม `{"groupId":"grp_…"}` (แทนลิสต์ด้วยตัวเดียว, `""`/`null` = ล้าง) |
 | DELETE | `/api/boards/:id` | ลบทั้งโฟลเดอร์ + แจ้ง socket (`{type:"deleted"}`) |
@@ -210,7 +217,11 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 | `DATA_DIR` | `/data` | โฟลเดอร์กระดาน (mount จาก `gallery/scenes`) |
 | `GALLERY_DIR` | `/gallery` | catalog ที่ generate แล้ว (mount จาก `gallery/site`) |
 | `APP_DIR` | `/srv/dist` | ไฟล์ SPA ที่ build แล้ว |
-| `HISTORY_KEEP` | `100` | จำนวน snapshot ต่อกระดาน (`0` = ไม่เก็บ) |
+| `HISTORY_EVERY` | `30` | เก็บ change snapshot ทุกกี่ครั้งที่เซฟ (`1` = ทุกครั้ง) |
+| `HISTORY_KEEP` | `50` | จำนวน change snapshot ต่อกระดาน (`0` = ปิด history ทั้งหมด) |
+| `HISTORY_DAYS` | `30` | จำนวนวันของ daily snapshot (`0` = ไม่เก็บ daily) |
+| `HISTORY_MIGRATE` | `1` | `0` = ไม่แปลงไฟล์ history รุ่นแบนตอน start |
+| `TZ` | `Asia/Bangkok` | เขตเวลาที่ใช้แบ่ง "วัน" ของ daily snapshot (ตาม environment ของ container) |
 | `BUILD_COMMIT` | `dev` | commit ของ build ที่ตอบอยู่ — ส่งเข้ามาตอน `docker compose build` และอ่านได้ที่ `/api/health` |
 | `BUILD_DATE` | `dev` | วันที่ build ในรูปแบบเดียวกัน, โผล่ที่ `/api/health` |
 | `MAX_BODY` | `32MB` | เพดาน payload ตอน PUT และข้อความ WebSocket |
@@ -226,7 +237,8 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 ทุกตัวสตาร์ทเซิร์ฟเวอร์ชั่วคราวใน temp เอง ไม่แตะ `gallery/scenes` ของจริง:
 
 ```bash
-node scripts/test-board-storage.mjs    # โฟลเดอร์ต่อกระดาน, history, meta, DELETE
+node scripts/test-board-storage.mjs    # โฟลเดอร์ต่อกระดาน, history (changes/daily), meta, DELETE
+node scripts/test-history.mjs          # history 2 ชั้น: ทุก 30 เซฟ, daily ต่อวัน, prune, counter, migrate ไฟล์เก่า, traversal
 node scripts/test-board-meta.mjs       # เปลี่ยนชื่อ/คำอธิบาย + broadcast
 node scripts/test-board-presence.mjs   # presence, sid ซ้ำ, heartbeat, relay เฟรม pointer/เลเซอร์
 node scripts/test-preview-watcher.mjs  # พรีวิว render ครั้งแรก, แก้ scene แล้ว render ใหม่, stamp ตาม scene
