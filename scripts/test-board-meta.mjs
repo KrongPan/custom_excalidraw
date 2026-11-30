@@ -120,6 +120,8 @@ try {
     await sleep(100);
   }
   if (!up) throw new Error(`server did not start:\n${logs.join("")}`);
+  // every board is filed somewhere: the first boot created the default room
+  const defaultRoom = (await api("/api/rooms")).body.rooms[0]?.id || "";
 
   process.stdout.write(`meta API tests — ${base}, DATA_DIR=${dataDir}\n`);
 
@@ -139,7 +141,7 @@ try {
   await step("GET meta falls back to the board id", async () => {
     const res = await api(`/api/boards/${id}/meta`);
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body, { id, title: id, subtitle: "", tags: [], groupId: null, groupIds: [] });
+    assert.deepEqual(res.body, { id, title: id, subtitle: "", tags: [], groupId: null, groupIds: [], roomId: defaultRoom });
   });
 
   await step("PATCH meta trims the title and persists the sidecar", async () => {
@@ -147,7 +149,7 @@ try {
     assert.equal(res.status, 200);
     assert.equal(res.body.title, "Test board");
     const saved = JSON.parse(await readFile(join(dataDir, id, "meta.json"), "utf8"));
-    assert.deepEqual(saved, { title: "Test board" });
+    assert.deepEqual(saved, { title: "Test board", roomId: defaultRoom });
   });
 
   await step("GET /api/boards reports the new title", async () => {
@@ -165,25 +167,45 @@ try {
     );
     const res = await patchJson(id, { title: "Renamed" });
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body, { id, title: "Renamed", subtitle: "คำอธิบาย", tags: ["a", "b"], groupId: null, groupIds: [] });
+    assert.deepEqual(res.body, {
+      id,
+      title: "Renamed",
+      subtitle: "คำอธิบาย",
+      tags: ["a", "b"],
+      groupId: null,
+      groupIds: [],
+      roomId: defaultRoom,
+    });
     const saved = JSON.parse(await readFile(join(dataDir, id, "meta.json"), "utf8"));
-    assert.deepEqual(saved, { title: "Renamed", subtitle: "คำอธิบาย", tags: ["a", "b"] });
+    // the hand-written sidecar above lost its roomId; the patch puts back the
+    // room the board is read as, so it cannot drift into the default room
+    assert.deepEqual(saved, { title: "Renamed", subtitle: "คำอธิบาย", tags: ["a", "b"], roomId: defaultRoom });
   });
 
   await step("a blank title clears the custom name (extras keep the sidecar)", async () => {
     const res = await patchJson(id, { title: "   " });
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body, { id, title: id, subtitle: "คำอธิบาย", tags: ["a", "b"], groupId: null, groupIds: [] });
+    assert.deepEqual(res.body, {
+      id,
+      title: id,
+      subtitle: "คำอธิบาย",
+      tags: ["a", "b"],
+      groupId: null,
+      groupIds: [],
+      roomId: defaultRoom,
+    });
     const saved = JSON.parse(await readFile(join(dataDir, id, "meta.json"), "utf8"));
-    assert.deepEqual(saved, { subtitle: "คำอธิบาย", tags: ["a", "b"] });
+    assert.deepEqual(saved, { subtitle: "คำอธิบาย", tags: ["a", "b"], roomId: defaultRoom });
   });
 
-  await step("a blank title removes an otherwise empty sidecar", async () => {
+  await step("a blank title drops everything but the room", async () => {
     await writeFile(join(dataDir, id, "meta.json"), `${JSON.stringify({ title: "Only" }, null, 2)}\n`);
     const res = await patchJson(id, { title: "" });
     assert.equal(res.status, 200);
     assert.equal(res.body.title, id);
-    await assert.rejects(stat(join(dataDir, id, "meta.json")), "sidecar should be gone");
+    // title, subtitle, tags and groups are optional; the room is not, so the
+    // sidecar stays (holding nothing else) instead of disappearing
+    assert.deepEqual(JSON.parse(await readFile(join(dataDir, id, "meta.json"), "utf8")), { roomId: defaultRoom });
   });
 
   await step("121 code points → 400, 120 → 200", async () => {
@@ -248,6 +270,7 @@ try {
       tags: [],
       groupId: null,
       groupIds: [],
+      roomId: defaultRoom,
     });
     assert.ok(messages.includes("meta"));
   });

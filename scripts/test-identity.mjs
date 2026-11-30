@@ -234,6 +234,8 @@ try {
   process.stdout.write(`identity tests — none mode, DATA_DIR=${anon.dataDir}\n`);
 
   let anonId = null;
+  // the room the first boot files everything in: no identity, so no filter
+  const anonRoom = (await api(anon.base, "/api/rooms")).body.rooms[0].id;
 
   await step("none — /api/me answers {anonymous:true}, even with spoofed headers", async () => {
     assert.deepEqual(await meOf(anon.base), { anonymous: true });
@@ -251,7 +253,16 @@ try {
     const group = await api(anon.base, "/api/groups", json("POST", { name: "ทีมดีไซน์" }));
     assert.equal(group.status, 201);
     const listed = await api(anon.base, "/api/groups");
-    assert.deepEqual(Object.keys(listed.body.groups[0]), ["id", "name", "color", "createdAt", "updatedAt", "count"]);
+    assert.deepEqual(Object.keys(listed.body.groups[0]), [
+      "id",
+      "name",
+      "color",
+      "roomId",
+      "createdAt",
+      "updatedAt",
+      "count",
+    ]);
+    assert.equal(listed.body.groups[0].roomId, anonRoom);
     const history = await api(anon.base, `/api/boards/${encodeURIComponent(anonId)}/history`);
     assert.equal(history.status, 200);
     assert.equal(history.body.changes.length, 2);
@@ -260,10 +271,11 @@ try {
 
   await step("none — no identity means no actor keys were written anywhere", async () => {
     const meta = await readMeta(anon.dataDir, anonId);
-    assert.deepEqual(meta, { title: "ไม่มีชื่อ" });
+    // the room is not an actor: it is written for every board, signed or not
+    assert.deepEqual(meta, { title: "ไม่มีชื่อ", roomId: anonRoom });
     const groups = JSON.parse(await readFile(join(anon.dataDir, ".groups.json"), "utf8"));
     assert.deepEqual(groups.groups.map((group) => Object.keys(group).sort()), [
-      ["color", "createdAt", "id", "name", "updatedAt"],
+      ["color", "createdAt", "id", "name", "roomId", "updatedAt"],
     ]);
     const index = JSON.parse(await readFile(join(anon.dataDir, anonId, "history", "index.json"), "utf8"));
     for (const entry of Object.values(index.files)) assert.equal(entry.by, null);
@@ -282,10 +294,16 @@ try {
       tags: ["a"],
       groupId: null,
       groupIds: [],
+      roomId: anonRoom,
     });
     assert.equal((await api(anon.base, `/api/boards/${encodeURIComponent(anonId)}`, json("PUT", sceneOf(3)))).status, 200);
     assert.equal((await api(anon.base, `/api/boards/${encodeURIComponent(anonId)}/meta`, json("PATCH", { title: "เปลี่ยนชื่อ" }))).status, 200);
-    assert.deepEqual(await readMeta(anon.dataDir, anonId), { title: "เปลี่ยนชื่อ", subtitle: "คำอธิบาย", tags: ["a"] });
+    assert.deepEqual(await readMeta(anon.dataDir, anonId), {
+      title: "เปลี่ยนชื่อ",
+      subtitle: "คำอธิบาย",
+      tags: ["a"],
+      roomId: anonRoom,
+    });
   });
 
   await step("none — the editor's own name becomes a soft actor, never an identity", async () => {
@@ -419,11 +437,15 @@ try {
     assert.match(untrusted.text(), /headers from 10\.9\.9\.9/);
   });
 
-  await step("untrusted — a write records no actor and creates no meta.json", async () => {
+  await step("untrusted — a write records no actor and writes no actor keys", async () => {
     const created = await api(untrusted.base, "/api/boards", json("POST", {}, om));
     assert.equal(created.status, 201);
     await api(untrusted.base, `/api/boards/${encodeURIComponent(created.body.id)}`, json("PUT", sceneOf(1), om));
-    assert.equal(await metaExists(untrusted.dataDir, created.body.id), false);
+    // the sidecar exists for the room alone: a board with no room has none
+    const untrustedRoom = (await api(untrusted.base, "/api/rooms")).body.rooms[0].id;
+    assert.deepEqual(JSON.parse(await readFile(join(untrusted.dataDir, created.body.id, "meta.json"), "utf8")), {
+      roomId: untrustedRoom,
+    });
     const history = await api(untrusted.base, `/api/boards/${encodeURIComponent(created.body.id)}/history`);
     assert.equal(history.body.changes[0].by, null);
   });

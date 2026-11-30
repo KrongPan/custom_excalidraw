@@ -197,6 +197,8 @@ try {
   server = await startServer(dataDir, { HISTORY_EVERY: "1" });
   const { base } = server;
   process.stdout.write(`storage tests — ${base}, DATA_DIR=${dataDir}\n`);
+  // the first boot files everything it finds in the default room
+  const defaultRoom = (await (await fetch(`${base}/api/rooms`)).json()).rooms[0]?.id || "";
 
   let id = null;
 
@@ -253,7 +255,7 @@ try {
     assert.equal(res.status, 200);
     assert.equal(res.body.title, "โครงสร้างใหม่");
     const saved = JSON.parse(await readFile(join(dataDir, id, "meta.json"), "utf8"));
-    assert.deepEqual(saved, { title: "โครงสร้างใหม่" });
+    assert.deepEqual(saved, { title: "โครงสร้างใหม่", roomId: defaultRoom });
     const read = await api(base, `/api/boards/${id}/meta`);
     assert.equal(read.body.title, "โครงสร้างใหม่");
     const list = await api(base, "/api/boards");
