@@ -1614,6 +1614,21 @@ code {
   outline-offset: 1px;
 }
 
+.history-row-main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.history-row-by {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .history-row-label {
   min-width: 0;
   overflow: hidden;

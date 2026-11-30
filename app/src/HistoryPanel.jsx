@@ -420,7 +420,12 @@ export default function HistoryPanel({ open, boardId, onClose, onRestore, onRest
                                 setSelected({ tier: section.tier, name: entry.name, bytes: entry.bytes, savedAt: entry.savedAt, date: entry.date });
                               }}
                             >
-                              <span className="history-row-label">{rowLabel(section.tier, entry, today)}</span>
+                              <span className="history-row-main">
+                                <span className="history-row-label">{rowLabel(section.tier, entry, today)}</span>
+                                {entry.by?.name ? (
+                                  <span className="history-row-by">โดย {entry.by.name}</span>
+                                ) : null}
+                              </span>
                               <span className="history-row-size">{sizeLabel(entry.bytes)}</span>
                               <span className="history-row-go" aria-hidden="true">
                                 <IconArrow />

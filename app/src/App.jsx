@@ -342,6 +342,35 @@ function guestName() {
   }
 }
 
+/**
+ * Who this tab is, according to the server. With the default AUTH_MODE=none the
+ * answer is `{ anonymous: true }`, so the editor keeps its self-chosen guest
+ * name; once a real identity is configured the server's name wins everywhere and
+ * the guest name is never sent again. `settled` flips once, either way, so the
+ * live connection can wait for it instead of announcing a name it will replace.
+ */
+function useMe() {
+  const [state, setState] = useState({ user: null, settled: false });
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      let user = null;
+      try {
+        const res = await fetch("/api/me", { signal: AbortSignal.timeout(FETCH_TIMEOUT) });
+        const data = res.ok ? await res.json() : null;
+        if (data && !data.anonymous && (data.name || data.id)) user = data;
+      } catch {
+        /* an old server without /api/me just looks anonymous */
+      }
+      if (alive) setState({ user, settled: true });
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return state;
+}
+
 const TAB_SID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 /**
@@ -447,6 +476,22 @@ export default function App() {
   const [laserOn, setLaserOn] = useState(false);
   // "saved" | "saving" | "error": the pill in the top-right corner tells the board's save state
   const [saveState, setSaveState] = useState({ kind: "saved", at: 0 });
+  // a signed-in user is named by the server; everyone else keeps the guest name
+  // this browser remembers (and may still choose to change later)
+  const { user: me, settled: meSettled } = useMe();
+  const [guest] = useState(() => guestName());
+  const displayName = me?.name || guest;
+  // The soft name rides along with writes as a header, percent-encoded: header
+  // values are Latin-1, so a Thai name would otherwise be mangled or rejected.
+  // The ref keeps this callback stable so the boot effect never re-runs on it.
+  const displayNameRef = useRef(displayName);
+  useEffect(() => {
+    displayNameRef.current = displayName;
+  }, [displayName]);
+  const actorHeaders = useCallback(
+    () => (displayNameRef.current ? { "x-boards-name": encodeURIComponent(displayNameRef.current) } : {}),
+    [],
+  );
   const [historyOpen, setHistoryOpen] = useState(false);
   const [toast, setToast] = useState(null); // { text, at } — brief confirmation over the canvas
   // the html element carries the theme so the page chrome and the canvas agree
@@ -516,7 +561,7 @@ export default function App() {
       if (window.location.pathname === "/new") {
         const res = await fetch("/api/boards", {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", ...actorHeaders() },
           body: "{}",
           signal: AbortSignal.timeout(FETCH_TIMEOUT),
         });
@@ -767,7 +812,7 @@ export default function App() {
     try {
       const res = await fetch(`/api/boards/${encodeURIComponent(boardId)}`, {
         method: "PUT",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...actorHeaders() },
         body,
         signal: AbortSignal.timeout(FETCH_TIMEOUT),
       });
@@ -779,7 +824,7 @@ export default function App() {
       console.error("[save]", error);
       setSaveState({ kind: "error", at: Date.now() });
     }
-  }, [boardId]);
+  }, [boardId, actorHeaders]);
 
   const flush = useCallback(() => {
     const ws = wsRef.current;
@@ -1376,7 +1421,9 @@ export default function App() {
   }, [forgetResizeDrag, queueSave]);
 
   useEffect(() => {
-    if (phase !== "ready" || !boardId) return undefined;
+    // the socket introduces this tab by name, so it waits the one local request
+    // it takes to learn whether a real name exists
+    if (phase !== "ready" || !boardId || !meSettled) return undefined;
 
     let closed = false;
     let retry = 0;
@@ -1402,7 +1449,7 @@ export default function App() {
         }
       }
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const url = `${proto}//${window.location.host}/ws/board/${encodeURIComponent(boardId)}?name=${encodeURIComponent(guestName())}&sid=${encodeURIComponent(sidRef.current)}`;
+      const url = `${proto}//${window.location.host}/ws/board/${encodeURIComponent(boardId)}?name=${encodeURIComponent(displayName)}&sid=${encodeURIComponent(sidRef.current)}`;
       let ws;
       try {
         ws = new WebSocket(url);
@@ -1528,7 +1575,7 @@ export default function App() {
       wsRef.current = null;
       if (ws) ws.close();
     };
-  }, [phase, boardId, applyRemote, saveOverHttp, pruneCollaborators, flushCollaborators]);
+  }, [phase, boardId, meSettled, displayName, applyRemote, saveOverHttp, pruneCollaborators, flushCollaborators]);
 
   /* grouped cells: a double-click isolates the cell inside the group instead of
      typing, so follow it with an Enter to start editing the bound text. */

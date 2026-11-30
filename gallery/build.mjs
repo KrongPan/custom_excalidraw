@@ -101,6 +101,16 @@ function formatDate(ms) {
   return `${d.getDate()} ${THAI_MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 }
 
+/**
+ * Hover title of a card's meta line: when the board last changed, and — once
+ * someone's name is on that save — who it was. Boards that predate actors and
+ * anonymous ones keep the plain date.
+ */
+function metaTooltip(entry) {
+  const when = formatDate(entry.updated);
+  return entry.updatedBy ? `${when} · แก้ล่าสุดโดย ${entry.updatedBy}` : when;
+}
+
 function formatBytes(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
@@ -417,7 +427,7 @@ function renderPage(entries, generatedAt) {
         <div class="body">
           <h2><a class="title-link" href="${href}">${escapeHtml(entry.title)}</a></h2>
           ${entry.subtitle ? `<p class="sub">${escapeHtml(entry.subtitle)}</p>` : ""}
-          <p class="meta" title="${escapeHtml(formatDate(entry.updated))}">${escapeHtml(bits.join(" · "))}</p>
+          <p class="meta" title="${escapeHtml(metaTooltip(entry))}">${escapeHtml(bits.join(" · "))}</p>
           <div class="group-pick" hidden>
             <button type="button" class="card-group" data-slug="${escapeHtml(
               entry.slug,
@@ -3343,6 +3353,8 @@ async function main() {
         size: info.size,
         sizeLabel: formatBytes(info.size),
         updated: info.updated,
+        // who saved last, when meta.json remembers it (null for anonymous saves)
+        updatedBy: typeof scene.meta.updatedBy?.name === "string" ? scene.meta.updatedBy.name : null,
         thumb,
         mtime: Math.round(statSync(scene.path).mtimeMs),
       };
