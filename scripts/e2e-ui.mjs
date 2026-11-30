@@ -1969,8 +1969,8 @@ async function openEditor(boardId = BOARD) {
     const live2 = await cdp.evaluate(`document.querySelector(".presence")?.textContent?.trim()`);
     check("presence stays at one peer after reload", /1\s*คน/.test(live1) && /1\s*คน/.test(live2), `${live1} -> ${live2}`);
 
-    // Another client sends a sticky-like text and a pasted image over the board
-    // socket. The image binary lives in `files`, outside the element list; if we
+    // Another client sends text bound to a rectangle and a pasted image over the
+    // board socket. The image binary lives in `files`, outside the element list; if we
     // only merge elements the receiver shows a blank image and loses the file.
     const sender = new WebSocket(`${BASE.replace(/^http/, "ws")}/ws/board/${BOARD}?sid=e2e-sender-1&name=Sender`);
     await new Promise((resolve, reject) => {
@@ -1979,8 +1979,8 @@ async function openEditor(boardId = BOARD) {
     });
     const before = (await api(`/api/boards/${BOARD}`)).body;
     const stamp = Date.now();
-    const stickyRect = {
-      id: "e2e-sticky-rect",
+    const remoteRect = {
+      id: "e2e-remote-rect",
       type: "rectangle",
       x: 40,
       y: 320,
@@ -2001,13 +2001,13 @@ async function openEditor(boardId = BOARD) {
       version: 1,
       versionNonce: 21,
       isDeleted: false,
-      boundElements: [{ type: "text", id: "e2e-sticky-text" }],
+      boundElements: [{ type: "text", id: "e2e-remote-text" }],
       updated: stamp,
       link: null,
       locked: false,
     };
-    const stickyText = {
-      id: "e2e-sticky-text",
+    const remoteText = {
+      id: "e2e-remote-text",
       type: "text",
       x: 60,
       y: 345,
@@ -2037,7 +2037,7 @@ async function openEditor(boardId = BOARD) {
       fontFamily: 1,
       textAlign: "left",
       verticalAlign: "top",
-      containerId: "e2e-sticky-rect",
+      containerId: "e2e-remote-rect",
       originalText: "สวัสดีจากอีกเครื่อง",
       lineHeight: 1.25,
       baseline: 18,
@@ -2084,7 +2084,7 @@ async function openEditor(boardId = BOARD) {
       type: "update",
       scene: {
         ...before,
-        elements: [...(before.elements || []), stickyRect, stickyText, image],
+        elements: [...(before.elements || []), remoteRect, remoteText, image],
         files: { ...(before.files || {}), [imageFile.id]: imageFile },
       },
     }));
@@ -2097,12 +2097,12 @@ async function openEditor(boardId = BOARD) {
       const els = api.getSceneElements();
       const files = api.getFiles() || {};
       return {
-        sticky: els.some((el) => el.id === "e2e-sticky-text" && el.text === "สวัสดีจากอีกเครื่อง"),
+        text: els.some((el) => el.id === "e2e-remote-text" && el.text === "สวัสดีจากอีกเครื่อง"),
         image: els.some((el) => el.id === "e2e-remote-image" && el.fileId === "e2e-remote-file"),
         file: Boolean(files["e2e-remote-file"]?.dataURL),
       };
     })()`);
-    check("realtime receives a sticky note from another client", remote.sticky, JSON.stringify(remote));
+    check("realtime receives bound text from another client", remote.text, JSON.stringify(remote));
     check("realtime receives a pasted image with its file", remote.image && remote.file, JSON.stringify(remote));
     sender.close();
 

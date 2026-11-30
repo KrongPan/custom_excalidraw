@@ -19,6 +19,7 @@ import {
   wordUnits,
   wrapLine,
   wrapText,
+  wrapThaiTexts,
 } from "../app/src/thaiWrap.js";
 
 const fails = [];
@@ -221,6 +222,54 @@ check("a wider line means fewer lines, a narrower one more", () => {
   const middle = wrapLine(SENTENCE, 168, measure).length;
   const narrow = wrapLine(SENTENCE, 90, measure).length;
   assert.ok(wide <= middle && middle <= narrow, `${wide} / ${middle} / ${narrow}`);
+});
+
+/* The repair reads the wrap box off the text element, so these fixtures only
+   need the fields it looks at. */
+const textElement = (extra) => ({
+  id: "t",
+  type: "text",
+  width: 250,
+  height: 25,
+  fontSize: 20,
+  lineHeight: 1.25,
+  fontFamily: 1,
+  text: SENTENCE,
+  originalText: SENTENCE,
+  isDeleted: false,
+  ...extra,
+});
+
+check("a rectangle's bound text wraps inside its stored box", () => {
+  const elements = [
+    { id: "r", type: "rectangle", width: 300, isDeleted: false },
+    textElement({ id: "t", containerId: "r", width: 250 }),
+  ];
+  const out = wrapThaiTexts(elements, measure);
+  assert.ok(out);
+  const wrapped = out[1];
+  assert.equal(wrapped.originalText, SENTENCE);
+  assert.notEqual(wrapped.text, SENTENCE);
+  for (const line of wrapped.text.split("\n")) assert.ok(measure(line) <= 250.5, line);
+  assert.equal(wrapped.height, wrapped.text.split("\n").length * 20 * 1.25);
+  assert.equal(elements[1].text, SENTENCE, "the input is not mutated");
+  assert.equal(wrapThaiTexts(out, measure), null, "wrapping again finds nothing");
+});
+
+check("a fixed-width free text wraps at its own width", () => {
+  const out = wrapThaiTexts([textElement({ id: "f", width: 200, autoResize: false })], measure);
+  assert.ok(out);
+  assert.notEqual(out[0].text, SENTENCE);
+  for (const line of out[0].text.split("\n")) assert.ok(measure(line) <= 200.5, line);
+});
+
+check("growing free text, an ellipse's bound text and a deleted box are left alone", () => {
+  const growing = textElement({ id: "a", width: 900 });
+  const ellipse = { id: "e", type: "ellipse", width: 300, isDeleted: false };
+  const inside = textElement({ id: "et", containerId: "e", width: 145 });
+  const gone = { id: "g", type: "rectangle", width: 260, isDeleted: true };
+  const orphan = textElement({ id: "o", containerId: "g", width: 250 });
+  assert.equal(wrapThaiTexts([growing, ellipse, inside, gone, orphan], measure), null);
 });
 
 check("fontStringFor matches the shorthand Excalidraw measures with", () => {

@@ -175,3 +175,58 @@ export function createMeasure() {
     return ctx.measureText(String(value ?? "")).width;
   };
 }
+
+const round = (n) => Math.round(n * 100) / 100;
+
+/* Which width Excalidraw wraps a text element at, or null when it decides by
+   itself: text bound to a rectangle wraps inside its own text box (Excalidraw
+   stores that box as container width minus its padding), and a fixed-width free
+   text (autoResize false) wraps at its own box. An ellipse or a diamond halves
+   its bound text width, and free text that grows by itself has no wrap at all,
+   so those are left to Excalidraw. Reading the text's own width rather than the
+   container's keeps an older board that has its own padding where it was. */
+function wrapTarget(element, byId) {
+  if (element.type !== "text") return null;
+  if (element.isDeleted || !(element.width > 0)) return null;
+  if (element.containerId) {
+    const container = byId.get(element.containerId);
+    if (!container || container.isDeleted || container.type !== "rectangle") return null;
+  } else if (element.autoResize !== false) {
+    return null;
+  }
+  return round(element.width);
+}
+
+/**
+ * Rewrap text bound to a rectangle and fixed-width free text so Thai lines end
+ * at word boundaries and no line runs past the space available. Every other
+ * shape is left alone.
+ *
+ * Only `text` changes (plus the height that follows from the new line count),
+ * and only when our wrap differs from what is stored, so one edit costs one
+ * repair and an idle board keeps returning null. `originalText` is never
+ * touched, and the wrapped text is a fixed point, so there is no save loop.
+ */
+export function wrapThaiTexts(elements, measure) {
+  if (typeof measure !== "function") return null;
+  const byId = new Map();
+  for (const element of elements) byId.set(element.id, element);
+  let out = null;
+  for (let i = 0; i < elements.length; i += 1) {
+    const text = elements[i];
+    const maxWidth = wrapTarget(text, byId);
+    if (!maxWidth || !(maxWidth > 0)) continue;
+    const source = text.originalText || text.text;
+    if (!source) continue;
+    const font = fontStringFor(text);
+    const wrapped = wrapText(source, maxWidth, (value) => measure(value, font));
+    if (text.text === wrapped) continue;
+    out = out ?? elements.slice();
+    out[i] = {
+      ...text,
+      text: wrapped,
+      height: round(wrapped.split("\n").length * text.fontSize * text.lineHeight),
+    };
+  }
+  return out;
+}
