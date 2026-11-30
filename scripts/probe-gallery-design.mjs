@@ -29,6 +29,10 @@
  *   - the toast is a polite live region and errors stay up about 4s
  *   - a failing or short /api/boards answer keeps the built cards and shows a
  *     retryable banner instead of emptying the grid
+ *   - bento: at 1, 2, 3, 5, 6, 7 and 12 boards (every one large, and a mixed
+ *     catalogue in two group sections) each row fills the grid width at
+ *     1920x1080, 1400x900, 1180x800, 900x900 and 393x852, tiles keep a
+ *     sensible shape and the page never scrolls sideways
  */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -47,6 +51,7 @@ const CHROME =
 const KEEP = process.argv.includes("--keep");
 const TMP_ROOT = path.join(os.tmpdir(), `gallery-design-${process.pid}`);
 const SHOTS = "/tmp/fix-design";
+const BENTO_SHOTS = "/tmp/fix-bento";
 
 const GROUPS = [
   { id: "grp_aaaaaaaa", name: "งาน", color: "violet" },
@@ -199,9 +204,9 @@ async function seedEmpty(dataDir) {
   );
 }
 
-async function buildSite(dataDir, siteDir) {
+async function buildSite(dataDir, siteDir, args = []) {
   await mkdir(siteDir, { recursive: true });
-  const result = await run(process.execPath, [BUILD], {
+  const result = await run(process.execPath, [BUILD, ...args], {
     env: { ...process.env, SCENES_DIR: dataDir, SITE_DIR: siteDir },
   });
   if (result.code !== 0 || !existsSync(path.join(siteDir, "index.html"))) {
@@ -438,10 +443,10 @@ async function newPage(cdp, url) {
       await page.eval(`window.scrollTo(0, ${Math.max(0, Math.round(y))})`);
       await sleep(120);
     },
-    async shot(name) {
+    async shot(name, dir = SHOTS) {
       const { data } = await send("Page.captureScreenshot", { format: "png" });
-      await mkdir(SHOTS, { recursive: true });
-      const file = path.join(SHOTS, `${name}.png`);
+      await mkdir(dir, { recursive: true });
+      const file = path.join(dir, `${name}.png`);
       await writeFile(file, Buffer.from(data, "base64"));
       return file;
     },
@@ -1347,6 +1352,264 @@ async function measureZeroBoards(page, emptyBase, base) {
 }
 
 // ---------------------------------------------------------------------------
+// Bento layout: one throwaway catalogue per board count and weight mix, so the
+// grid is measured on every count the catalogue can actually show.
+// ---------------------------------------------------------------------------
+
+const BENTO_COUNTS = [1, 2, 3, 5, 6, 7, 12];
+const BENTO_VIEWPORTS = [
+  { width: 1920, height: 1080, name: "1920x1080", desktop: true },
+  { width: 1400, height: 900, name: "1400x900", desktop: true },
+  { width: 1180, height: 800, name: "1180x800", desktop: true },
+  { width: 900, height: 900, name: "900x900", desktop: true },
+  { width: 393, height: 852, name: "393x852", desktop: false },
+];
+
+// [elements, canvas width, canvas height], one entry per board, cycling. The
+// sizes cover every shape the weights know: small, wide, tall and large.
+const BENTO_SHAPES = [
+  [2, 800, 600],
+  [9, 1600, 700],
+  [26, 1200, 620],
+  [12, 500, 900],
+  [58, 980, 540],
+  [77, 1600, 1000],
+  [3, 860, 680],
+  [19, 700, 420],
+  [44, 1000, 900],
+  [63, 1300, 700],
+  [5, 1200, 1000],
+  [91, 1500, 1100],
+];
+
+const BENTO_MIXES = [
+  {
+    key: "large",
+    label: "all-large",
+    // one group, so one grid: every row of it was short before the fix
+    sections: 1,
+    shape: (index) => [70 + index, 1600, 1000],
+  },
+  {
+    key: "mixed",
+    label: "mixed",
+    // two groups, so two grids that have to fill the page independently
+    sections: 2,
+    shape: (index) => BENTO_SHAPES[index % BENTO_SHAPES.length],
+  },
+];
+
+function bentoScene(count, width, height) {
+  const columns = Math.max(1, Math.round(Math.sqrt((count * width) / Math.max(1, height))));
+  const rows = Math.ceil(count / columns);
+  const cellWidth = width / columns;
+  const cellHeight = height / rows;
+  const elements = [];
+  for (let index = 0; index < count; index += 1) {
+    const x = (index % columns) * cellWidth;
+    const y = Math.floor(index / columns) * cellHeight;
+    elements.push(
+      rect(
+        `r${index}`,
+        Math.round(x + 6),
+        Math.round(y + 6),
+        Math.max(8, Math.round(cellWidth - 12)),
+        Math.max(8, Math.round(cellHeight - 12)),
+      ),
+    );
+  }
+  return {
+    type: "excalidraw",
+    version: 2,
+    source: "scripts/probe-gallery-design.mjs",
+    elements,
+    appState: { viewBackgroundColor: "#ffffff" },
+    files: {},
+  };
+}
+
+async function seedBento(dataDir, mix, count) {
+  await mkdir(dataDir, { recursive: true });
+  const groups = GROUPS.slice(0, mix.sections);
+  await writeFile(
+    path.join(dataDir, ".groups.json"),
+    JSON.stringify({ version: 1, groups }, null, 2),
+  );
+  const now = Date.now();
+  for (let index = 0; index < count; index += 1) {
+    const [elements, width, height] = mix.shape(index);
+    const id = `bento-${mix.key}-${count}-${String(index).padStart(2, "0")}`;
+    const dir = path.join(dataDir, id);
+    await mkdir(dir, { recursive: true });
+    const scenePath = path.join(dir, "scene.excalidraw");
+    await writeFile(scenePath, JSON.stringify(bentoScene(elements, width, height)));
+    const group = groups.length ? groups[index % groups.length] : null;
+    await writeFile(
+      path.join(dir, "meta.json"),
+      JSON.stringify({
+        title: `กระดาน ${index + 1}`,
+        subtitle: "",
+        tags: ["bento"],
+        groupIds: group ? [group.id] : [],
+        groupId: group ? group.id : null,
+      }),
+    );
+    const stamp = new Date(now - index * 3600000);
+    await utimes(scenePath, stamp, stamp).catch(() => {});
+  }
+}
+
+// Page side: every visible card, grouped into the row it sits on. A row is
+// "full" when its last card's right edge is the grid's right edge and no gap
+// inside it is wider than a column gap.
+const BENTO_MEASURE = `(() => {
+  const round = (value) => Math.round(value * 100) / 100;
+  const boards = document.getElementById("boards");
+  const grids = boards ? [...boards.querySelectorAll(".grid")] : [];
+  return {
+    view: document.body.dataset.view || "",
+    scrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth,
+    sections: grids.map((grid) => {
+      const style = getComputedStyle(grid);
+      const rect = grid.getBoundingClientRect();
+      const padLeft = parseFloat(style.paddingLeft) || 0;
+      const padRight = parseFloat(style.paddingRight) || 0;
+      const gap = parseFloat(style.columnGap) || 0;
+      const start = rect.left + padLeft;
+      const end = rect.right - padRight;
+      const cards = [...grid.querySelectorAll(".card")].filter(
+        (card) => !card.hidden && card.getClientRects().length > 0,
+      );
+      const rows = new Map();
+      for (const card of cards) {
+        const box = card.getBoundingClientRect();
+        const key = Math.round(box.top);
+        if (!rows.has(key)) rows.set(key, []);
+        rows.get(key).push({
+          left: box.left,
+          right: box.right,
+          width: box.width,
+          height: box.height,
+          tile: card.dataset.tile || "",
+        });
+      }
+      const bands = [...rows.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map((entry) => {
+          const list = entry[1].slice().sort((a, b) => a.left - b.left);
+          let holes = 0;
+          for (let i = 1; i < list.length; i += 1) {
+            if (list[i].left - list[i - 1].right > gap + 1) holes += 1;
+          }
+          return {
+            top: round(entry[0] - rect.top),
+            tiles: list.length,
+            from: round(list[0].left - start),
+            to: round(list[list.length - 1].right - start),
+            holes,
+            widest: round(Math.max(...list.map((card) => card.width))),
+            narrowest: round(Math.min(...list.map((card) => card.width))),
+            flattest: round(
+              Math.max(...list.map((card) => card.width / Math.max(1, card.height))),
+            ),
+          };
+        });
+      return {
+        id: grid.id || "",
+        width: round(end - start),
+        tracks: style.gridTemplateColumns.split(" ").filter((part) => part.slice(-2) === "px")
+          .length,
+        gap,
+        rowHeight: round(parseFloat(style.gridAutoRows) || 0),
+        tiles: cards.length,
+        widths: [
+          ...new Set(cards.map((card) => Math.round(card.getBoundingClientRect().width))),
+        ],
+        bands,
+      };
+    }),
+  };
+})()`;
+
+async function setBentoView(page) {
+  await page.eval(`(() => {
+    const button = document.querySelector('.view-btn[data-view="bento"]');
+    if (button) button.click();
+  })()`);
+  await sleep(120);
+  // A resize runs the packer again, which is also what a rotated phone does.
+  await page.eval("window.dispatchEvent(new Event('resize'))");
+  await sleep(220);
+  return page.eval('document.body.dataset.view || ""');
+}
+
+async function measureBento(page, fixture, viewport) {
+  const layout = await page.eval(BENTO_MEASURE);
+  const tag = `bento ${fixture.count} ${fixture.mix.label} @${viewport.name}`;
+  const sections = layout.sections;
+  const visible = sections.reduce((total, section) => total + section.tiles, 0);
+  const short = [];
+  let bands = 0;
+  for (const section of sections) {
+    for (const band of section.bands) {
+      bands += 1;
+      if (band.to < section.width - 2) {
+        short.push(`row at ${band.top} stops ${Math.round(section.width - band.to)}px short`);
+      }
+      if (band.from > 1) short.push(`row at ${band.top} starts ${Math.round(band.from)}px in`);
+      if (band.holes > 0) short.push(`${band.holes} gap(s) in row at ${band.top}`);
+    }
+  }
+  const detail = [
+    `${sections.length} section(s)`,
+    `${bands} row(s)`,
+    `${visible}/${fixture.count} tile(s)`,
+    ...(layout.view === "bento" ? [] : [`view ${layout.view}`]),
+    ...short.slice(0, 3),
+  ].join(", ");
+  check(
+    layout.view === "bento" && bands > 0 && visible === fixture.count && short.length === 0,
+    `${tag}: every row fills the grid width`,
+    detail,
+  );
+  check(
+    layout.scrollWidth === layout.innerWidth,
+    `${tag}: no sideways scroll`,
+    `scrollWidth ${layout.scrollWidth} vs ${layout.innerWidth}`,
+  );
+  if (!viewport.desktop) return;
+  const odd = [];
+  let flattest = 0;
+  let narrowest = Infinity;
+  for (const section of sections) {
+    for (const band of section.bands) {
+      flattest = Math.max(flattest, band.flattest);
+      narrowest = Math.min(narrowest, band.narrowest);
+      if (band.flattest > 2.55) odd.push(`a tile is ${band.flattest}:1 wide at ${band.top}`);
+      if (band.narrowest < 170) {
+        odd.push(`a tile is ${Math.round(band.narrowest)}px wide at ${band.top}`);
+      }
+    }
+  }
+  check(
+    odd.length === 0,
+    `${tag}: tiles keep a sensible shape`,
+    odd.length
+      ? odd.slice(0, 3).join(", ")
+      : `flattest ${flattest}:1, narrowest ${Math.round(narrowest)}px`,
+  );
+  if (fixture.count === 12 && fixture.mix.key === "mixed") {
+    const widths = [...new Set(sections.flatMap((section) => section.widths))];
+    check(
+      widths.length >= 2,
+      `${tag}: a mixed catalogue shows more than one tile width`,
+      `${widths.length} width(s): ${widths.join("/")}`,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 
 async function openThemed(page, base, theme) {
   await page.goto(base);
@@ -1370,6 +1633,37 @@ async function main() {
   await buildSite(dataDir, siteDir);
   await buildSite(emptyData, emptySite);
 
+  console.log(`building ${BENTO_MIXES.length * BENTO_COUNTS.length} bento catalogues…`);
+  const bentoFixtures = [];
+  for (const mix of BENTO_MIXES) {
+    for (const count of BENTO_COUNTS) {
+      const key = `${mix.key}-${count}`;
+      const fixture = {
+        key,
+        mix,
+        count,
+        dataDir: path.join(TMP_ROOT, "bento", key, "data"),
+        siteDir: path.join(TMP_ROOT, "bento", key, "site"),
+      };
+      await seedBento(fixture.dataDir, mix, count);
+      // Layout only: these tiles are measured, never looked at, so rendering
+      // their previews would be a pass thrown away.
+      await buildSite(fixture.dataDir, fixture.siteDir, ["--no-render"]);
+      bentoFixtures.push(fixture);
+    }
+  }
+  // One rendered catalogue for the screenshots: the all-large six-board case
+  // that showed a third of every row empty.
+  const shotFixture = {
+    key: "shots-large-6",
+    mix: BENTO_MIXES[0],
+    count: 6,
+    dataDir: path.join(TMP_ROOT, "bento", "shots", "data"),
+    siteDir: path.join(TMP_ROOT, "bento", "shots", "site"),
+  };
+  await seedBento(shotFixture.dataDir, shotFixture.mix, shotFixture.count);
+  await buildSite(shotFixture.dataDir, shotFixture.siteDir);
+
   const state = { boards: "ok", groups: "ok" };
   const [httpPort, debugPort, emptyPort] = await freePorts(3);
   const server = await serve(siteDir, dataDir, httpPort, state);
@@ -1378,6 +1672,7 @@ async function main() {
   const base = `http://127.0.0.1:${httpPort}/`;
   const emptyBase = `http://127.0.0.1:${emptyPort}/`;
   const summary = {};
+  const bentoServers = [];
 
   try {
     // ---------------------------------------------------------- phone ------
@@ -1453,15 +1748,60 @@ async function main() {
     const desktopDark = await page.shot("gallery-1400-dark");
     summary.desktop = { desktopLight, desktopDark };
     await page.close();
+
+    // ------------------------------------------------------------ bento ------
+    console.log("\nbento view: every row fills the page");
+    const ports = await freePorts(bentoFixtures.length + 1);
+    const every = [...bentoFixtures, shotFixture];
+    for (const [index, fixture] of every.entries()) {
+      fixture.port = ports[index];
+      fixture.server = await serve(fixture.siteDir, fixture.dataDir, fixture.port);
+      fixture.base = `http://127.0.0.1:${fixture.port}/`;
+      bentoServers.push(fixture.server);
+    }
+    page = await newPage(cdp, bentoFixtures[0].base);
+    for (const viewport of BENTO_VIEWPORTS) {
+      await page.viewport(viewport.width, viewport.height, !viewport.desktop);
+      let engaged = true;
+      for (const fixture of bentoFixtures) {
+        await page.goto(fixture.base);
+        const view = await setBentoView(page);
+        if (view !== "bento") engaged = false;
+        await measureBento(page, fixture, viewport);
+      }
+      check(engaged, `bento view switches on at ${viewport.name}`, "");
+    }
+    // Light and dark of the same six large boards, at the widths a person
+    // actually opens the catalogue on.
+    for (const [width, height] of [
+      [1920, 1080],
+      [1400, 900],
+      [393, 852],
+    ]) {
+      for (const theme of ["light", "dark"]) {
+        await page.viewport(width, height, width <= 520);
+        await openThemed(page, shotFixture.base, theme);
+        await setBentoView(page);
+        summary[`bento-${width}-${theme}`] = await page.shot(
+          `bento-${width}-${theme}`,
+          BENTO_SHOTS,
+        );
+      }
+    }
+    await page.close();
   } finally {
     cdp.close();
     await new Promise((resolve) => server.close(resolve));
     await new Promise((resolve) => emptyServer.close(resolve));
+    for (const listener of bentoServers) {
+      await new Promise((resolve) => listener.close(resolve));
+    }
   }
 
   console.log(
     `\n${passed} check(s) passed, ${failures.length} failed · screenshots in ${SHOTS}`,
   );
+  console.log(`bento screenshots in ${BENTO_SHOTS}`);
   await writeFile(
     path.join(SHOTS, "probe.json"),
     JSON.stringify({ passed, failures, shots: summary }, null, 2),
