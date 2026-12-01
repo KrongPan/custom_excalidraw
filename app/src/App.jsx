@@ -19,6 +19,7 @@ import {
 } from "./class.js";
 import RelationPanel from "./RelationPanel.jsx";
 import RelationWaypoints from "./RelationWaypoints.jsx";
+import ArrowMagnet from "./ArrowMagnet.jsx";
 import GridAddControl from "./GridAddControl.jsx";
 import GridResizeControl from "./GridResizeControl.jsx";
 import ErRowControls from "./ErRowControls.jsx";
@@ -2881,6 +2882,7 @@ export default function App() {
           selected={selectedRelation}
           onCommit={commitRelationRoute}
         />
+        <ArrowMagnet apiRef={apiRef} canvasRef={canvasRef} />
         <Minimap
               apiRef={apiRef}
               theme={theme}

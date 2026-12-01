@@ -430,13 +430,524 @@ async function runShape({ type, cdp, base }) {
   return { failures, board };
 }
 
+/**
+ * The table on the board: its outer box (the frame element, or the union of
+ * its cells when the frame has not been written yet) and the y of the first
+ * inner row line, which is the inner edge the magnet must ignore.
+ */
+const tableShape = `(() => {
+  const els = window.__boardsApi.getSceneElements();
+  const cells = els.filter((el) => el.customData?.grid && el.customData?.r != null && !el.isDeleted);
+  const frame = els.find((el) => el.customData?.grid && el.customData?.frame === true && !el.isDeleted);
+  if (!cells.length) return null;
+  const box = frame
+    ? { x: frame.x, y: frame.y, width: frame.width, height: frame.height }
+    : {
+        x: Math.min(...cells.map((el) => el.x)),
+        y: Math.min(...cells.map((el) => el.y)),
+        width: Math.max(...cells.map((el) => el.x + el.width)) - Math.min(...cells.map((el) => el.x)),
+        height: Math.max(...cells.map((el) => el.y + el.height)) - Math.min(...cells.map((el) => el.y)),
+      };
+  const rows = [...new Set(cells.map((el) => el.customData.r))].sort((a, b) => a - b);
+  const firstRow = cells.filter((el) => el.customData.r === rows[0]);
+  const dividerY = Math.max(...firstRow.map((el) => el.y + el.height));
+  return { box, dividerY, framed: !!frame };
+})()`;
+
+/**
+ * Insert a table the way a person does: the tools menu row, then the panel
+ * button. Returns null when either is missing.
+ */
+async function insertTable(cdp, sleepMs) {
+  const spot = await cdp.eval(`(() => {
+    const button = document.querySelector(".tools-more");
+    if (!button) return null;
+    const r = button.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  if (!spot) return null;
+  await cdp.mouse("mouseMoved", spot.x, spot.y, { button: "none", buttons: 0 });
+  await cdp.mouse("mousePressed", spot.x, spot.y, { button: "left", buttons: 1, clickCount: 1 });
+  await cdp.mouse("mouseReleased", spot.x, spot.y, { button: "left", buttons: 0, clickCount: 1 });
+  await sleepMs(400);
+  const opened = await cdp.eval(`!!document.querySelector(".tools-more-menu")`);
+
+  const picked = await cdp.eval(`(() => {
+    const row = [...document.querySelectorAll(".tools-more-row")]
+      .find((b) => b.querySelector(".tools-more-label")?.textContent === "สร้างตาราง");
+    if (!row) return false;
+    row.click();
+    return true;
+  })()`);
+
+  if (!picked) return null;
+  await sleepMs(500);
+
+  const inserted = await cdp.eval(`(() => {
+    const button = document.querySelector(".panel.open .panel-body > button.btn.wide");
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`);
+
+  if (!inserted) return null;
+  await sleepMs(900);
+  return cdp.eval(tableShape);
+
+
+}
+
+/* ------------------------------------------------------------ the magnet */
+
+const MAGNET_SHOTS = "/tmp/fix-magnet";
+const MAGNET_IDLE_MS = 15000;
+
+function expectPoint(label, actual, expected, failures, tolerance = TIP_TOLERANCE) {
+  if (!actual || !Number.isFinite(actual.x) || !Number.isFinite(actual.y)) {
+    failures.push(`${label}: no usable point (${JSON.stringify(actual)})`);
+    return Infinity;
+  }
+  const off = Math.hypot(actual.x - expected.x, actual.y - expected.y);
+  if (!(off <= tolerance)) {
+    failures.push(
+      `${label}: expected (${expected.x.toFixed(2)}, ${expected.y.toFixed(2)}), got (${actual.x.toFixed(2)}, ${actual.y.toFixed(2)}), off by ${off.toFixed(2)} px`,
+    );
+  }
+  return off;
+}
+
+/** What the page shows while an arrow end is dragged: tip, dot, bindings. */
+const magnetScene = `(() => {
+  const api = window.__boardsApi;
+  const state = api.getAppState();
+  const draft = state.newElement;
+  const draftTip = draft?.points?.length
+    ? { x: draft.x + draft.points.at(-1)[0], y: draft.y + draft.points.at(-1)[1] }
+    : null;
+  const arrow = api.getSceneElements().filter((el) => el.type === "arrow" && !el.isDeleted).at(-1);
+  const tip = arrow?.points?.length ? { x: arrow.x + arrow.points.at(-1)[0], y: arrow.y + arrow.points.at(-1)[1] } : null;
+  const root = document.querySelector(".arrow-magnet");
+  const shown = root ? getComputedStyle(root).display !== "none" : false;
+  const place = (node) => node && { left: parseFloat(node.style.left), top: parseFloat(node.style.top), shown: node.style.display !== "none" };
+  return {
+    zoom: state.zoom?.value ?? 1,
+    offsetLeft: state.offsetLeft ?? 0,
+    offsetTop: state.offsetTop ?? 0,
+    draftTip,
+    tip,
+    binding: arrow?.endBinding ?? null,
+    pin: arrow?.customData?.arrowPin?.end ?? null,
+    shown,
+    dot: place(root?.querySelector(".arrow-magnet-dot")),
+    ring: place(root?.querySelector(".arrow-magnet-ring")),
+    roots: document.querySelectorAll(".arrow-magnet").length,
+  };
+})()`;
+
+/**
+ * Where the tip should land for a shape, plus the pointer that asks for it:
+ * `at` is the outline point, `normal` the way out, `pin` the anchor (if any).
+ */
+function magnetCases(type, shape) {
+  const { x, y, width: w, height: h } = shape;
+  if (type === "rectangle") {
+    return {
+      edge: { at: { x: x + w, y: y + h * 0.375 }, normal: { x: 1, y: 0 } },
+      corner: { at: { x: x + w, y }, normal: { x: Math.SQRT1_2, y: -Math.SQRT1_2 }, pin: { u: 1, v: 0 } },
+    };
+  }
+  if (type === "diamond") {
+    return {
+      edge: { at: { x: x + w * 0.75, y: y + h * 0.75 }, normal: { x: 0.555, y: 0.833 } },
+      corner: { at: { x: x + w / 2, y }, normal: { x: 0, y: -1 }, pin: { u: 0.5, v: 0 } },
+    };
+  }
+  return {
+    edge: { at: { x: x + w, y: y + h / 2 }, normal: { x: 1, y: 0 } },
+    corner: { at: { x: x + w, y: y + h / 2 }, normal: { x: 1, y: 0 }, pin: { u: 1, v: 0.5 } },
+  };
+}
+
+/**
+ * The live magnet: a dragged arrow end has to sit on the outline (dot shown)
+ * before it is released, and the release has to pin it there. Every landing
+ * point is computed with the same pin helpers the app uses, and every gesture
+ * is a real mouse drag.
+ */
+async function runMagnet({ cdp, base }) {
+  const failures = [];
+  const notes = [];
+  const boards = [];
+  const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const newBoard = async (name) => {
+    await fetch(`${base}/api/boards`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    boards.push(name);
+    return `${base}/b/${name}`;
+  };
+
+  const setZoom = async (zoom) => {
+    await cdp.eval(
+      `window.__boardsApi.updateScene({ appState: { scrollX: 0, scrollY: 0, zoom: { value: ${zoom} } }, captureUpdate: "NEVER" })`,
+    );
+    await sleepMs(250);
+  };
+
+  /** Drop the arrows of the previous case; the shape stays. */
+  const clearArrows = async () => {
+    await cdp.eval(`(() => {
+      const api = window.__boardsApi;
+      api.updateScene({
+        elements: api.getSceneElements().filter((el) => el.type !== "arrow"),
+        appState: { selectedElementIds: {}, selectedGroupIds: {}, editingLinearElement: null, newElement: null },
+        captureUpdate: "NEVER",
+      });
+    })()`);
+    await sleepMs(220);
+  };
+
+  /** A real mouse drag that stops `holdMs` before the release. */
+  const dragAndHold = async (from, to, holdMs = 220, steps = 8) => {
+    await cdp.mouse("mouseMoved", from.x, from.y, { button: "none", buttons: 0 });
+    await cdp.mouse("mousePressed", from.x, from.y, { button: "left", buttons: 1, clickCount: 1 });
+    for (let i = 1; i <= steps; i += 1) {
+      await cdp.mouse("mouseMoved", from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps, {
+        button: "left",
+        buttons: 1,
+        ...(dragAndHold.modifiers ? { modifiers: dragAndHold.modifiers } : {}),
+      });
+      await sleepMs(25);
+    }
+    await sleepMs(holdMs);
+  };
+
+  const focus = async () => {
+    await cdp.mouse("mouseMoved", 700, 150, { button: "none", buttons: 0 });
+    await cdp.mouse("mousePressed", 700, 150, { button: "left", buttons: 1, clickCount: 1 });
+    await cdp.mouse("mouseReleased", 700, 150, { button: "left", buttons: 0, clickCount: 1 });
+    await sleepMs(150);
+  };
+
+  try {
+    for (const type of Object.keys(SHAPES)) {
+      for (const zoom of [1, 2]) {
+        const spec = SHAPES[type];
+        const tag = `${type}@${zoom}x`;
+        const board = `magnet-${type}-${zoom}x-${Date.now()}`;
+        await openBoard(cdp, await newBoard(board));
+        const rect = await canvasRect(cdp);
+        await focus();
+        await cdp.key(spec.key, spec.code, spec.vk);
+        await cdp.drag(rect.left + 300, rect.top + 260, rect.left + 520, rect.top + 420, 10);
+        await sleepMs(300);
+        const shape = await cdp.eval(`(() => {
+          const el = window.__boardsApi.getSceneElements().find((el) => el.type === ${JSON.stringify(spec.type)} && !el.isDeleted);
+          return el && { id: el.id, type: el.type, x: el.x, y: el.y, width: el.width, height: el.height, angle: el.angle, roundness: el.roundness };
+        })()`);
+        if (!shape) {
+          failures.push(`${tag}: the shape was not created`);
+          continue;
+        }
+        await setZoom(zoom);
+        const cases = magnetCases(type, shape);
+        const start = { x: rect.left + 250 * zoom, y: rect.top + 180 * zoom };
+        const toClient = (point) => ({ x: rect.left + point.x * zoom, y: rect.top + point.y * zoom });
+
+        for (const kind of ["edge", "corner"]) {
+          const target = cases[kind];
+          const distance = kind === "edge" ? 20 : 8;
+          const raw = {
+            x: target.at.x + (target.normal.x * distance) / zoom,
+            y: target.at.y + (target.normal.y * distance) / zoom,
+          };
+          const pin = target.pin ?? pinFromPoint(shape, target.at.x, target.at.y);
+          const landing = pointFromPin(shape, pin);
+          const expected = { x: landing[0], y: landing[1] };
+          const rawClient = toClient(raw);
+
+          await clearArrows();
+          await cdp.key("a", "KeyA", 65);
+          await sleepMs(150);
+          await dragAndHold(start, rawClient);
+          const mid = await cdp.eval(magnetScene);
+          const label = `${tag} ${kind}`;
+          expectPoint(`${label}: tip while dragging`, mid?.draftTip, expected, failures);
+          if (!mid?.shown) failures.push(`${label}: no snap mark while dragging`);
+          if (mid?.roots !== 1) failures.push(`${label}: expected one magnet overlay, found ${mid?.roots}`);
+          const dotExpected = {
+            x: expected.x * zoom + mid.offsetLeft - rect.left,
+            y: expected.y * zoom + mid.offsetTop - rect.top,
+          };
+          expectPoint(`${label}: dot position`, mid?.dot && { x: mid.dot.left, y: mid.dot.top }, dotExpected, failures);
+          const ring = Boolean(mid?.ring?.shown);
+          if (kind === "corner" && !ring) failures.push(`${label}: anchor ring missing on the corner`);
+          if (kind === "edge" && ring) failures.push(`${label}: anchor ring shown on a plain edge`);
+          await cdp.shot(`${MAGNET_SHOTS}/${type}-${zoom}x-${kind}-dragging.png`);
+
+          await cdp.mouse("mouseReleased", rawClient.x, rawClient.y, { button: "left", buttons: 0, clickCount: 1 });
+          await sleepMs(500);
+          const after = await cdp.eval(magnetScene);
+          expectPoint(`${label}: tip after release`, after?.tip, expected, failures);
+          if (after?.binding?.elementId !== shape.id) failures.push(`${label}: release did not bind to the shape`);
+          if (!after?.pin) failures.push(`${label}: release stored no pin`);
+          if (after?.shown) failures.push(`${label}: snap mark still showing after release`);
+          await cdp.shot(`${MAGNET_SHOTS}/${type}-${zoom}x-${kind}-released.png`);
+          notes.push(`${label} ok at (${expected.x.toFixed(1)}, ${expected.y.toFixed(1)})`);
+        }
+      }
+    }
+
+    /* The remaining rules, all on one fresh rectangle. */
+    const board = `magnet-rules-${Date.now()}`;
+    await openBoard(cdp, await newBoard(board));
+    const rect = await canvasRect(cdp);
+    await focus();
+    await cdp.key("r", "KeyR", 82);
+    await cdp.drag(rect.left + 300, rect.top + 260, rect.left + 520, rect.top + 420, 10);
+    await sleepMs(300);
+    const shape = await cdp.eval(`(() => {
+      const el = window.__boardsApi.getSceneElements().find((el) => el.type === "rectangle" && !el.isDeleted);
+      return el && { id: el.id, x: el.x, y: el.y, width: el.width, height: el.height, angle: el.angle, roundness: el.roundness };
+    })()`);
+    const start = { x: rect.left + 250, y: rect.top + 180 };
+    const copy = { ...shape };
+    const edgePin = pinFromPoint(copy, copy.x + copy.width, copy.y + 320 - 260);
+    const edge = pointFromPin(copy, edgePin);
+
+    // 40 screen px off the outline: no snap, no mark, the tip stays on the pointer.
+    await clearArrows();
+    await cdp.key("a", "KeyA", 65);
+    await sleepMs(150);
+    const far = { x: rect.left + shape.x + shape.width + 40, y: rect.top + 320 };
+    await dragAndHold(start, far);
+    const free = await cdp.eval(magnetScene);
+    expectPoint("40 px away: tip follows the pointer", free?.draftTip, { x: shape.x + shape.width + 40, y: 320 }, failures);
+    if (free?.shown) failures.push("40 px away: snap mark shown without a snap");
+    await cdp.mouse("mouseReleased", far.x, far.y, { button: "left", buttons: 0, clickCount: 1 });
+    await sleepMs(300);
+
+    // Alt held: the magnet is off even at 20 screen px.
+    await clearArrows();
+    await cdp.key("a", "KeyA", 65);
+    await sleepMs(150);
+    const near = { x: rect.left + shape.x + shape.width + 20, y: rect.top + 320 };
+    dragAndHold.modifiers = 1;
+    await dragAndHold(start, near);
+    dragAndHold.modifiers = 0;
+    const alt = await cdp.eval(magnetScene);
+    expectPoint("Alt held: tip follows the pointer", alt?.draftTip, { x: shape.x + shape.width + 20, y: 320 }, failures);
+    if (alt?.shown) failures.push("Alt held: snap mark shown while the magnet is off");
+    await cdp.mouse("mouseReleased", near.x, near.y, { button: "left", buttons: 0, clickCount: 1 });
+    await sleepMs(300);
+
+    // Edge midpoint: 10 screen px off the middle of the right edge snaps to it.
+    await clearArrows();
+    await cdp.key("a", "KeyA", 65);
+    await sleepMs(150);
+    const mid = { x: rect.left + shape.x + shape.width + 10, y: rect.top + shape.y + shape.height / 2 };
+    await dragAndHold(start, mid);
+    const snapped = await cdp.eval(magnetScene);
+    expectPoint("edge midpoint: tip on the midpoint", snapped && snapped.draftTip, { x: shape.x + shape.width, y: shape.y + shape.height / 2 }, failures);
+    if (!snapped?.shown) failures.push("edge midpoint: no snap mark while dragging");
+    if (!snapped?.ring?.shown) failures.push("edge midpoint: anchor ring missing");
+    await cdp.mouse("mouseReleased", mid.x, mid.y, { button: "left", buttons: 0, clickCount: 1 });
+    await sleepMs(400);
+
+    // An existing arrow end: point editing, then a drag of that end.
+    await clearArrows();
+    await cdp.key("a", "KeyA", 65);
+    await sleepMs(150);
+    await cdp.drag(start.x, start.y, rect.left + 700, rect.top + 150, 8);
+    await sleepMs(400);
+    await cdp.key("Escape", "Escape", 27);
+    await sleepMs(200);
+    const loose = await cdp.eval(`(() => {
+      const el = window.__boardsApi.getSceneElements().filter((e) => e.type === "arrow" && !e.isDeleted).at(-1);
+      return el && { id: el.id, x: el.x, y: el.y, points: el.points };
+    })()`);
+    if (!loose) {
+      failures.push("endpoint drag: the loose arrow was not created");
+    } else {
+      const endPoint = { x: loose.x + loose.points.at(-1)[0], y: loose.y + loose.points.at(-1)[1] };
+      const middle = { x: loose.x + (loose.points[0][0] + loose.points.at(-1)[0]) / 2, y: loose.y + (loose.points[0][1] + loose.points.at(-1)[1]) / 2 };
+      await cdp.mouse("mouseMoved", rect.left + middle.x, rect.top + middle.y, { button: "none", buttons: 0 });
+      await cdp.mouse("mousePressed", rect.left + middle.x, rect.top + middle.y, { button: "left", buttons: 1, clickCount: 1 });
+      await cdp.mouse("mouseReleased", rect.left + middle.x, rect.top + middle.y, { button: "left", buttons: 0, clickCount: 1 });
+      await sleepMs(250);
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, modifiers: 4,
+      });
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, modifiers: 4,
+      });
+      await sleepMs(400);
+      const editing = await cdp.eval("window.__boardsApi.getAppState().editingLinearElement?.elementId ?? null");
+      if (editing !== loose.id) {
+        failures.push(`endpoint drag: could not enter point editing (got ${editing})`);
+      } else {
+        const grab = { x: rect.left + endPoint.x, y: rect.top + endPoint.y };
+        const drop = { x: rect.left + shape.x - 20, y: rect.top + 300 };
+        await dragAndHold(grab, drop, 260, 10);
+        const held = await cdp.eval(magnetScene);
+        expectPoint("endpoint drag: tip on the outline", held && held.tip, { x: shape.x, y: 300 }, failures);
+        if (!held?.shown) failures.push("endpoint drag: no snap mark while dragging an existing end");
+        await cdp.shot(`${MAGNET_SHOTS}/endpoint-drag.png`);
+        await cdp.mouse("mouseReleased", drop.x, drop.y, { button: "left", buttons: 0, clickCount: 1 });
+        await sleepMs(500);
+        const dropped = await cdp.eval(magnetScene);
+        expectPoint("endpoint drag: tip after release", dropped && dropped.tip, { x: shape.x, y: 300 }, failures);
+        if (dropped?.binding?.elementId !== shape.id) failures.push("endpoint drag: release did not bind to the shape");
+        // point editing keeps the app busy, so the pin pass settles once it ends
+        await cdp.key("Escape", "Escape", 27);
+        await sleepMs(600);
+        const settled = await cdp.eval(magnetScene);
+        expectPoint("endpoint drag: tip after settling", settled && settled.tip, { x: shape.x, y: 300 }, failures);
+        if (!settled?.pin) failures.push("endpoint drag: no pin stored after the drag settled");
+        else if (settled.pin.elementId !== shape.id) failures.push("endpoint drag: the pin points at another shape");
+      }
+    }
+
+    // Touch: the finger is a pointer too, and the same magnet has to hold.
+    await clearArrows();
+    await cdp.key("a", "KeyA", 65);
+    await sleepMs(150);
+    const touchTo = { x: rect.left + shape.x + shape.width + 20, y: rect.top + 300 };
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: start.x, y: start.y }] });
+    for (let i = 1; i <= 8; i += 1) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: start.x + ((touchTo.x - start.x) * i) / 8, y: start.y + ((touchTo.y - start.y) * i) / 8 }],
+      });
+      await sleepMs(35);
+    }
+    await sleepMs(250);
+    const finger = await cdp.eval(magnetScene);
+    expectPoint("touch: tip on the outline", finger && finger.draftTip, { x: shape.x + shape.width, y: 300 }, failures);
+    if (!finger?.shown) failures.push("touch: no snap mark while dragging");
+    await cdp.shot(`${MAGNET_SHOTS}/touch-dragging.png`);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await sleepMs(500);
+    const lifted = await cdp.eval(magnetScene);
+    expectPoint("touch: tip after release", lifted && lifted.tip, { x: shape.x + shape.width, y: 300 }, failures);
+    if (lifted?.binding?.elementId !== shape.id) failures.push("touch: release did not bind to the shape");
+
+    // Traffic: nothing goes out while the end is dragged, one save on release.
+    await clearArrows();
+    await cdp.key("a", "KeyA", 65);
+    await sleepMs(150);
+    let sent = 0;
+    const count = () => {
+      sent += 1;
+    };
+    await cdp.send("Network.enable");
+    cdp.on("Network.webSocketFrameSent", count);
+    await cdp.mouse("mouseMoved", start.x, start.y, { button: "none", buttons: 0 });
+    await cdp.mouse("mousePressed", start.x, start.y, { button: "left", buttons: 1, clickCount: 1 });
+    const to = { x: rect.left + shape.x + shape.width + 20, y: rect.top + 330 };
+    for (let i = 1; i <= 24; i += 1) {
+      await cdp.mouse("mouseMoved", start.x + ((to.x - start.x) * i) / 24, start.y + ((to.y - start.y) * i) / 24, {
+        button: "left",
+        buttons: 1,
+      });
+      await sleepMs(80);
+    }
+    const during = sent;
+    await cdp.mouse("mouseReleased", to.x, to.y, { button: "left", buttons: 0, clickCount: 1 });
+    await sleepMs(900);
+    const afterRelease = sent - during;
+    cdp.events.get("Network.webSocketFrameSent")?.delete(count);
+    if (during !== 0) failures.push(`a 2 s drag sent ${during} WebSocket frames (expected 0)`);
+    if (afterRelease < 1) failures.push("the release sent no save");
+    notes.push(`drag traffic: ${during} frames while dragging, ${afterRelease} on release`);
+
+    // Idle: a second tab on the same board, then nothing for 15 s.
+    const tab = await (
+      await fetch(`http://127.0.0.1:${cdp.__chromePort}/json/new?${encodeURIComponent(`${base}/b/${board}`)}`, { method: "PUT" })
+    ).json();
+    const other = await connect(tab.webSocketDebuggerUrl);
+    await other.send("Network.enable");
+    await openBoard(other, `${base}/b/${board}`);
+    /* a fresh tab saves its own first load; let that land before counting */
+    await sleepMs(3000);
+    let idle = 0;
+    const countIdle = () => {
+      idle += 1;
+    };
+    cdp.on("Network.webSocketFrameSent", countIdle);
+    other.on("Network.webSocketFrameSent", countIdle);
+    await sleepMs(MAGNET_IDLE_MS);
+    cdp.events.get("Network.webSocketFrameSent")?.delete(countIdle);
+    other.events.get("Network.webSocketFrameSent")?.delete(countIdle);
+    await fetch(`http://127.0.0.1:${cdp.__chromePort}/json/close/${tab.id}`);
+    other.ws.close();
+    if (idle !== 0) failures.push(`${idle} WebSocket frames sent while idle in two tabs`);
+    notes.push(`idle traffic: ${idle} frames in ${MAGNET_IDLE_MS / 1000} s across two tabs`);
+
+    await cdp.shot(`${MAGNET_SHOTS}/controls.png`);
+  } catch (error) {
+    failures.push(`magnet section threw: ${error.message}`);
+  } finally {
+    for (const board of boards) {
+      await fetch(`${base}/api/boards/${encodeURIComponent(board)}`, { method: "DELETE" });
+    }
+  }
+    // A table collapses to its outer frame: an inner cell line must not pull.
+    const tableBoard = `magnet-table-${Date.now()}`;
+    await openBoard(cdp, await newBoard(tableBoard));
+    const table = await insertTable(cdp, sleepMs);
+    if (!table) {
+      notes.push("skipped the table case: the tools menu had no table row");
+    } else {
+      await cdp.eval(`window.__boardsApi.setActiveTool({ type: "selection" })`);
+      const close = await cdp.eval(`(() => {
+        const button = document.querySelector(".panel-head .icon-btn");
+        if (!button) return null;
+        const r = button.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      if (close) {
+        await cdp.mouse("mouseMoved", close.x, close.y, { button: "none", buttons: 0 });
+        await cdp.mouse("mousePressed", close.x, close.y, { button: "left", buttons: 1, clickCount: 1 });
+        await cdp.mouse("mouseReleased", close.x, close.y, { button: "left", buttons: 0, clickCount: 1 });
+        await sleepMs(400);
+      }
+      await focus();
+      await clearArrows();
+      await setZoom(1); // inserting a table recentres the camera
+      const area = await canvasRect(cdp);
+      await cdp.key("a", "KeyA", 65);
+      await sleepMs(150);
+      const aimed = { x: area.left + table.box.x + 18, y: area.top + table.dividerY - 4 };
+      await dragAndHold({ x: area.left + 250, y: area.top + 700 }, aimed);
+      const cell = await cdp.eval(magnetScene);
+      expectPoint(
+        "table: tip on the frame, not a cell",
+        cell && cell.draftTip,
+        { x: table.box.x, y: table.dividerY - 4 },
+        failures,
+      );
+      if (!cell?.shown) failures.push("table: no snap mark while dragging past a cell");
+      await cdp.shot(`${MAGNET_SHOTS}/table-frame.png`);
+      await cdp.mouse("mouseReleased", aimed.x, aimed.y, { button: "left", buttons: 0, clickCount: 1 });
+      await sleepMs(500);
+      const bound = await cdp.eval(magnetScene);
+      notes.push(`table: release bound ${bound?.binding?.elementId ?? "nothing"} (framed ${table.framed})`);
+    }
+
+  return { failures, notes };
+}
+
 async function main() {
   const only = process.argv[2];
-  const types = only ? [only] : Object.keys(SHAPES);
-  for (const type of types) {
-    if (!SHAPES[type]) throw new Error(`unknown shape ${type}`);
-  }
+  if (only && only !== "magnet" && !SHAPES[only]) throw new Error(`unknown shape ${only}`);
+  const types = only === "magnet" ? [] : only ? [only] : Object.keys(SHAPES);
+  const wantsMagnet = !only || only === "magnet";
   await mkdir(SHOTS, { recursive: true });
+  await mkdir(MAGNET_SHOTS, { recursive: true });
 
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
@@ -518,6 +1029,19 @@ async function main() {
       if (!result.failures.length) console.log("  ok");
       await fetch(`${base}/api/boards/${encodeURIComponent(result.board)}`, { method: "DELETE" });
     }
+    if (wantsMagnet && cdp) {
+      console.log("== magnet");
+      let result;
+      try {
+        result = await runMagnet({ cdp, base });
+      } catch (error) {
+        result = { board: "magnet", failures: [`threw: ${error.message}`] };
+      }
+      results.push({ type: "magnet", ...result });
+      for (const failure of result.failures) console.log(`  FAIL ${failure}`);
+      for (const note of result.notes || []) console.log(`  ${note}`);
+      if (!result.failures.length) console.log("  ok");
+    }
   } finally {
     try {
       cdp?.ws.close();
@@ -538,7 +1062,7 @@ async function main() {
       ? `FAILED: ${failed.map((result) => result.type).join(", ")}`
       : `PASS: ${results.map((result) => result.type).join(", ")}`,
   );
-  console.log(`screenshots: ${SHOTS}`);
+  console.log(`screenshots: ${SHOTS}, ${MAGNET_SHOTS}`);
   process.exitCode = failed.length ? 1 : 0;
 }
 
