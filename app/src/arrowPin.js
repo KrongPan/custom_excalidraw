@@ -198,7 +198,7 @@ export function pinFromPoint(el, x, y) {
 }
 
 /** Scene point of a local arrow point, honouring the arrow's own rotation. */
-function arrowPointGlobal(arrow, index) {
+export function arrowEndPoint(arrow, index) {
   const point = arrow.points[index];
   if (!point) return null;
   const xs = arrow.points.map((p) => p[0]);
@@ -215,7 +215,7 @@ function withEndpoint(arrow, index, global) {
   const ys = arrow.points.map((p) => p[1]);
   const cx = arrow.x + (Math.min(...xs) + Math.max(...xs)) / 2;
   const cy = arrow.y + (Math.min(...ys) + Math.max(...ys)) / 2;
-  // Inverse of arrowPointGlobal: undo the element rotation, then make the
+  // Inverse of arrowEndPoint: undo the element rotation, then make the
   // point local to the element origin (matches pointFromAbsoluteCoords).
   const [gx, gy] = rotatePoint(global[0], global[1], cx, cy, -arrow.angle);
   const lx = gx - arrow.x;
@@ -314,9 +314,9 @@ function pinOneArrow(arrow, elementsMap, create) {
     const shape = elementsMap.get(binding.elementId);
     if (!shape || shape.isDeleted) continue;
 
-    const current = arrowPointGlobal(working, side.index);
+    const current = arrowEndPoint(working, side.index);
     const otherIndex = side.index === 0 ? last : 0;
-    const otherCurrent = otherIndex === side.index ? null : arrowPointGlobal(working, otherIndex);
+    const otherCurrent = otherIndex === side.index ? null : arrowEndPoint(working, otherIndex);
     if (!current) continue;
 
     let pin = stored && stored.elementId === binding.elementId ? stored : null;
@@ -430,4 +430,68 @@ export function isPointOnOutline(el, x, y, tolerance = 0.5) {
   const [lx, ly] = rotatePoint(x, y, cx, cy, -el.angle);
   const hit = nearestOnOutline(el, lx, ly);
   return Math.hypot(hit.x - lx, hit.y - ly) <= tolerance;
+}
+
+/**
+ * Focus hint for an end that was just bound. Excalidraw only reads it when it
+ * recomputes a bound endpoint on its own (a shape drag with gap 0), and that
+ * target is always an interior point on the box diagonal; this value aims that
+ * point at the tip's own quadrant, so the tip drifts as little as the engine
+ * allows. The stored pin is what owns the real point.
+ */
+function focusForTip(shape, tip) {
+  if (!(shape.width > 0) || !(shape.height > 0)) return 0;
+  const [cx, cy] = centerOf(shape);
+  const [lx, ly] = rotatePoint(tip[0], tip[1], cx, cy, -(shape.angle || 0));
+  const ratio = (Math.abs((lx - cx) / (shape.width / 2)) + Math.abs((ly - cy) / (shape.height / 2))) / 2;
+  return Math.min(1, Math.max(0.05, ratio));
+}
+
+/**
+ * Bind a free arrow end to the shape it already touches and store its pin. This
+ * is the reverse magnet's release: the shape was nudged until its outline met
+ * the tip, so the arrow's own geometry is left exactly where it is. Returns the
+ * new elements array, or null when the end is no longer free or its tip has
+ * drifted off the outline.
+ */
+export function bindArrowEndToShape(elements, end, tolerance = 1.5) {
+  const { arrowId, index, shapeId } = end || {};
+  const elementsMap = new Map();
+  for (const el of elements) {
+    if (!el.isDeleted) elementsMap.set(el.id, el);
+  }
+  const arrow = elementsMap.get(arrowId);
+  const shape = elementsMap.get(shapeId);
+  if (!arrow || !shape || arrow.type !== "arrow") return null;
+  if (arrow.elbowed || isRelationArrow(arrow)) return null;
+  const last = arrow.points.length - 1;
+  if (index !== 0 && index !== last) return null;
+  const bindingKey = index === 0 ? "startBinding" : "endBinding";
+  if (arrow[bindingKey]) return null; // something bound it meanwhile
+
+  const tip = arrowEndPoint(arrow, index);
+  if (!tip || !isPointOnOutline(shape, tip[0], tip[1], tolerance)) return null;
+
+  const side = index === 0 ? "start" : "end";
+  const pin = {
+    ...pinFromPoint(shape, tip[0], tip[1]),
+    elementId: shape.id,
+    shape: shapeOf(shape),
+    other: arrowEndPoint(arrow, index === 0 ? last : 0),
+  };
+  const customData = { ...(arrow.customData || {}) };
+  customData.arrowPin = { ...(arrow.customData?.arrowPin || {}), [side]: pin };
+  const binding = { elementId: shape.id, focus: focusForTip(shape, tip), gap: PIN_GAP };
+  // Excalidraw keeps a binding from both sides: the shape's own list is what
+  // makes it carry the arrow along and unbind it when the shape goes away.
+  const bound = shape.boundElements || [];
+  const boundElements = bound.some((entry) => entry.type === "arrow" && entry.id === arrow.id)
+    ? bound
+    : [...bound, { type: "arrow", id: arrow.id }];
+
+  return elements.map((el) => {
+    if (el.id === arrow.id) return bumpElement(el, { [bindingKey]: binding, customData });
+    if (el.id === shape.id) return bumpElement(el, { boundElements });
+    return el;
+  });
 }

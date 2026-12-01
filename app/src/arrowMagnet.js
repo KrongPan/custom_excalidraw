@@ -14,9 +14,12 @@
  * corners feel sticky without stealing a tip that clearly belongs elsewhere.
  * Every radius is in screen pixels, so the pull feels identical at any zoom.
  *
+ * The reverse direction is below: the same pull with the roles swapped, so a
+ * dragged shape is nudged until its outline touches a free arrow end.
+ *
  * Pure data in, data out: no Excalidraw imports, so node can test it.
  */
-import { pinFromPoint, pointFromPin, rotatePoint } from "./arrowPin.js";
+import { arrowEndPoint, pinFromPoint, pointFromPin, rotatePoint } from "./arrowPin.js";
 
 /** How far from an outline, in screen px, the tip starts to be pulled. */
 export const MAGNET_ZONE = 28;
@@ -160,6 +163,59 @@ export function findMagnetSnap(elements, x, y, zoom = 1, { exclude } = {}) {
     if (!hit) continue;
     if (!best || hit.score < best.score) {
       best = { element: box, x: hit.x, y: hit.y, anchor: hit.anchor, distance: hit.distance, score: hit.score };
+    }
+  }
+  return best;
+}
+
+/* -------------------------------------------- reverse magnets (shape drag) */
+/**
+ * Free arrow ends in the scene: one entry per endpoint that nothing is bound to
+ * yet. `skip` holds element ids to leave out (the drag selection itself, so an
+ * arrow that moves with the shapes never pulls them). Arrows with their own
+ * routing — table/ER relations, elbow arrows — are not magnet targets.
+ */
+export function freeArrowEnds(elements, skip) {
+  const live = new Set();
+  for (const el of elements) {
+    if (!el.isDeleted) live.add(el.id);
+  }
+  const ends = [];
+  for (const el of elements) {
+    if (el.type !== "arrow" || el.isDeleted || el.elbowed) continue;
+    if (skip && skip.has(el.id)) continue;
+    if (el.customData?.relation || el.customData?.grid) continue;
+    const last = (el.points?.length || 0) - 1;
+    if (last < 1) continue;
+    if (!isBound(el.startBinding, live)) ends.push({ element: el, index: 0 });
+    if (!isBound(el.endBinding, live)) ends.push({ element: el, index: last });
+  }
+  return ends;
+}
+
+/** A binding only holds an end while the element it names is still on the board. */
+function isBound(binding, live) {
+  return Boolean(binding?.elementId) && live.has(binding.elementId);
+}
+
+/**
+ * The nearest (dragged shape outline -> free arrow end) pull, or null when no
+ * tip is in range. `shapes` are the dragged shapes where the pointer alone would
+ * put them; the winner's `x`/`y` is the outline point and `tip` the arrow end.
+ */
+export function findArrowEndSnap(shapes, ends, zoom = 1) {
+  const scale = zoom > 0 ? zoom : 1;
+  let best = null;
+  for (const end of ends) {
+    const point = arrowEndPoint(end.element, end.index);
+    if (!point) continue;
+    const tip = { x: point[0], y: point[1] };
+    for (const el of shapes) {
+      const hit = snapToShape(el, tip.x, tip.y, scale);
+      if (!hit) continue;
+      if (!best || hit.score < best.score) {
+        best = { shape: el, end, tip, x: hit.x, y: hit.y, anchor: hit.anchor, distance: hit.distance, score: hit.score };
+      }
     }
   }
   return best;
