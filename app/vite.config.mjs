@@ -1,6 +1,11 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+/* The dev API listens on 5002 unless dev-all was told otherwise; it exports the
+   choice here so the proxy, the catalogue and live sync always agree. */
+const apiPort = Number(process.env.DEV_API_PORT) || 5002;
+const api = `http://127.0.0.1:${apiPort}`;
+
 export default defineConfig({
   plugins: [react()],
   // @excalidraw/excalidraw reads this at build time.
@@ -12,6 +17,15 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    proxy: { "/api": "http://127.0.0.1:5002", "/scenes": "http://127.0.0.1:5002" },
+    proxy: {
+      "/api": api,
+      "/scenes": api,
+      // The catalogue page, its thumbnails/logo and the scene copies are
+      // rendered by the API; without this the gallery on :5173 404s.
+      "/gallery": api,
+      // Live sync is a WebSocket on the API. ws:true keeps the upgrade, which
+      // is the difference between collaboration and a silent retry loop.
+      "/ws": { target: api.replace("http://", "ws://"), ws: true },
+    },
   },
 });
