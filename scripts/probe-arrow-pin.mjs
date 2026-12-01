@@ -612,8 +612,18 @@ async function runMagnet({ cdp, base }) {
 
   /** A real mouse drag that stops `holdMs` before the release. */
   const dragAndHold = async (from, to, holdMs = 220, steps = 8) => {
-    await cdp.mouse("mouseMoved", from.x, from.y, { button: "none", buttons: 0 });
-    await cdp.mouse("mousePressed", from.x, from.y, { button: "left", buttons: 1, clickCount: 1 });
+    await cdp.mouse("mouseMoved", from.x, from.y, {
+      button: "none",
+      buttons: 0,
+      ...(dragAndHold.modifiers ? { modifiers: dragAndHold.modifiers } : {}),
+    });
+    /* Excalidraw duplicates on drag when Alt is down at the press, so it has to be sent here too. */
+    await cdp.mouse("mousePressed", from.x, from.y, {
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+      ...(dragAndHold.modifiers ? { modifiers: dragAndHold.modifiers } : {}),
+    });
     for (let i = 1; i <= steps; i += 1) {
       await cdp.mouse("mouseMoved", from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps, {
         button: "left",
@@ -941,13 +951,509 @@ async function runMagnet({ cdp, base }) {
   return { failures, notes };
 }
 
+/* ------------------------------------------------------ the reverse magnet */
+
+const REVERSE_SHOTS = "/tmp/fix-magnet2";
+
+/** What the page shows while shapes are dragged: shapes, tip, mark, bindings. */
+const reverseScene = `(() => {
+  const api = window.__boardsApi;
+  const state = api.getAppState();
+  const elements = api.getSceneElements().filter((el) => !el.isDeleted);
+  const shapes = elements
+    .filter((el) => ["rectangle", "diamond", "ellipse"].includes(el.type) && el.customData?.frame !== true)
+    .map((el) => ({
+      id: el.id,
+      type: el.type,
+      x: el.x,
+      y: el.y,
+      width: el.width,
+      height: el.height,
+      angle: el.angle,
+      selected: Boolean(state.selectedElementIds?.[el.id]),
+    }));
+  const world = (el, point) => {
+    const xs = el.points.map((p) => p[0]);
+    const ys = el.points.map((p) => p[1]);
+    const cx = el.x + (Math.min(...xs) + Math.max(...xs)) / 2;
+    const cy = el.y + (Math.min(...ys) + Math.max(...ys)) / 2;
+    const a = el.angle || 0;
+    const lx = el.x + point[0] - cx;
+    const ly = el.y + point[1] - cy;
+    return { x: cx + lx * Math.cos(a) - ly * Math.sin(a), y: cy + lx * Math.sin(a) + ly * Math.cos(a) };
+  };
+  const arrow = elements.filter((el) => el.type === "arrow").at(-1);
+  const root = document.querySelector(".arrow-magnet");
+  const place = (node) => node && { left: parseFloat(node.style.left), top: parseFloat(node.style.top), shown: node.style.display !== "none" };
+  return {
+    zoom: state.zoom?.value ?? 1,
+    offsetLeft: state.offsetLeft ?? 0,
+    offsetTop: state.offsetTop ?? 0,
+    shapes,
+    arrow: arrow && {
+      id: arrow.id,
+      start: world(arrow, arrow.points[0]),
+      end: world(arrow, arrow.points.at(-1)),
+      startBinding: arrow.startBinding ?? null,
+      endBinding: arrow.endBinding ?? null,
+      pin: arrow.customData?.arrowPin ?? null,
+    },
+    shown: root ? getComputedStyle(root).display !== "none" : false,
+    dot: place(root?.querySelector(".arrow-magnet-dot")),
+    ring: place(root?.querySelector(".arrow-magnet-ring")),
+  };
+})()`;
+
+/**
+ * The reverse magnet: a dragged shape is pulled until its outline touches a free
+ * arrow end, and the release binds and pins that end without moving the arrow.
+ * Every gesture here is a real mouse drag; the scene is only read back.
+ */
+async function runReverseMagnet({ cdp, base }) {
+  const failures = [];
+  const notes = [];
+  const boards = [];
+  const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const newBoard = async (name) => {
+    await fetch(`${base}/api/boards`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    boards.push(name);
+    return `${base}/b/${name}`;
+  };
+
+  const reset = async () => {
+    await cdp.eval(`(() => {
+      const api = window.__boardsApi;
+      api.updateScene({
+        elements: [],
+        appState: {
+          scrollX: 0,
+          scrollY: 0,
+          zoom: { value: 1 },
+          selectedElementIds: {},
+          selectedGroupIds: {},
+          editingLinearElement: null,
+          newElement: null,
+        },
+        captureUpdate: "NEVER",
+      });
+    })()`);
+    await sleepMs(220);
+  };
+
+  /* Excalidraw only reads tool shortcuts while the canvas owns the focus. */
+  const focus = async () => {
+    await cdp.mouse("mouseMoved", 700, 150, { button: "none", buttons: 0 });
+    await cdp.mouse("mousePressed", 700, 150, { button: "left", buttons: 1, clickCount: 1 });
+    await cdp.mouse("mouseReleased", 700, 150, { button: "left", buttons: 0, clickCount: 1 });
+    await sleepMs(150);
+  };
+
+  const drawShape = async (type, box) => {
+    const spec = SHAPES[type];
+    const rect = await canvasRect(cdp);
+    await focus();
+    await cdp.key(spec.key, spec.code, spec.vk);
+    await cdp.drag(rect.left + box.x, rect.top + box.y, rect.left + box.x + box.width, rect.top + box.y + box.height, 10);
+    await sleepMs(320);
+    const scene = await cdp.eval(reverseScene);
+    return scene.shapes.find((el) => el.type === spec.type) ?? null;
+  };
+
+  const drawArrow = async (from, to) => {
+    const rect = await canvasRect(cdp);
+    await focus();
+    await cdp.key("a", "KeyA", 65);
+    await sleepMs(140);
+    await cdp.drag(rect.left + from.x, rect.top + from.y, rect.left + to.x, rect.top + to.y, 10);
+    await sleepMs(320);
+    await cdp.key("Escape", "Escape", 27);
+    await sleepMs(160);
+    return cdp.eval(reverseScene);
+  };
+
+  /** A real mouse drag that stops `holdMs` before the release. */
+  const dragAndHold = async (from, to, holdMs = 260, steps = 10) => {
+    await cdp.mouse("mouseMoved", from.x, from.y, {
+      button: "none",
+      buttons: 0,
+      ...(dragAndHold.modifiers ? { modifiers: dragAndHold.modifiers } : {}),
+    });
+    /* Excalidraw duplicates on drag when Alt is down at the press, so it has to be sent here too. */
+    await cdp.mouse("mousePressed", from.x, from.y, {
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+      ...(dragAndHold.modifiers ? { modifiers: dragAndHold.modifiers } : {}),
+    });
+    for (let i = 1; i <= steps; i += 1) {
+      await cdp.mouse("mouseMoved", from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps, {
+        button: "left",
+        buttons: 1,
+        ...(dragAndHold.modifiers ? { modifiers: dragAndHold.modifiers } : {}),
+      });
+      await sleepMs(25);
+    }
+    await sleepMs(holdMs);
+  };
+
+  const release = async (at) => {
+    await cdp.mouse("mouseReleased", at.x, at.y, { button: "left", buttons: 0, clickCount: 1 });
+    await sleepMs(700);
+  };
+
+  const box = { x: 300, y: 260, width: 220, height: 160 };
+  const centreOf = (rect, shape, dx = 0, dy = 0) => ({
+    x: rect.left + shape.x + shape.width / 2 + dx,
+    y: rect.top + shape.y + shape.height / 2 + dy,
+  });
+
+  try {
+    const board = `reverse-${Date.now()}`;
+    await openBoard(cdp, await newBoard(board));
+    const rect = await canvasRect(cdp);
+
+    /* 1. Edge: the rectangle stops 15 screen px short of a free tip. */
+    await reset();
+    const edgeShape = await drawShape("rectangle", box);
+    const edgeArrow = await drawArrow({ x: 1000, y: 760 }, { x: 820, y: 300 });
+    if (!edgeShape || !edgeArrow?.arrow) {
+      const raw = await cdp.eval("window.__boardsApi.getSceneElements().map((el) => [el.type, el.x, el.y, el.width, el.height, el.isDeleted])");
+      throw new Error(`could not set up the edge case: shape=${JSON.stringify(edgeShape)} arrow=${JSON.stringify(edgeArrow?.arrow ?? null)} scene=${JSON.stringify(raw)}`);
+    }
+    const tip = edgeArrow.arrow.end;
+    await selectOnly(cdp, edgeShape.id);
+    await sleepMs(200);
+    const shortBy15 = tip.x - 15 - (edgeShape.x + edgeShape.width);
+    const grab = centreOf(rect, edgeShape);
+    const drop = { x: grab.x + shortBy15, y: grab.y };
+    await dragAndHold(grab, drop);
+    const edgeMid = await cdp.eval(reverseScene);
+    const edgeDrag = edgeMid.shapes.find((el) => el.id === edgeShape.id);
+    if (!edgeDrag) {
+      failures.push("edge: the rectangle vanished while dragging");
+    } else {
+      if (!isPointOnOutline(edgeDrag, tip.x, tip.y, TIP_TOLERANCE)) {
+        failures.push(`edge: outline missed the tip while dragging (edge at ${(edgeDrag.x + edgeDrag.width).toFixed(2)}, tip ${tip.x.toFixed(2)})`);
+      }
+      if (Math.abs(edgeDrag.x + edgeDrag.width - tip.x) > TIP_TOLERANCE) {
+        failures.push(`edge: right edge is not the side on the tip (edge ${(edgeDrag.x + edgeDrag.width).toFixed(2)}, tip ${tip.x.toFixed(2)})`);
+      }
+      if (!edgeMid.shown) failures.push("edge: no snap mark while dragging");
+      const dotExpected = {
+        x: tip.x * edgeMid.zoom + edgeMid.offsetLeft - rect.left,
+        y: tip.y * edgeMid.zoom + edgeMid.offsetTop - rect.top,
+      };
+      expectPoint("edge: dot on the tip", edgeMid.dot && { x: edgeMid.dot.left, y: edgeMid.dot.top }, dotExpected, failures);
+      if (edgeMid.ring?.shown) failures.push("edge: anchor ring shown on a plain edge");
+      await cdp.shot(`${REVERSE_SHOTS}/rectangle-edge-dragging.png`);
+    }
+    await release(drop);
+    const edgeAfter = await cdp.eval(reverseScene);
+    const edgeReleased = edgeAfter.shapes.find((el) => el.id === edgeShape.id);
+    if (!edgeAfter.arrow) {
+      failures.push("edge: the arrow disappeared");
+    } else {
+      expectPoint("edge: tip after release", edgeAfter.arrow.end, tip, failures);
+      expectPoint("edge: arrow start did not move", edgeAfter.arrow.start, edgeArrow.arrow.start, failures);
+      if (edgeAfter.arrow.endBinding?.elementId !== edgeShape.id) failures.push("edge: release did not bind the arrow end");
+      const pin = edgeAfter.arrow.pin?.end;
+      if (!pin) failures.push("edge: release stored no pin");
+      else {
+        if (pin.elementId !== edgeShape.id) failures.push("edge: the pin points at another shape");
+        const landing = pointFromPin(edgeReleased ?? edgeShape, pin);
+        expectPoint("edge: pin lands on the tip", { x: landing[0], y: landing[1] }, tip, failures);
+        if (edgeAfter.arrow.endBinding?.gap !== 0) failures.push("edge: the binding gap is not 0");
+      }
+      if (!edgeMid.shown) failures.push("edge: no mark after the drag started");
+      if (edgeAfter.shown) failures.push("edge: snap mark still showing after release");
+    }
+    await cdp.shot(`${REVERSE_SHOTS}/rectangle-edge-released.png`);
+
+    /* 2. The shape moved again: the pinned tip follows it. */
+    if (edgeReleased) {
+      const again = { x: grab.x + shortBy15 + 120, y: grab.y };
+      await dragAndHold({ x: grab.x + shortBy15, y: grab.y }, again);
+      await release(again);
+      const followed = await cdp.eval(reverseScene);
+      const movedShape = followed.shapes.find((el) => el.id === edgeShape.id);
+      if (!movedShape || !followed.arrow) {
+        failures.push("follow: the scene lost the shape or the arrow");
+      } else {
+        expectPoint(
+          "follow: tip rode along with the shape",
+          followed.arrow.end,
+          { x: movedShape.x + movedShape.width, y: tip.y },
+          failures,
+        );
+        if (followed.arrow.endBinding?.elementId !== edgeShape.id) failures.push("follow: the binding was lost");
+        const pin = followed.arrow.pin?.end;
+        if (!pin) failures.push("follow: the pin was lost");
+        else expectPoint("follow: pin still on the outline", { x: pin.u, y: pin.v }, { x: 1, y: 0.25 }, failures, 0.02);
+      }
+      await cdp.shot(`${REVERSE_SHOTS}/rectangle-edge-followed.png`);
+
+      /* A reload must bring back the binding and the pin, tip still on the outline. */
+      await openBoard(cdp, `${base}/b/${board}`);
+      const reloaded = await cdp.eval(reverseScene);
+      const reloadedShape = reloaded.shapes.find((el) => el.id === edgeShape.id);
+      if (!reloaded.arrow || !reloadedShape) {
+        failures.push("reload: the scene lost the shape or the arrow");
+      } else {
+        const expected = { x: reloadedShape.x + reloadedShape.width, y: tip.y };
+        expectPoint("reload: tip still on the outline", reloaded.arrow.end, expected, failures);
+        if (reloaded.arrow.endBinding?.elementId !== edgeShape.id) failures.push("reload: the binding was lost");
+        if (!reloaded.arrow.pin?.end) failures.push("reload: the pin was lost");
+      }
+    }
+
+    /* 3. Corner: a diamond dragged with its corner 8 px short of a tip. */
+    await reset();
+    const cornerShape = await drawShape("diamond", box);
+    const cornerArrow = await drawArrow({ x: 1000, y: 760 }, { x: 820, y: 340 });
+    if (!cornerShape || !cornerArrow?.arrow) throw new Error("could not set up the corner case");
+    const cornerTip = cornerArrow.arrow.end;
+    await selectOnly(cdp, cornerShape.id);
+    await sleepMs(200);
+    const shortBy8 = cornerTip.x - 8 - (cornerShape.x + cornerShape.width);
+    const cornerGrab = centreOf(rect, cornerShape);
+    const cornerDrop = { x: cornerGrab.x + shortBy8, y: cornerGrab.y };
+    await dragAndHold(cornerGrab, cornerDrop);
+    const cornerMid = await cdp.eval(reverseScene);
+    const cornerDrag = cornerMid.shapes.find((el) => el.id === cornerShape.id);
+    if (!cornerDrag) {
+      failures.push("corner: the diamond vanished while dragging");
+    } else {
+      expectPoint(
+        "corner: diamond corner on the tip",
+        { x: cornerDrag.x + cornerDrag.width, y: cornerDrag.y + cornerDrag.height / 2 },
+        cornerTip,
+        failures,
+      );
+      if (!cornerMid.shown) failures.push("corner: no snap mark while dragging");
+      if (!cornerMid.ring?.shown) failures.push("corner: anchor ring missing on the corner");
+      await cdp.shot(`${REVERSE_SHOTS}/diamond-corner-dragging.png`);
+    }
+    await release(cornerDrop);
+    const cornerAfter = await cdp.eval(reverseScene);
+    if (!cornerAfter.arrow) {
+      failures.push("corner: the arrow disappeared");
+    } else {
+      expectPoint("corner: tip after release", cornerAfter.arrow.end, cornerTip, failures);
+      if (cornerAfter.arrow.endBinding?.elementId !== cornerShape.id) failures.push("corner: release did not bind the arrow end");
+      if (!cornerAfter.arrow.pin?.end) failures.push("corner: release stored no pin");
+    }
+    await cdp.shot(`${REVERSE_SHOTS}/diamond-corner-released.png`);
+
+    /* 4. 40 px away: nothing may snap, bind or pin. */
+    await reset();
+    const farShape = await drawShape("rectangle", box);
+    const farArrow = await drawArrow({ x: 1000, y: 760 }, { x: 860, y: 300 });
+    if (!farShape || !farArrow?.arrow) throw new Error("could not set up the far case");
+    const farTip = farArrow.arrow.end;
+    await selectOnly(cdp, farShape.id);
+    await sleepMs(200);
+    const shortBy40 = farTip.x - 40 - (farShape.x + farShape.width);
+    const farGrab = centreOf(rect, farShape);
+    const farDrop = { x: farGrab.x + shortBy40, y: farGrab.y };
+    await dragAndHold(farGrab, farDrop);
+    const farMid = await cdp.eval(reverseScene);
+    const farDrag = farMid.shapes.find((el) => el.id === farShape.id);
+    if (!farDrag) failures.push("40 px away: the rectangle vanished while dragging");
+    else if (Math.abs(farDrag.x + farDrag.width - (farTip.x - 40)) > TIP_TOLERANCE) {
+      failures.push(`40 px away: the shape was moved by the magnet (edge ${(farDrag.x + farDrag.width).toFixed(2)})`);
+    }
+    if (farMid.shown) failures.push("40 px away: snap mark shown without a snap");
+    await cdp.shot(`${REVERSE_SHOTS}/rectangle-40px-dragging.png`);
+    await release(farDrop);
+    const farAfter = await cdp.eval(reverseScene);
+    if (farAfter.arrow?.endBinding) failures.push("40 px away: the release bound the arrow end");
+    if (farAfter.arrow?.pin?.end) failures.push("40 px away: the release stored a pin");
+
+    /* 5. Alt held: the magnet is off and nothing binds. */
+    await reset();
+    const altShape = await drawShape("rectangle", box);
+    const altArrow = await drawArrow({ x: 1000, y: 760 }, { x: 820, y: 300 });
+    if (!altShape || !altArrow?.arrow) throw new Error("could not set up the Alt case");
+    const altTip = altArrow.arrow.end;
+    await selectOnly(cdp, altShape.id);
+    await sleepMs(200);
+    const altShort = altTip.x - 15 - (altShape.x + altShape.width);
+    const altGrab = centreOf(rect, altShape);
+    const altDrop = { x: altGrab.x + altShort, y: altGrab.y };
+    dragAndHold.modifiers = 1;
+    await dragAndHold(altGrab, altDrop);
+    dragAndHold.modifiers = 0;
+    const altMid = await cdp.eval(reverseScene);
+    if (altMid.shown) failures.push("Alt held: snap mark shown while the magnet is off");
+    /* Excalidraw keeps the id on the dragged copy and appends a duplicate at the start position. */
+    const altCopy = altMid.shapes.find((el) => el.id !== altShape.id);
+    const altDragged = altMid.shapes.find((el) => el.selected);
+    if (!altCopy) {
+      failures.push("Alt held: Excalidraw did not duplicate the shape, so the Modifier key did not reach the page");
+    } else if (Math.abs(altCopy.x - altShape.x) > TIP_TOLERANCE) {
+      failures.push(`Alt held: the duplicate did not stay at the start (x ${altCopy.x.toFixed(2)})`);
+    }
+    if (altDragged && Math.abs(altDragged.x + altDragged.width - (altTip.x - 15)) > TIP_TOLERANCE) {
+      failures.push(`Alt held: the dragged copy was nudged (edge ${(altDragged.x + altDragged.width).toFixed(2)})`);
+    }
+    await cdp.shot(`${REVERSE_SHOTS}/rectangle-alt-dragging.png`);
+    await release(altDrop);
+    const altAfter = await cdp.eval(reverseScene);
+    if (altAfter.arrow?.endBinding) failures.push("Alt held: the release bound the arrow end");
+    if (altAfter.arrow?.pin?.end) failures.push("Alt held: the release stored a pin");
+
+    /* 6. Multi-select: the shape nearest the tip is the one that snaps. */
+    await reset();
+    const multiRect = await drawShape("rectangle", box);
+    const multiDiamond = await drawShape("diamond", { x: 600, y: 300, width: 160, height: 140 });
+    const multiArrow = await drawArrow({ x: 1000, y: 760 }, { x: 820, y: 300 });
+    if (!multiRect || !multiDiamond || !multiArrow?.arrow) throw new Error("could not set up the multi-select case");
+    const multiTip = multiArrow.arrow.end;
+    await cdp.eval(`(() => {
+      window.__boardsApi.updateScene({
+        appState: { selectedElementIds: { [${JSON.stringify(multiRect.id)}]: true, [${JSON.stringify(multiDiamond.id)}]: true } },
+        captureUpdate: "NEVER",
+      });
+    })()`);
+    await sleepMs(200);
+    /* The diamond's right vertex stops 8 px short of the tip; the rectangle stays far away. */
+    const multiShift = { x: multiTip.x - 8 - (multiDiamond.x + multiDiamond.width), y: multiTip.y - (multiDiamond.y + multiDiamond.height / 2) };
+    const multiGrab = centreOf(rect, multiRect);
+    const multiDrop = { x: multiGrab.x + multiShift.x, y: multiGrab.y + multiShift.y };
+    await dragAndHold(multiGrab, multiDrop);
+    const multiMid = await cdp.eval(reverseScene);
+    const multiDragged = multiMid.shapes.find((el) => el.id === multiDiamond.id);
+    if (!multiDragged) {
+      failures.push("multi-select: the diamond vanished while dragging");
+    } else {
+      const vertex = { x: multiDragged.x + multiDragged.width, y: multiDragged.y + multiDragged.height / 2 };
+      expectPoint("multi-select: the corner lands on the tip", vertex, multiTip, failures);
+      if (!multiMid.shown) failures.push("multi-select: no snap mark while dragging");
+      if (!multiMid.ring?.shown) failures.push("multi-select: corner ring missing");
+      await cdp.shot(`${REVERSE_SHOTS}/multiselect-corner-dragging.png`);
+    }
+    await release(multiDrop);
+    const multiAfter = await cdp.eval(reverseScene);
+    if (multiAfter.arrow?.endBinding?.elementId !== multiDiamond.id) {
+      failures.push(`multi-select: the release bound ${multiAfter.arrow?.endBinding?.elementId ?? "nothing"}, not the shape nearest the tip`);
+    }
+    expectPoint("multi-select: tip after release", multiAfter.arrow?.end, multiTip, failures);
+    notes.push("multi-select drag snapped the diamond and bound it");
+
+    /* 7. A plain press on an unselected shape picks it up and snaps the same way. */
+    await reset();
+    const plainShape = await drawShape("rectangle", box);
+    const plainArrow = await drawArrow({ x: 1000, y: 760 }, { x: 820, y: 300 });
+    if (!plainShape || !plainArrow?.arrow) throw new Error("could not set up the plain-drag case");
+    const plainTip = plainArrow.arrow.end;
+    const plainShort = plainTip.x - 15 - (plainShape.x + plainShape.width);
+    /* Nothing is selected yet, and a transparent shape only answers a press on
+       its stroke, so grab the top edge instead of the middle. */
+    const plainGrab = { x: rect.left + plainShape.x + plainShape.width / 2, y: rect.top + plainShape.y };
+    const plainDrop = { x: plainGrab.x + plainShort, y: plainGrab.y };
+    await dragAndHold(plainGrab, plainDrop);
+    const plainMid = await cdp.eval(reverseScene);
+    const plainDrag = plainMid.shapes.find((el) => el.id === plainShape.id);
+    if (!plainDrag || !isPointOnOutline(plainDrag, plainTip.x, plainTip.y, TIP_TOLERANCE)) {
+      failures.push(`plain drag: the press-selected shape was not snapped ${JSON.stringify({ shape: plainDrag, tip: plainTip, mid: plainMid.shown, sel: plainMid.shapes.filter((el) => el.selected).map((el) => el.id) })}`);
+    }
+    if (!plainMid.shown) failures.push("plain drag: no snap mark while dragging");
+    await cdp.shot(`${REVERSE_SHOTS}/plain-drag-dragging.png`);
+    await release(plainDrop);
+    const plainAfter = await cdp.eval(reverseScene);
+    if (plainAfter.arrow?.endBinding?.elementId !== plainShape.id) failures.push("plain drag: the release did not bind the arrow end");
+    expectPoint("plain drag: tip after release", plainAfter.arrow?.end, plainTip, failures);
+    notes.push("a plain press on an unselected shape snaps and binds");
+
+    /* 8. Traffic: a snapped 2 s drag stays silent, the release saves once. */
+    await reset();
+    const quietShape = await drawShape("rectangle", box);
+    const quietArrow = await drawArrow({ x: 1000, y: 760 }, { x: 820, y: 300 });
+    if (!quietShape || !quietArrow?.arrow) throw new Error("could not set up the traffic case");
+    const quietTip = quietArrow.arrow.end;
+    await selectOnly(cdp, quietShape.id);
+    await sleepMs(200);
+    const quietShort = quietTip.x - 15 - (quietShape.x + quietShape.width);
+    const quietGrab = centreOf(rect, quietShape);
+    const quietDrop = { x: quietGrab.x + quietShort + 6, y: quietGrab.y };
+    let sent = 0;
+    const count = () => {
+      sent += 1;
+    };
+    await cdp.send("Network.enable");
+    cdp.on("Network.webSocketFrameSent", count);
+    await cdp.mouse("mouseMoved", quietGrab.x, quietGrab.y, { button: "none", buttons: 0 });
+    await cdp.mouse("mousePressed", quietGrab.x, quietGrab.y, { button: "left", buttons: 1, clickCount: 1 });
+    for (let i = 1; i <= 24; i += 1) {
+      await cdp.mouse("mouseMoved", quietGrab.x + ((quietDrop.x - quietGrab.x) * i) / 24, quietGrab.y, {
+        button: "left",
+        buttons: 1,
+      });
+      await sleepMs(80);
+    }
+    const during = sent;
+    const quietMid = await cdp.eval(reverseScene);
+    const quietDrag = quietMid.shapes.find((el) => el.id === quietShape.id);
+    if (!quietDrag || !isPointOnOutline(quietDrag, quietTip.x, quietTip.y, TIP_TOLERANCE)) {
+      failures.push("traffic: the drag was not snapped while it was counted");
+    }
+    await release({ x: quietDrop.x, y: quietDrop.y });
+    const afterRelease = sent - during;
+    cdp.events.get("Network.webSocketFrameSent")?.delete(count);
+    if (during !== 0) failures.push(`a 2 s shape drag sent ${during} WebSocket frames (expected 0)`);
+    if (afterRelease < 1) failures.push("the shape release sent no save");
+    const quietAfter = await cdp.eval(reverseScene);
+    if (quietAfter.arrow?.endBinding?.elementId !== quietShape.id) failures.push("traffic: the release did not bind the arrow end");
+    notes.push(`shape drag traffic: ${during} frames while dragging, ${afterRelease} on release`);
+
+    /* 9. Idle: a second tab on the same board, then nothing for 15 s. */
+    const tab = await (
+      await fetch(`http://127.0.0.1:${cdp.__chromePort}/json/new?${encodeURIComponent(`${base}/b/${board}`)}`, { method: "PUT" })
+    ).json();
+    const other = await connect(tab.webSocketDebuggerUrl);
+    await other.send("Network.enable");
+    await openBoard(other, `${base}/b/${board}`);
+    await sleepMs(3000);
+    let idle = 0;
+    const countIdle = () => {
+      idle += 1;
+    };
+    cdp.on("Network.webSocketFrameSent", countIdle);
+    other.on("Network.webSocketFrameSent", countIdle);
+    await sleepMs(MAGNET_IDLE_MS);
+    cdp.events.get("Network.webSocketFrameSent")?.delete(countIdle);
+    other.events.get("Network.webSocketFrameSent")?.delete(countIdle);
+    await fetch(`http://127.0.0.1:${cdp.__chromePort}/json/close/${tab.id}`);
+    other.ws.close();
+    if (idle !== 0) failures.push(`${idle} WebSocket frames sent while idle in two tabs`);
+    notes.push(`reverse idle traffic: ${idle} frames in ${MAGNET_IDLE_MS / 1000} s across two tabs`);
+  } catch (error) {
+    failures.push(`reverse magnet section threw: ${error.message}`);
+  } finally {
+    for (const board of boards) {
+      await fetch(`${base}/api/boards/${encodeURIComponent(board)}`, { method: "DELETE" });
+    }
+  }
+
+  return { failures, notes };
+}
+
 async function main() {
   const only = process.argv[2];
-  if (only && only !== "magnet" && !SHAPES[only]) throw new Error(`unknown shape ${only}`);
-  const types = only === "magnet" ? [] : only ? [only] : Object.keys(SHAPES);
+  if (only && only !== "magnet" && only !== "reverse" && !SHAPES[only]) {
+    throw new Error(`unknown section ${only}`);
+  }
+  const types = !only ? Object.keys(SHAPES) : SHAPES[only] ? [only] : [];
   const wantsMagnet = !only || only === "magnet";
+  const wantsReverse = !only || only === "reverse";
   await mkdir(SHOTS, { recursive: true });
   await mkdir(MAGNET_SHOTS, { recursive: true });
+  await mkdir(REVERSE_SHOTS, { recursive: true });
 
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
@@ -1042,6 +1548,19 @@ async function main() {
       for (const note of result.notes || []) console.log(`  ${note}`);
       if (!result.failures.length) console.log("  ok");
     }
+    if (wantsReverse && cdp) {
+      console.log("== reverse magnet");
+      let reverse;
+      try {
+        reverse = await runReverseMagnet({ cdp, base });
+      } catch (error) {
+        reverse = { failures: [`threw: ${error.message}`] };
+      }
+      results.push({ type: "reverse", ...reverse });
+      for (const failure of reverse.failures) console.log(`  FAIL ${failure}`);
+      for (const note of reverse.notes || []) console.log(`  ${note}`);
+      if (!reverse.failures.length) console.log("  ok");
+    }
   } finally {
     try {
       cdp?.ws.close();
@@ -1062,7 +1581,7 @@ async function main() {
       ? `FAILED: ${failed.map((result) => result.type).join(", ")}`
       : `PASS: ${results.map((result) => result.type).join(", ")}`,
   );
-  console.log(`screenshots: ${SHOTS}, ${MAGNET_SHOTS}`);
+  console.log(`screenshots: ${SHOTS}, ${MAGNET_SHOTS}, ${REVERSE_SHOTS}`);
   process.exitCode = failed.length ? 1 : 0;
 }
 
