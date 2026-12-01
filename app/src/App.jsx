@@ -19,7 +19,6 @@ import {
 } from "./class.js";
 import RelationPanel from "./RelationPanel.jsx";
 import RelationWaypoints from "./RelationWaypoints.jsx";
-import ArrowMagnet from "./ArrowMagnet.jsx";
 import GridAddControl from "./GridAddControl.jsx";
 import GridResizeControl from "./GridResizeControl.jsx";
 import ErRowControls from "./ErRowControls.jsx";
@@ -42,7 +41,6 @@ import {
   splitGridCell,
 } from "./table.js";
 import { applyCardinalityToElements, connectGrids, describeRelation, syncRelations } from "./relations.js";
-import { pinArrowEnds } from "./arrowPin.js";
 
 const SAVE_DELAY = 900; // http fallback (no websocket)
 const LIVE_DELAY = 300; // websocket push while several people edit
@@ -549,13 +547,6 @@ export default function App() {
   // write the replaced board back over the restore.
   const staleSceneRef = useRef(null);
   const staleUntilRef = useRef(0);
-  // Scene key the arrow-pin pass last verified while idle; selection and
-  // scroll changes repeat the same elements and must not rewrite anything.
-  const pinnedSceneRef = useRef("");
-  // Was the previous onChange inside a live gesture? A gesture always ends with
-  // a scene that needs one more pin verification, even when its element key
-  // happens to equal the last one the idle pass saw.
-  const wasBusyRef = useRef(false);
   const timerRef = useRef(0);
   const armedAtRef = useRef(0);
   const armReplayRef = useRef(null); // an edit that arrived before the board was armed
@@ -625,11 +616,6 @@ export default function App() {
       const loadedRoom = typeof meta?.roomId === "string" && ROOM_ID_RE.test(meta.roomId) ? meta.roomId : "";
       setRoomId(loadedRoom);
       armedAtRef.current = Date.now() + ARM_DELAY;
-      // Re-apply pins a previous session stored. Existing boards carry none, so
-      // opening one still changes nothing until somebody edits a bound arrow.
-      const pinned = pinArrowEnds(data.elements || [], { create: false });
-      if (pinned) data.elements = pinned;
-      pinnedSceneRef.current = sceneKey(data.elements || []);
       lastSavedRef.current = payloadFor(data.elements || [], data.appState || {}, data.files || {});
       setSaveState({ kind: "saved", at: Date.now() });
       setTitle(loadedTitle);
@@ -1228,7 +1214,6 @@ export default function App() {
       // not a `draggingElement` field. The heal pass must stay out of every
       // live gesture, otherwise syncRelations and Excalidraw's own bound-arrow
       // update fight each other and the connector flickers while a table moves.
-      const wasBusy = wasBusyRef.current;
       const busy =
         appState?.selectedElementsAreBeingDragged ||
         appState?.resizingElement ||
@@ -1236,7 +1221,6 @@ export default function App() {
         appState?.newElement ||
         appState?.editingTextElement ||
         appState?.editingLinearElement;
-      wasBusyRef.current = busy;
 
       if (!busy) {
         const grids = new Set(
@@ -1259,18 +1243,6 @@ export default function App() {
         if (synced) {
           healed = synced;
           touched = true;
-        }
-        // A bound arrow endpoint belongs to the outline point it was dropped on,
-        // not to Excalidraw's focus ray. Only a scene with changed element
-        // versions can need this; selection and viewport changes must stay inert.
-        const elementKey = sceneKey(elements);
-        if (wasBusy || elementKey !== pinnedSceneRef.current) {
-          pinnedSceneRef.current = elementKey;
-          const pinned = pinArrowEnds(healed);
-          if (pinned) {
-            healed = pinned;
-            touched = true;
-          }
         }
         // Thai has no break opportunity Excalidraw knows, so its wrapper cuts a
         // line mid-word (or between a base character and its tone mark). Wrap at
@@ -2882,7 +2854,6 @@ export default function App() {
           selected={selectedRelation}
           onCommit={commitRelationRoute}
         />
-        <ArrowMagnet apiRef={apiRef} canvasRef={canvasRef} />
         <Minimap
               apiRef={apiRef}
               theme={theme}

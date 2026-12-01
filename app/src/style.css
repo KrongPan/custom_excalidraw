@@ -1354,63 +1354,6 @@ code {
   outline-offset: 2px;
 }
 
-/* arrow magnet: the dot rides on the outline the arrow tip is pulled to */
-.arrow-magnet {
-  position: absolute;
-  inset: 0;
-  z-index: 9;
-  display: none;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.arrow-magnet-dot,
-.arrow-magnet-ring {
-  position: absolute;
-  border-radius: 50%;
-  transform: translate(-50%, -50%);
-}
-
-/* the mark itself: a small accent dot that reads at 100% and 200% zoom */
-.arrow-magnet-dot {
-  width: 11px;
-  height: 11px;
-  background: var(--accent);
-  border: 2px solid var(--canvas-bg);
-  box-shadow: 0 1px 4px rgba(20, 20, 40, 0.3);
-}
-
-/* the extra ring only shows up on a corner or edge midpoint */
-.arrow-magnet-ring {
-  display: none;
-  width: 22px;
-  height: 22px;
-  border: 1.5px solid var(--accent);
-  background: var(--accent-soft);
-}
-
-/* a soft halo when the snap engages: the visual "click" of the magnet */
-.arrow-magnet-ring.is-pulse {
-  animation: arrow-magnet-pulse 280ms ease-out;
-}
-
-@keyframes arrow-magnet-pulse {
-  from {
-    transform: translate(-50%, -50%) scale(0.72);
-    opacity: 0.95;
-  }
-  to {
-    transform: translate(-50%, -50%) scale(2.1);
-    opacity: 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .arrow-magnet-ring.is-pulse {
-    animation: none;
-  }
-}
-
 .relation-waypoints {
   position: absolute;
   inset: 0;
