@@ -865,7 +865,7 @@ async function openEditor(boardId = BOARD) {
       await cdp.evaluate(`(() => {
         const api = window.__boardsApi;
         const els = api.getSceneElements().filter((el) => el.customData?.grid === ${JSON.stringify(gridId)} && !el.isDeleted);
-        api.scrollToContent(els, { fitToContent: true, animate: false });
+        api.setViewport({ target: els, fit: "scale-down", animation: false });
       })()`);
       await sleep(200);
       const point = await centre();
@@ -1892,27 +1892,32 @@ async function openEditor(boardId = BOARD) {
     );
 
     const mobileTools = await cdp.evaluate(`(() => {
-      const tools = document.querySelector(".App-toolbar");
-      const r = tools.getBoundingClientRect();
+      /* the phone row is docked to the bottom edge in 0.18 next; it has no
+         .App-toolbar--mobile marker and it is the only toolbar row there */
+      const rows = [...document.querySelectorAll(".App-toolbar")].filter((el) => el.getBoundingClientRect().width > 0);
+      const row = rows[0] ?? null;
+      const r = row?.getBoundingClientRect();
       const back = document.querySelector(".back-fab").getBoundingClientRect();
-      const vw = document.documentElement.clientWidth;
       return {
-        left: r.left, right: r.right, width: r.width, top: r.top, vw,
+        rows: rows.length,
+        left: r?.left ?? -1, right: r?.right ?? -1, width: r?.width ?? 0,
+        top: r?.top ?? -1, bottom: r?.bottom ?? -1,
+        vw: document.documentElement.clientWidth, vh: window.innerHeight,
         backLeft: back.left, backTop: back.top,
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       };
     })()`);
     check(
-      "mobile drawing tools stay on screen under the corner buttons",
-      mobileTools.left >= 0 && mobileTools.right <= mobileTools.vw + 1 &&
-        mobileTools.width <= mobileTools.vw && mobileTools.top >= 44,
+      "mobile drawing tools dock along the bottom edge and stay on screen",
+      mobileTools.rows === 1 &&
+        mobileTools.left >= 0 && mobileTools.right <= mobileTools.vw + 1 &&
+        mobileTools.bottom <= mobileTools.vh + 1 && mobileTools.bottom >= mobileTools.vh - 90 &&
+        mobileTools.top > 44 && mobileTools.overflow <= 1,
       JSON.stringify(mobileTools),
     );
     const mobilePresence = await cdp.evaluate(`(() => {
       const p = document.querySelector(".presence");
       const r = p.getBoundingClientRect();
-      const table = document.querySelector(".tools-more");
-      const tools = document.querySelector(".App-toolbar").getBoundingClientRect();
-      const t = table ? table.getBoundingClientRect() : null;
       const vw = document.documentElement.clientWidth;
       return {
         fromRight: vw - r.right, top: r.top, left: r.left,
@@ -1920,7 +1925,6 @@ async function openEditor(boardId = BOARD) {
         docked: Boolean(p.closest(".layer-ui__wrapper__top-right")),
         parent: p.parentElement.className,
         avatars: p.querySelectorAll(".presence-avatar").length,
-        tableInside: Boolean(t && table.closest(".App-toolbar") && t.left >= tools.left - 1 && t.right <= Math.min(tools.right, vw) + 1),
       };
     })()`);
     check(
@@ -1933,32 +1937,47 @@ async function openEditor(boardId = BOARD) {
       mobilePresence.docked === false && mobilePresence.parent === "top-actions",
       JSON.stringify(mobilePresence),
     );
+
+    /* The ⋮ row hides below 560px, so the extra tools have to live in
+       Excalidraw's ☰ menu; open it and check all six entries really are there */
+    await cdp.click('[data-testid="main-menu-trigger"]');
+    await cdp.waitFor(`!!document.querySelector(".main-menu")`, { label: "phone main menu", timeout: 8000 });
+    const phoneMenu = await cdp.evaluate(`(() => {
+      const keys = ["laser", "table", "er", "minimap", "lasso", "history"];
+      const items = keys.map((key) => {
+        const el = document.querySelector('[data-testid="main-menu-' + key + '"]');
+        if (!el) return { key, present: false };
+        const r = el.getBoundingClientRect();
+        return {
+          key,
+          present: true,
+          visible: Boolean(el.offsetParent) && r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight + 1,
+        };
+      });
+      return { items, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+    })()`);
     check(
-      "phones use Excalidraw's own mobile row without the extra tools button",
-      (await cdp.evaluate(`document.querySelectorAll(".App-toolbar .tools-more").length`)) === 0,
-      JSON.stringify(mobilePresence),
+      "the phone ☰ menu carries every extra tool, inside the screen",
+      phoneMenu.items.every((item) => item.present && item.visible) && phoneMenu.overflow <= 1,
+      JSON.stringify(phoneMenu),
+    );
+    /* the minimap is on by default, so the menu entry toggles it: whichever
+       way it starts, running the entry has to flip it */
+    const minimapBefore = (await cdp.evaluate(`!!document.querySelector(".minimap")`)) === true;
+    await cdp.click('[data-testid="main-menu-minimap"]');
+    await cdp.waitFor(`(!!document.querySelector(".minimap")) === ${!minimapBefore}`, {
+      label: "minimap toggled from the phone menu",
+      timeout: 8000,
+    });
+    check(
+      "a tool picked from the phone menu runs",
+      (await cdp.evaluate(`!!document.querySelector(".minimap")`)) === !minimapBefore,
+      `before=${minimapBefore}`,
     );
     check(
       "mobile back button stays in the top-left corner",
       mobileTools.backLeft <= 10 && mobileTools.backTop <= 10,
       JSON.stringify({ left: mobileTools.backLeft, top: mobileTools.backTop }),
-    );
-    const mobileRow = await cdp.evaluate(`(() => {
-      const row = document.querySelector(".App-toolbar");
-      const r = row.getBoundingClientRect();
-      const back = document.querySelector(".back-fab").getBoundingClientRect();
-      const presence = document.querySelector(".presence").getBoundingClientRect();
-      return {
-        display: getComputedStyle(row).display,
-        top: Math.round(r.top),
-        fits: r.left >= 0 && r.right <= document.documentElement.clientWidth + 1,
-        clearOfCorners: r.top >= Math.max(back.bottom, presence.bottom),
-      };
-    })()`);
-    check(
-      "the mobile row keeps its own line under the corner buttons",
-      mobileRow.display !== "none" && mobileRow.fits && mobileRow.clearOfCorners,
-      JSON.stringify(mobileRow),
     );
     await cdp.viewport(null);
 
@@ -2629,16 +2648,19 @@ async function openEditor(boardId = BOARD) {
         relation.toBound,
       JSON.stringify(relation),
     );
+    /* 0.18 next renamed the ER heads: cardinality_* now, crowfoot_* still arrives
+       from boards written by the old editor (see MANY below) */
+    const ONE = ["crowfoot_one", "cardinality_one"];
     check(
       "a new ER relation starts as 1:1",
-      relation.heads[0] === "crowfoot_one" && relation.heads[1] === "crowfoot_one",
+      ONE.includes(relation.heads[0]) && ONE.includes(relation.heads[1]),
       String(relation.heads),
     );
 
     await cdp.evaluate(`(() => {
       const api = window.__boardsApi;
       const arrow = api.getSceneElements().find((el) => el.type === "arrow" && el.customData?.relation);
-      api.scrollToContent(arrow, { fitToContent: true, animate: false });
+      api.setViewport({ target: arrow, fit: "scale-down", animation: false });
       return true;
     })()`);
     await sleep(300);
@@ -2672,15 +2694,20 @@ async function openEditor(boardId = BOARD) {
         relationPanel.options.join() === "one-one,one-many,many-one,many-many",
       JSON.stringify(relationPanel),
     );
+    /* 0.18 next renamed the crowfoot arrowheads to cardinality_* and keeps the
+       old names only as ArrowheadLegacy input, so both spellings mean many */
+    const MANY = ["crowfoot_many", "cardinality_many"];
+    const isManyIn = (head) => MANY.includes(head);
     await cdp.click('.relation-option[data-preset="many-many"]');
-    await cdp.waitFor(`(() => {
-      const a = window.__boardsApi.getSceneElements().find((el) => el.type === "arrow" && el.customData?.relation);
-      return a.startArrowhead === "crowfoot_many" && a.endArrowhead === "crowfoot_many";
-    })()`, { label: "many-to-many heads" });
-    const heads = await cdp.evaluate(`(() => {
-      const a = window.__boardsApi.getSceneElements().find((el) => el.type === "arrow" && el.customData?.relation);
-      return [a.startArrowhead, a.endArrowhead];
-    })()`);
+    let heads = null;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      heads = await cdp.evaluate(`(() => {
+        const a = window.__boardsApi.getSceneElements().find((el) => el.type === "arrow" && el.customData?.relation);
+        return a ? [a.startArrowhead, a.endArrowhead] : null;
+      })()`);
+      if (heads && isManyIn(heads[0]) && isManyIn(heads[1])) break;
+      await sleep(200);
+    }
     const normalised = await cdp.evaluate(`(() => {
       const arrows = window.__boardsApi.getSceneElements().filter((el) => el.type === "arrow" && !el.isDeleted);
       return arrows.every((el) => el.points[0][0] === 0 && el.points[0][1] === 0);
@@ -2688,17 +2715,52 @@ async function openEditor(boardId = BOARD) {
     check("relation arrows keep Excalidraw's normalised points", normalised === true, String(normalised));
 
     check(
-      "N:N sets both crowfoot heads",
-      heads[0] === "crowfoot_many" && heads[1] === "crowfoot_many",
-      String(heads),
+      "N:N sets both cardinality heads",
+      Boolean(heads) && isManyIn(heads[0]) && isManyIn(heads[1]),
+      JSON.stringify(heads),
+    );
+    check(
+      "the stored heads use the library's cardinality names, not the legacy alias",
+      heads?.[0] === "cardinality_many" && heads?.[1] === "cardinality_many",
+      JSON.stringify(heads),
     );
     await cdp.screenshot("/tmp/e2e-relations.png");
 
+    /* the editor writes on a debounce; reloading before that PUT lands would
+       read the previous board and call a slow save a lost one */
+    let relationSaved = null;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const board = await fetch(`${BASE}/api/boards/${REL_BOARD}`)
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null);
+      const arrow = board?.elements?.find((el) => el.type === "arrow" && el.customData?.relation);
+      relationSaved = arrow ? [arrow.startArrowhead, arrow.endArrowhead] : null;
+      if (relationSaved && MANY.includes(relationSaved[0]) && MANY.includes(relationSaved[1])) break;
+      await sleep(200);
+    }
+    check(
+      "the server copy carries the N:N heads",
+      MANY.includes(relationSaved?.[0]) && MANY.includes(relationSaved?.[1]),
+      JSON.stringify(relationSaved),
+    );
+
     await openEditor(REL_BOARD);
-    await cdp.waitFor(`(() => {
-      const a = window.__boardsApi?.getSceneElements().find((el) => el.type === "arrow" && el.customData?.relation);
-      return !!a && a.startArrowhead === "crowfoot_many" && a.endArrowhead === "crowfoot_many";
-    })()`, { label: "relation persisted after reload" });
+    /* poll instead of one waitFor so the failure carries what the reloaded
+       board actually holds */
+    let reloadedHeads = null;
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      reloadedHeads = await cdp.evaluate(`(() => {
+        const arrow = window.__boardsApi?.getSceneElements().find((el) => el.type === "arrow" && el.customData?.relation);
+        return arrow ? [arrow.startArrowhead, arrow.endArrowhead] : null;
+      })()`);
+      if (isManyIn(reloadedHeads?.[0]) && isManyIn(reloadedHeads?.[1])) break;
+      await sleep(200);
+    }
+    check(
+      "N:N cardinality heads survive a reload",
+      isManyIn(reloadedHeads?.[0]) && isManyIn(reloadedHeads?.[1]),
+      JSON.stringify(reloadedHeads),
+    );
     const persisted = await cdp.evaluate(`(() => {
       const api = window.__boardsApi;
       const els = api.getSceneElements().filter((el) => !el.isDeleted);
@@ -2714,8 +2776,8 @@ async function openEditor(boardId = BOARD) {
       "ER classes and their relation persist after reload",
       persisted.classes === 2 &&
         persisted.arrows === 1 &&
-        persisted.heads[0] === "crowfoot_many" &&
-        persisted.heads[1] === "crowfoot_many" &&
+        isManyIn(persisted.heads[0]) &&
+        isManyIn(persisted.heads[1]) &&
         persisted.bound,
       JSON.stringify(persisted),
     );

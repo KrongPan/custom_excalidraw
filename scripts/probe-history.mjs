@@ -725,8 +725,18 @@ process.on("SIGINT", async () => {
     await tab1.viewport(393, 852, true);
     await sleep(350);
     const toolbarFit = await tab1.evaluate(`(() => {
-      const row = document.querySelector(".App-toolbar");
-      return row ? { scroll: row.scrollWidth, client: row.clientWidth, extras: !!document.querySelector(".tools-more")?.offsetParent } : null;
+      /* the phone row is docked to the bottom edge; what matters is that it is
+         one row inside the screen, not that its inner scroller has slack */
+      const rows = [...document.querySelectorAll(".App-toolbar")].filter((el) => el.getBoundingClientRect().width > 0);
+      const row = rows[0] ?? null;
+      if (!row) return null;
+      const box = row.getBoundingClientRect();
+      return {
+        rows: rows.length,
+        inside: box.left >= 0 && box.right <= document.documentElement.clientWidth + 1,
+        docked: box.bottom >= window.innerHeight - 90,
+        extras: !!document.querySelector(".tools-more")?.offsetParent,
+      };
     })()`);
     const sheetStillOpen = await tab1.evaluate(`document.querySelector(".history-sheet")?.classList.contains("open")`);
     check("the panel survives the shrink to 393px", sheetStillOpen === true);
@@ -750,7 +760,7 @@ process.on("SIGINT", async () => {
         phone.sheet.width === 393 &&
         phone.sheet.height === 852 &&
         phone.widestRow <= phone.inner + 0.5 &&
-        Boolean(toolbarFit && toolbarFit.scroll <= toolbarFit.client + 1),
+        Boolean(toolbarFit && toolbarFit.rows === 1 && toolbarFit.inside && toolbarFit.docked),
       JSON.stringify({ phone, toolbarFit }),
     );
     await tab1.screenshot(shot("mobile-list.png"));

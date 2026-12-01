@@ -8,15 +8,7 @@
 import assert from "node:assert/strict";
 import { buildClass } from "../app/src/class.js";
 import { isGridCell, isGridFrame, tableBounds } from "../app/src/table.js";
-import {
-  RELATION_PRESETS,
-  applyCardinalityToElements,
-  arrowScenePoints,
-  cloneAndConnect,
-  describeRelation,
-  setArrowScenePoints,
-  syncRelations,
-} from "../app/src/relations.js";
+import { RELATION_PRESETS, applyCardinalityToElements, arrowScenePoints, canonicalHead, cloneAndConnect, describeRelation, setArrowScenePoints, syncRelations } from "../app/src/relations.js";
 
 const fails = [];
 let passed = 0;
@@ -93,13 +85,13 @@ check("clone is placed to the right of the source", () => {
   assert.ok(Math.abs(sourceCentre - cloneCentre) <= 0.5, `${sourceCentre} vs ${cloneCentre}`);
 });
 
-check("one arrow binds both class frames with 1:1 crowfoot heads", () => {
+check("one arrow binds both class frames with 1:1 cardinality heads", () => {
   assert.ok(arrow);
   assert.equal(arrow.type, "arrow");
   assert.equal(arrow.startBinding.elementId, sourceFrameAfter.id);
   assert.equal(arrow.endBinding.elementId, cloneFrame.id);
-  assert.equal(arrow.startArrowhead, "crowfoot_one");
-  assert.equal(arrow.endArrowhead, "crowfoot_one");
+  assert.equal(arrow.startArrowhead, "cardinality_one");
+  assert.equal(arrow.endArrowhead, "cardinality_one");
   assert.equal(arrow.elbowed, false);
   assert.deepEqual(arrow.customData.relation, { fromGrid: sourceId, toGrid: cloneId });
   assert.ok(sourceFrameAfter.boundElements?.some((entry) => entry.id === arrow.id));
@@ -163,16 +155,31 @@ check("a deleted clone frame is revived under the same id, never duplicated", ()
   );
 });
 
-check("cardinality presets set both native crowfoot heads", () => {
+check("cardinality presets set both native heads", () => {
   assert.equal(RELATION_PRESETS.length, 4);
   assert.equal(describeRelation(arrow).preset, "one-one");
   const many = applyCardinalityToElements(result.elements, result.arrowId, "many-many");
   assert.ok(many);
   const manyArrow = many.find((el) => el.id === result.arrowId);
-  assert.equal(manyArrow.startArrowhead, "crowfoot_many");
-  assert.equal(manyArrow.endArrowhead, "crowfoot_many");
+  assert.equal(manyArrow.startArrowhead, "cardinality_many");
+  assert.equal(manyArrow.endArrowhead, "cardinality_many");
   assert.equal(describeRelation(manyArrow).preset, "many-many");
   assert.equal(applyCardinalityToElements(many, result.arrowId, "many-many"), null);
+});
+
+check("legacy crowfoot heads still report their preset", () => {
+  const many = applyCardinalityToElements(result.elements, result.arrowId, "many-many");
+  const native = many.find((el) => el.id === result.arrowId);
+  const legacy = { ...native, startArrowhead: "crowfoot_many", endArrowhead: "crowfoot_many" };
+  // a board saved before the rename still lights up its preset
+  assert.equal(describeRelation(legacy).preset, "many-many");
+  assert.equal(canonicalHead("crowfoot_one"), "cardinality_one");
+  assert.equal(applyCardinalityToElements([legacy], result.arrowId, "many-many"), null);
+  // switching a legacy arrow to another preset writes the native names
+  const switched = applyCardinalityToElements([legacy], result.arrowId, "one-many");
+  assert.ok(switched, "applyCardinalityToElements returned nothing");
+  assert.equal(switched.find((el) => el.id === result.arrowId).startArrowhead, "cardinality_one");
+  assert.equal(switched.find((el) => el.id === result.arrowId).endArrowhead, "cardinality_many");
 });
 
 check("class frames and grid cells stay disjoint", () => {

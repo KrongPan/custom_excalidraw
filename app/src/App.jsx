@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Excalidraw, MainMenu } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import ErrorBoundary from "./ErrorBoundary.jsx";
+import { sceneIsBusy } from "./busy.js";
 import { LANG_CODE } from "./i18n.js";
 import TableBuilder from "./TableBuilder.jsx";
 import ErBuilder from "./ErBuilder.jsx";
@@ -424,6 +425,23 @@ const TOOLS_MARGIN = 8;
    step aside; the same breakpoint as the stylesheet. */
 const isPhone = () => window.matchMedia("(max-width: 560px)").matches;
 
+/* A remote scene that lands in the middle of a gesture waits for it, but only
+   this long: a guard that never clears must not swallow the other side's work. */
+const REMOTE_HOLD_MS = 4000;
+const REMOTE_HOLD_STEP = 200;
+
+/* 0.18 dropped `scrollToContent` for the viewport API. Reveal elements without
+   touching the zoom — what `fitToContent: false` did — so a fresh table or a
+   rebuilt class comes into view at the size the board is already at. */
+function revealElements(api, elements) {
+  if (!api?.setViewport || !elements?.length) return;
+  try {
+    api.setViewport({ target: elements, fit: "none", animation: true });
+  } catch {
+    /* the reveal is a nicety */
+  }
+}
+
 export default function App() {
   const boardId = useRef(readBoardId()).current;
   // the board's room, when the server knows one: the badge and the way back
@@ -460,6 +478,8 @@ export default function App() {
   // whatever this browser used last
   const themePrefRef = useRef(theme);
   const [toolsEpoch, setToolsEpoch] = useState(0);
+  // the phone layout has no overflow row, so the extra tools move into ☰
+  const [phone, setPhone] = useState(isPhone);
   // DOM slot inside the drawing tools row; the table button is portalled into it.
   const [tableSlot, setTableSlot] = useState(null);
   // the minimap is on unless someone turned it off; the choice survives a reload
@@ -554,6 +574,7 @@ export default function App() {
   const onChangeRef = useRef(null);
   const remoteRef = useRef(null);
   const remoteTimerRef = useRef(0);
+  const remoteHoldRef = useRef(0); // when a deferred remote scene started waiting
   // Remote laser trails are Excalidraw collaborators: the component already
   // knows how to fade a trail for every collaborator whose pointer is a laser.
   const collabRef = useRef(new Map());
@@ -710,9 +731,15 @@ export default function App() {
     const stack = el.querySelector(":scope > .Stack.Stack_horizontal") || el.querySelector(".Stack.Stack_horizontal");
     if (!stack) return undefined;
     toolsRef.current = el;
-    // measured before the class lands, so this is the top band Excalidraw gave it
+    // measured before the class lands, so this is the row Excalidraw gave it
     const natural = el.getBoundingClientRect();
-    el.style.top = `${Math.max(TOOLS_MARGIN, natural.top)}px`;
+    // The back button, the menu row and the docked status share one centre line.
+    // Sit the row on that line rather than on Excalidraw's own top inset, which
+    // moved up between releases (14 -> 4 in 0.18 next).
+    const band = canvasRef.current?.querySelector(".FixedSideContainer_side_top");
+    const bandRect = band?.getBoundingClientRect();
+    const centre = bandRect?.height ? bandRect.top + bandRect.height / 2 : natural.top + natural.height / 2;
+    el.style.top = `${Math.round(Math.max(TOOLS_MARGIN, centre - natural.height / 2))}px`;
     el.classList.add("tools-floating");
 
     // The table button is a React portal, not DOM surgery: this span only marks
@@ -775,8 +802,12 @@ export default function App() {
   useEffect(() => {
     if (phase !== "ready") return undefined;
     const query = window.matchMedia("(max-width: 560px)");
+    // the ☰ menu carries the extra tools on phones and drops them on desktop
+    const sync = () => setPhone(query.matches);
+    sync();
     let frame = 0;
     const onChange = () => {
+      sync();
       setToolsEpoch((epoch) => epoch + 1);
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
@@ -1031,8 +1062,9 @@ export default function App() {
         staleSceneRef.current = sceneKey(api.getSceneElementsIncludingDeleted?.() ?? api.getSceneElements());
       }
       staleUntilRef.current = Date.now() + 900;
-      // a restore is the whole board, not a delta: replace rather than merge
-      api.updateScene({ elements });
+      // a restore is the whole board, not a delta: replace rather than merge,
+      // and tell the store (NEVER, so restoring adds no undo step of its own)
+      api.updateScene({ elements, captureUpdate: "NEVER" });
       const body = payloadFor(api.getSceneElements(), api.getAppState(), api.getFiles());
       window.clearTimeout(timerRef.current);
       pendingRef.current = null;
@@ -1210,19 +1242,16 @@ export default function App() {
       // pass finds nothing to do, so this settles instead of looping.
       const api = apiRef.current;
       const scene = api?.getSceneElementsIncludingDeleted?.() ?? elements;
-      // Excalidraw 0.18 keys: group drags set selectedElementsAreBeingDragged,
+      // Excalidraw 0.18 keys: a group drag sets selectedElementsAreBeingDragged,
       // not a `draggingElement` field. The heal pass must stay out of every
       // live gesture, otherwise syncRelations and Excalidraw's own bound-arrow
       // update fight each other and the connector flickers while a table moves.
-      const busy =
-        appState?.selectedElementsAreBeingDragged ||
-        appState?.resizingElement ||
-        appState?.selectionElement ||
-        appState?.newElement ||
-        appState?.editingTextElement ||
-        appState?.editingLinearElement;
+      const busy = sceneIsBusy(appState);
+      // a slider drag is our own gesture: a repair written with NEVER between two
+      // eventual previews would cut that drag out of its single undo step
+      const previewing = Boolean(resizeDragRef.current);
 
-      if (!busy) {
+      if (!busy && !previewing) {
         const grids = new Set(
           scene.filter((el) => el.customData?.grid && !el.isDeleted).map((el) => el.customData.grid),
         );
@@ -1399,17 +1428,24 @@ export default function App() {
     if (!api || !remote) return;
     const state = api.getAppState();
 
-    // never yank elements out from under a drag or an open text editor
-    if (state.draggingElement || state.newElement || state.editingElement) {
-      remoteRef.current = { scene: remote, options };
-      window.clearTimeout(remoteTimerRef.current);
-      remoteTimerRef.current = window.setTimeout(() => {
-        const next = remoteRef.current;
-        remoteRef.current = null;
-        if (next) applyRemote(next.scene, next.options);
-      }, 250);
-      return;
+    // never yank elements out from under a live gesture: a drag, a resize, a
+    // rotation, a shape being drawn, or an open text / point editor. The update
+    // waits for the gesture instead of being dropped, but not forever.
+    if (sceneIsBusy(state)) {
+      const since = remoteHoldRef.current || Date.now();
+      if (Date.now() - since < REMOTE_HOLD_MS) {
+        remoteHoldRef.current = since;
+        remoteRef.current = { scene: remote, options };
+        window.clearTimeout(remoteTimerRef.current);
+        remoteTimerRef.current = window.setTimeout(() => {
+          const next = remoteRef.current;
+          remoteRef.current = null;
+          if (next) applyRemote(next.scene, next.options);
+        }, REMOTE_HOLD_STEP);
+        return;
+      }
     }
+    remoteHoldRef.current = 0;
 
     // this scene did not come from our slider: the drag base is stale now
     forgetResizeDrag();
@@ -1794,11 +1830,7 @@ export default function App() {
         // rebuilds into one entry and an undo lands on a half-applied scene
         captureUpdate: "IMMEDIATELY",
       });
-      try {
-        api.scrollToContent(rebuilt, { fitToContent: false, animate: true });
-      } catch {
-        /* nicety */
-      }
+      revealElements(api, rebuilt);
       const after = api.getSceneElements();
       setSelectedGrid(describeGrid(after, meta.grid));
       queueSave(after, api.getAppState(), api.getFiles());
@@ -1903,12 +1935,14 @@ export default function App() {
   /* --------------------------------------------------- table row/column sizes */
 
   /**
-   * Resize one track of the selected grid. `capture` decides whether Excalidraw
-   * records an undo step ("NEVER" for live previews, "IMMEDIATELY" for real work)
-   * and `rewrap: false` skips the text measuring pass while a slider is moving.
+   * Resize one track of the selected grid. `capture` decides how Excalidraw
+   * records the change ("EVENTUALLY" for live previews, folded into the next
+   * capture; "IMMEDIATELY" for real work), `rewrap: false` skips the text
+   * measuring pass while a slider is moving, and `newerThan` (id -> version)
+   * lifts the result past the versions the previews already wrote.
    */
   const applyResize = useCallback(
-    (meta, axis, index, size, { base, rewrap = true, capture = "IMMEDIATELY" } = {}) => {
+    (meta, axis, index, size, { base, rewrap = true, capture = "IMMEDIATELY", newerThan } = {}) => {
       const api = apiRef.current;
       if (!api || !meta?.grid) throw new Error("คลิกเลือกช่องในตารางก่อน");
       const source = base ?? api.getSceneElements();
@@ -1918,7 +1952,18 @@ export default function App() {
       // hand over the finished shape, not a half-finished one: every text has to
       // fit its cell before the entry is captured, otherwise Excalidraw grows the
       // cell itself right after the update and the undo/redo pair disagrees
-      const healed = healGrid(result.elements, meta.grid) ?? result.elements;
+      let healed = healGrid(result.elements, meta.grid) ?? result.elements;
+      if (newerThan) {
+        // 0.18 only counts an element as changed when its version is newer than
+        // the one in the live scene, so a capture replayed from the pre-drag
+        // scene has to step past the versions the previews already wrote
+        healed = healed.map((el) => ({
+          ...el,
+          version: Math.max(el.version, (newerThan.get(el.id) ?? 0) + 1),
+          versionNonce: Math.floor(Math.random() * 2 ** 31),
+          updated: Date.now(),
+        }));
+      }
       api.updateScene({ elements: healed, captureUpdate: capture });
       return result;
     },
@@ -1944,7 +1989,12 @@ export default function App() {
       if (resizeFrameRef.current) return;
       resizeFrameRef.current = requestAnimationFrame(() => {
         resizeFrameRef.current = 0;
-        applyResize(meta, axis, index, size, { rewrap: false, capture: "NEVER" });
+        // EVENTUALLY, not NEVER: 0.18 moves the history snapshot forward on a
+        // NEVER update, and it also ignores elements whose version is not newer
+        // than the live scene's. Keeping the previews eventual leaves the
+        // snapshot on the pre-drag scene and lets the commit below record the
+        // whole drag as exactly one step.
+        applyResize(meta, axis, index, size, { rewrap: false, capture: "EVENTUALLY" });
       });
     },
     [applyResize],
@@ -1963,15 +2013,16 @@ export default function App() {
       resizeDragRef.current = null;
       const sameDrag =
         drag && drag.grid === meta.grid && drag.axis === axis && drag.index === index && drag.epoch === sceneEpochRef.current;
-      if (sameDrag) {
-        // the previews were never captured, so rewind first: the captured update
-        // then replays the whole drag instead of just its last pixel of movement
-        api.updateScene({ elements: drag.elements, captureUpdate: "NEVER" });
-      }
+      // the previews are pending eventual changes: this capture folds them in, so
+      // the entry spans the whole drag. Replaying from the pre-drag scene keeps
+      // the final size exact instead of the last preview's rounded one, and the
+      // version lift below is what makes the store take these elements at all.
+      const liveVersions = new Map(api.getSceneElements().map((el) => [el.id, el.version]));
       const result = applyResize(meta, axis, index, size, {
         base: sameDrag ? drag.elements : undefined,
         rewrap: true,
         capture: "IMMEDIATELY",
+        newerThan: liveVersions,
       });
       const after = api.getSceneElements();
       if (result) {
@@ -2021,12 +2072,12 @@ export default function App() {
       const offsetX = Number.isFinite(right) ? Math.round(right) + 120 : 0;
       const placed = fresh.map((el) => ({ ...el, x: el.x + offsetX }));
 
-      api.updateScene({ elements: [...current, ...placed] });
-      try {
-        api.scrollToContent(placed, { fitToContent: false, animate: true });
-      } catch {
-        /* scrolling is a nicety */
-      }
+      // IMMEDIATELY: dropping a table on the board is a gesture of its own, so
+      // it gets its own undo step, and the store learns about the new elements
+      // either way — a scene it never saw would be replayed as new by the next
+      // capture, which used to drag the whole table into the resize's step.
+      api.updateScene({ elements: [...current, ...placed], captureUpdate: "IMMEDIATELY" });
+      revealElements(api, placed);
 
       queueSave(api.getSceneElements(), api.getAppState(), api.getFiles());
       return placed.length;
@@ -2056,14 +2107,7 @@ export default function App() {
       });
       const after = api.getSceneElements();
       setSelectedClass(describeClass(after, meta.grid));
-      try {
-        api.scrollToContent(
-          after.filter((el) => el.customData?.grid === meta.grid),
-          { fitToContent: false, animate: true },
-        );
-      } catch {
-        /* nicety */
-      }
+      revealElements(api, after.filter((el) => el.customData?.grid === meta.grid));
       queueSave(after, api.getAppState(), api.getFiles());
       return result.count;
     },
@@ -2813,7 +2857,7 @@ export default function App() {
             }}
             onChange={onChange}
             onPointerUpdate={sendLaserPointer}
-            excalidrawAPI={(api) => {
+            onExcalidrawAPI={(api) => {
               apiRef.current = api;
               window.__boardsApi = api; // handy for the e2e harness
             }}
@@ -2844,6 +2888,26 @@ export default function App() {
               <MainMenu.Item icon={<IconClock />} data-testid="main-menu-history" onSelect={openHistory}>
                 ประวัติ
               </MainMenu.Item>
+              <MainMenu.Separator />
+              {/* The phone row is Excalidraw's own bottom dock and it is full at
+                  393 px, so the extra tools move in here instead of the ⋮ row;
+                  on the desktop they stay in the row and this group is absent. */}
+              {phone ? (
+                <MainMenu.Group title="เครื่องมือเพิ่มเติม">
+                  {toolMenuItems
+                    .filter((item) => item.key !== "history")
+                    .map((item) => (
+                      <MainMenu.Item
+                        key={item.key}
+                        icon={item.icon}
+                        data-testid={`main-menu-${item.key}`}
+                        onSelect={item.onSelect}
+                      >
+                        {item.label}
+                      </MainMenu.Item>
+                    ))}
+                </MainMenu.Group>
+              ) : null}
               <MainMenu.Separator />
               <MainMenu.Group title="Excalidraw links">
                 <MainMenu.DefaultItems.Socials />

@@ -671,21 +671,25 @@ async function run() {
   await cdp.viewport(393, 852);
   await sleep(1600);
   const phone = await cdp.evaluate(`(() => {
-    const row = document.querySelector(".App-toolbar--mobile");
+    /* The phone row is docked to the bottom edge in 0.18 next and has no
+       .App-toolbar--mobile marker, so measure the one visible App-toolbar. */
+    const rows = [...document.querySelectorAll(".App-toolbar")].filter((el) => el.getBoundingClientRect().width > 0);
+    const row = rows[0] ?? null;
     const box = row?.getBoundingClientRect();
     return {
       row: Boolean(row),
       noteButton: Boolean(document.querySelector(".tools-note, .tools-note-slot")),
       popover: Boolean(document.querySelector(".note-colors, .note-swatch, .note-hint")),
       inside: box ? box.left >= 0 && box.right <= document.documentElement.clientWidth + 1 : false,
-      rowFits: row ? row.scrollWidth <= row.clientWidth + 1 : false,
+      docked: box ? box.bottom >= window.innerHeight - 90 : false,
       pageFits: document.documentElement.scrollWidth <= window.innerWidth,
       width: box && Math.round(box.width),
+      rows: rows.length,
     };
   })()`);
   check(
-    "at 393 px the mobile tool row has no note button and does not overflow",
-    phone.row && !phone.noteButton && !phone.popover && phone.inside && phone.rowFits && phone.pageFits,
+    "at 393 px the docked tool row has no note button and does not overflow",
+    phone.row && phone.rows === 1 && phone.docked && !phone.noteButton && !phone.popover && phone.inside && phone.pageFits,
     JSON.stringify(phone),
   );
   await cdp.screenshot(path.join(SHOTS, "thai-wrap-phone.png"));

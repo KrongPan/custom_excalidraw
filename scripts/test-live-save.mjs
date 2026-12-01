@@ -123,9 +123,10 @@ async function drawRect(page, x, y) {
   // A background tab still takes pointer input but swallows the "r" shortcut,
   // so pick the rectangle tool the way a person would: click its button.
   await page.evaluate(`window.focus()`);
+  // Excalidraw labels its tools in the active locale (Thai here), so the name
+  // is not a stable handle; the data-testid it ships with is.
   const tool = await page.evaluate(`(() => {
-    const nodes = [...document.querySelectorAll(".App-toolbar label, .App-toolbar button, .App-toolbar .ToolIcon")];
-    const target = nodes.find((node) => /Rectangle/i.test(node.title || node.getAttribute("aria-label") || ""));
+    const target = document.querySelector('[data-testid="toolbar-rectangle"]');
     return target ? (target.click(), true) : false;
   })()`);
   assert(tool, "the rectangle tool is not in the toolbar");

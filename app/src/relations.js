@@ -22,11 +22,28 @@ const CLONE_GAP = 140;
 const BIND_GAP = 4;
 const ARROW_INK = "#495057";
 
+/**
+ * Excalidraw 0.18 renamed the cardinality heads (`crowfoot_one` ->
+ * `cardinality_one`); the old spellings survive only as an input alias, so what
+ * we write has to be the new name and what we read may be either.
+ */
+const HEAD_ALIASES = {
+  crowfoot_one: "cardinality_one",
+  crowfoot_many: "cardinality_many",
+  crowfoot_one_or_many: "cardinality_one_or_many",
+};
+
+/** The canonical spelling of an arrowhead, whether the board is old or new. */
+export function canonicalHead(head) {
+  if (typeof head !== "string") return null;
+  return HEAD_ALIASES[head] ?? head;
+}
+
 export const RELATION_PRESETS = [
-  { id: "one-one", label: "1 : 1", start: "crowfoot_one", end: "crowfoot_one" },
-  { id: "one-many", label: "1 : N", start: "crowfoot_one", end: "crowfoot_many" },
-  { id: "many-one", label: "N : 1", start: "crowfoot_many", end: "crowfoot_one" },
-  { id: "many-many", label: "N : N", start: "crowfoot_many", end: "crowfoot_many" },
+  { id: "one-one", label: "1 : 1", start: "cardinality_one", end: "cardinality_one" },
+  { id: "one-many", label: "1 : N", start: "cardinality_one", end: "cardinality_many" },
+  { id: "many-one", label: "N : 1", start: "cardinality_many", end: "cardinality_one" },
+  { id: "many-many", label: "N : N", start: "cardinality_many", end: "cardinality_many" },
 ];
 
 const round = (n) => Math.round(n * 100) / 100;
@@ -165,8 +182,8 @@ function makeRelationArrow({ id, endpoints, fromFrame, toFrame, fromGrid, toGrid
     lastCommittedPoint: null,
     startBinding: { elementId: fromFrame.id, focus: 0, gap: BIND_GAP },
     endBinding: { elementId: toFrame.id, focus: 0, gap: BIND_GAP },
-    startArrowhead: "crowfoot_one",
-    endArrowhead: "crowfoot_one",
+    startArrowhead: "cardinality_one",
+    endArrowhead: "cardinality_one",
     elbowed: false,
     customData: { relation: { fromGrid, toGrid } },
   };
@@ -179,8 +196,8 @@ function makeRelationArrow({ id, endpoints, fromFrame, toFrame, fromGrid, toGrid
 export function describeRelation(arrow) {
   const rel = arrow?.customData?.relation;
   if (!arrow || arrow.type !== "arrow" || !rel?.fromGrid || !rel?.toGrid) return null;
-  const start = arrow.startArrowhead ?? null;
-  const end = arrow.endArrowhead ?? null;
+  const start = canonicalHead(arrow.startArrowhead);
+  const end = canonicalHead(arrow.endArrowhead);
   const preset = RELATION_PRESETS.find((p) => p.start === start && p.end === end);
   return {
     arrowId: arrow.id,
@@ -438,7 +455,10 @@ export function applyCardinalityToElements(elements, arrowId, presetId) {
   const list = Array.isArray(elements) ? elements : [];
   const arrow = list.find((el) => el.id === arrowId && el.type === "arrow" && !el.isDeleted);
   if (!arrow) return null;
-  if (arrow.startArrowhead === preset.start && arrow.endArrowhead === preset.end) return null;
+  // compare canonically: a board saved with crowfoot_* already shows this preset
+  if (canonicalHead(arrow.startArrowhead) === preset.start && canonicalHead(arrow.endArrowhead) === preset.end) {
+    return null;
+  }
   return list.map((el) =>
     el === arrow ? bumpElement(el, { startArrowhead: preset.start, endArrowhead: preset.end }) : el,
   );
