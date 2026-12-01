@@ -1389,6 +1389,28 @@ code {
   background: var(--accent-soft);
 }
 
+/* a soft halo when the snap engages: the visual "click" of the magnet */
+.arrow-magnet-ring.is-pulse {
+  animation: arrow-magnet-pulse 280ms ease-out;
+}
+
+@keyframes arrow-magnet-pulse {
+  from {
+    transform: translate(-50%, -50%) scale(0.72);
+    opacity: 0.95;
+  }
+  to {
+    transform: translate(-50%, -50%) scale(2.1);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arrow-magnet-ring.is-pulse {
+    animation: none;
+  }
+}
+
 .relation-waypoints {
   position: absolute;
   inset: 0;

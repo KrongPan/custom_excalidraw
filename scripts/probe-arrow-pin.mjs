@@ -22,6 +22,8 @@ const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const SHOTS = "/tmp/fix-arrow";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const TIP_TOLERANCE = 1.5;
+/** Uncaught page exceptions and console errors, printed with the report. */
+const PAGE_ERRORS = [];
 
 const SHAPES = {
   rectangle: { key: "r", code: "KeyR", vk: 82, type: "rectangle" },
@@ -176,6 +178,16 @@ async function connect(url) {
     ws.once("error", reject);
   });
   const cdp = new CDP(ws);
+  cdp.on("Runtime.exceptionThrown", (params) => {
+    const detail = params.exceptionDetails;
+    const text = detail?.exception?.description || detail?.text || "unknown exception";
+    PAGE_ERRORS.push(text.split("\n")[0]);
+  });
+  cdp.on("Runtime.consoleAPICalled", (params) => {
+    if (params.type !== "error") return;
+    const text = (params.args || []).map((arg) => arg.value ?? arg.description ?? "").join(" ").slice(0, 200);
+    PAGE_ERRORS.push(`console.error: ${text}`);
+  });
   await cdp.send("Page.enable");
   await cdp.send("Runtime.enable");
   return cdp;
@@ -499,7 +511,7 @@ async function insertTable(cdp, sleepMs) {
 
 /* ------------------------------------------------------------ the magnet */
 
-const MAGNET_SHOTS = "/tmp/fix-magnet";
+const MAGNET_SHOTS = "/tmp/fix-magnet3";
 const MAGNET_IDLE_MS = 15000;
 
 function expectPoint(label, actual, expected, failures, tolerance = TIP_TOLERANCE) {
@@ -682,7 +694,7 @@ async function runMagnet({ cdp, base }) {
           await clearArrows();
           await cdp.key("a", "KeyA", 65);
           await sleepMs(150);
-          await dragAndHold(start, rawClient);
+          await dragAndHold(start, rawClient, 340);
           const mid = await cdp.eval(magnetScene);
           const label = `${tag} ${kind}`;
           expectPoint(`${label}: tip while dragging`, mid?.draftTip, expected, failures);
@@ -724,21 +736,101 @@ async function runMagnet({ cdp, base }) {
       return el && { id: el.id, x: el.x, y: el.y, width: el.width, height: el.height, angle: el.angle, roundness: el.roundness };
     })()`);
     const start = { x: rect.left + 250, y: rect.top + 180 };
-    const copy = { ...shape };
-    const edgePin = pinFromPoint(copy, copy.x + copy.width, copy.y + 320 - 260);
-    const edge = pointFromPin(copy, edgePin);
+    const edgeX = shape.x + shape.width;
+    const onEdge = { x: edgeX, y: 320 };
+    const offEdge = (out) => ({ x: rect.left + edgeX + out, y: rect.top + 320 });
+    const approach = { x: rect.left + 720, y: rect.top + 320 };
 
-    // 40 screen px off the outline: no snap, no mark, the tip stays on the pointer.
+    // Approach in 20 px steps from 200 screen px out: only the last step enters
+    // the capture, so the pull animation starts where the probe can sample it.
     await clearArrows();
     await cdp.key("a", "KeyA", 65);
     await sleepMs(150);
-    const far = { x: rect.left + shape.x + shape.width + 40, y: rect.top + 320 };
-    await dragAndHold(start, far);
-    const free = await cdp.eval(magnetScene);
-    expectPoint("40 px away: tip follows the pointer", free?.draftTip, { x: shape.x + shape.width + 40, y: 320 }, failures);
-    if (free?.shown) failures.push("40 px away: snap mark shown without a snap");
-    await cdp.mouse("mouseReleased", far.x, far.y, { button: "left", buttons: 0, clickCount: 1 });
-    await sleepMs(300);
+    const caughtPoint = offEdge(40);
+    await dragAndHold(approach, caughtPoint, 0, 8);
+    const started = Date.now();
+    const samples = [];
+    for (let i = 0; i < 10; i += 1) {
+      await sleepMs(12);
+      const frame = await cdp.eval(magnetScene);
+      samples.push({ at: Date.now() - started, x: frame?.draftTip?.x, shown: frame?.shown });
+    }
+    const caught = await cdp.eval(magnetScene);
+    if (!caught?.shown) failures.push("40 px away: no snap mark while dragging");
+    const dotExpected = { x: edgeX + (caught?.offsetLeft || 0) - rect.left, y: 320 + (caught?.offsetTop || 0) - rect.top };
+    expectPoint("40 px away: dot on the outline", caught?.dot && { x: caught.dot.left, y: caught.dot.top }, dotExpected, failures);
+    const rawX = edgeX + 40;
+    const nearest = samples.reduce((best, sample) => (Math.abs(sample.at - 40) < Math.abs(best.at - 40) ? sample : best), samples[0]);
+    if (!(nearest && nearest.x > edgeX + TIP_TOLERANCE && nearest.x < rawX - TIP_TOLERANCE)) {
+      failures.push(`pull animation: the ~40 ms frame is not between the pointer and the outline (${nearest ? `${nearest.x?.toFixed(1)} at ${nearest.at} ms` : "no sample"})`);
+    }
+    notes.push(`pull animation: ${samples.map((sample) => `${sample.at}ms ${Number.isFinite(sample.x) ? (sample.x - edgeX).toFixed(1) : "?"}`).join(" / ")}`);
+    await sleepMs(Math.max(0, 170 - (Date.now() - started)));
+    const landed = await cdp.eval(magnetScene);
+    expectPoint("pull animation: on the outline after 150 ms", landed?.draftTip, onEdge, failures);
+
+    // Hysteresis: 60 screen px out still holds, 80 px out lets go.
+    await cdp.mouse("mouseMoved", offEdge(60).x, offEdge(60).y, { button: "left", buttons: 1 });
+    await sleepMs(90);
+    const held = await cdp.eval(magnetScene);
+    expectPoint("hysteresis: still snapped 60 px out", held?.draftTip, onEdge, failures);
+    if (!held?.shown) failures.push("hysteresis: no snap mark 60 px out");
+    await cdp.mouse("mouseMoved", offEdge(80).x, offEdge(80).y, { button: "left", buttons: 1 });
+    await sleepMs(90);
+    const letGo = await cdp.eval(magnetScene);
+    expectPoint("hysteresis: released at 80 px", letGo?.draftTip, { x: edgeX + 80, y: 320 }, failures);
+    if (letGo?.shown) failures.push("hysteresis: snap mark still shown 80 px out");
+    await cdp.mouse("mouseReleased", offEdge(80).x, offEdge(80).y, { button: "left", buttons: 0, clickCount: 1 });
+    await sleepMs(500);
+    const letGoAfter = await cdp.eval(magnetScene);
+    if (letGoAfter?.binding) failures.push("hysteresis: the release at 80 px still bound the arrow end");
+    if (letGoAfter?.pin) failures.push("hysteresis: the release at 80 px still stored a pin");
+
+    // The three frames of one pull: catch, mid-flight, landed.
+    await clearArrows();
+    await cdp.key("a", "KeyA", 65);
+    await sleepMs(150);
+    await dragAndHold(approach, caughtPoint, 0, 8);
+    await cdp.shot(`${MAGNET_SHOTS}/engage-1.png`);
+    await sleepMs(35);
+    await cdp.shot(`${MAGNET_SHOTS}/engage-2.png`);
+    await sleepMs(130);
+    await cdp.shot(`${MAGNET_SHOTS}/engage-3.png`);
+    await cdp.mouse("mouseReleased", caughtPoint.x, caughtPoint.y, { button: "left", buttons: 0, clickCount: 1 });
+    await sleepMs(400);
+
+    // Releasing 35 ms into the pull still pins the exact outline point.
+    await clearArrows();
+    await cdp.key("a", "KeyA", 65);
+    await sleepMs(150);
+    await dragAndHold(approach, caughtPoint, 0, 8);
+    await sleepMs(35);
+    await cdp.mouse("mouseReleased", caughtPoint.x, caughtPoint.y, { button: "left", buttons: 0, clickCount: 1 });
+    await sleepMs(600);
+    const cut = await cdp.eval(magnetScene);
+    expectPoint("release mid-pull: tip on the outline", cut?.tip, onEdge, failures);
+    if (cut?.binding?.elementId !== shape.id) failures.push("release mid-pull: the release did not bind to the shape");
+    if (!cut?.pin) failures.push("release mid-pull: the release stored no pin");
+    if (cut?.shown) failures.push("release mid-pull: snap mark still showing after release");
+
+    // The pointer crosses the outline into the shape: the tip stays on the edge.
+    await clearArrows();
+    await cdp.key("a", "KeyA", 65);
+    await sleepMs(150);
+    const insideFrom = { x: rect.left + edgeX + 120, y: rect.top + 300 };
+    const insideTo = { x: rect.left + edgeX - 30, y: rect.top + 340 };
+    await dragAndHold(insideFrom, insideTo, 160, 6);
+    const insideEdge = { x: edgeX, y: 340 };
+    const inside = await cdp.eval(magnetScene);
+    expectPoint("30 px inside: tip on the outline", inside?.draftTip, insideEdge, failures);
+    if (!inside?.shown) failures.push("30 px inside: no snap mark while dragging");
+    await cdp.shot(`${MAGNET_SHOTS}/inside-30px-dragging.png`);
+    await cdp.mouse("mouseReleased", insideTo.x, insideTo.y, { button: "left", buttons: 0, clickCount: 1 });
+    await sleepMs(500);
+    const insideAfter = await cdp.eval(magnetScene);
+    notes.push(`inside state: ${JSON.stringify(await cdp.eval(`(() => { const s = window.__boardsApi.getAppState(); return { tool: s.activeTool?.type, newElement: s.newElement?.type ?? null, dragging: s.draggingElement?.type ?? null, editingLinear: s.editingLinearElement?.elementId ?? null, selectedLinear: s.selectedLinearElement?.elementId ?? null, multi: s.multiElement?.id ?? null, arrows: window.__boardsApi.getSceneElements().filter((el) => el.type === "arrow").map((el) => ({ p0: el.points?.[0], last: el.points?.at(-1), bind: el.endBinding?.elementId ?? null, start: el.startBinding?.elementId ?? null })) }; })()`))}`);
+    expectPoint("30 px inside: tip after release", insideAfter?.tip, insideEdge, failures);
+    if (insideAfter?.binding?.elementId !== shape.id) failures.push("30 px inside: the release did not bind to the shape");
 
     // Alt held: the magnet is off even at 20 screen px.
     await clearArrows();
@@ -809,6 +901,7 @@ async function runMagnet({ cdp, base }) {
         await cdp.mouse("mouseReleased", drop.x, drop.y, { button: "left", buttons: 0, clickCount: 1 });
         await sleepMs(500);
         const dropped = await cdp.eval(magnetScene);
+        notes.push(`endpoint arrows: ${JSON.stringify(await cdp.eval(`window.__boardsApi.getSceneElements().filter((el) => el.type === "arrow").map((el) => ({ x: Math.round(el.x), y: Math.round(el.y), p0: el.points?.[0], last: el.points?.at(-1), bind: el.endBinding?.elementId ?? null }))`))}`);
         expectPoint("endpoint drag: tip after release", dropped && dropped.tip, { x: shape.x, y: 300 }, failures);
         if (dropped?.binding?.elementId !== shape.id) failures.push("endpoint drag: release did not bind to the shape");
         // point editing keeps the app busy, so the pin pass settles once it ends
@@ -823,6 +916,16 @@ async function runMagnet({ cdp, base }) {
 
     // Touch: the finger is a pointer too, and the same magnet has to hold.
     await clearArrows();
+    const afterClear = await cdp.eval(`(() => {
+      const state = window.__boardsApi.getAppState();
+      return {
+        arrows: window.__boardsApi.getSceneElements().filter((el) => el.type === "arrow" && !el.isDeleted).length,
+        tool: state.activeTool?.type ?? null,
+        editing: state.editingLinearElement?.elementId ?? null,
+        selectedLinear: state.selectedLinearElement?.elementId ?? null,
+      };
+    })()`);
+    notes.push(`after clearArrows: ${JSON.stringify(afterClear)}`);
     await cdp.key("a", "KeyA", 65);
     await sleepMs(150);
     const touchTo = { x: rect.left + shape.x + shape.width + 20, y: rect.top + 300 };
@@ -841,6 +944,19 @@ async function runMagnet({ cdp, base }) {
     await cdp.shot(`${MAGNET_SHOTS}/touch-dragging.png`);
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await sleepMs(500);
+    const touchState = await cdp.eval(`(() => {
+      const state = window.__boardsApi.getAppState();
+      return {
+        arrows: window.__boardsApi.getSceneElements().filter((el) => el.type === "arrow" && !el.isDeleted).map((el) => ({
+          tip: [Math.round(el.x + el.points.at(-1)[0]), Math.round(el.y + el.points.at(-1)[1])],
+          bind: el.endBinding?.elementId ?? null,
+        })),
+        draft: Boolean(state.newElement),
+        tool: state.activeTool?.type ?? null,
+        editing: state.editingLinearElement?.elementId ?? null,
+      };
+    })()`);
+    notes.push(`after touch release: ${JSON.stringify(touchState)}`);
     const lifted = await cdp.eval(magnetScene);
     expectPoint("touch: tip after release", lifted && lifted.tip, { x: shape.x + shape.width, y: 300 }, failures);
     if (lifted?.binding?.elementId !== shape.id) failures.push("touch: release did not bind to the shape");
@@ -948,12 +1064,13 @@ async function runMagnet({ cdp, base }) {
       notes.push(`table: release bound ${bound?.binding?.elementId ?? "nothing"} (framed ${table.framed})`);
     }
 
+
   return { failures, notes };
 }
 
 /* ------------------------------------------------------ the reverse magnet */
 
-const REVERSE_SHOTS = "/tmp/fix-magnet2";
+const REVERSE_SHOTS = "/tmp/fix-magnet3/reverse";
 
 /** What the page shows while shapes are dragged: shapes, tip, mark, bindings. */
 const reverseScene = `(() => {
@@ -1249,7 +1366,7 @@ async function runReverseMagnet({ cdp, base }) {
     }
     await cdp.shot(`${REVERSE_SHOTS}/diamond-corner-released.png`);
 
-    /* 4. 40 px away: nothing may snap, bind or pin. */
+    /* 4. 60 px away: nothing may snap, bind or pin. */
     await reset();
     const farShape = await drawShape("rectangle", box);
     const farArrow = await drawArrow({ x: 1000, y: 760 }, { x: 860, y: 300 });
@@ -1257,22 +1374,22 @@ async function runReverseMagnet({ cdp, base }) {
     const farTip = farArrow.arrow.end;
     await selectOnly(cdp, farShape.id);
     await sleepMs(200);
-    const shortBy40 = farTip.x - 40 - (farShape.x + farShape.width);
+    const shortBy60 = farTip.x - 60 - (farShape.x + farShape.width);
     const farGrab = centreOf(rect, farShape);
-    const farDrop = { x: farGrab.x + shortBy40, y: farGrab.y };
+    const farDrop = { x: farGrab.x + shortBy60, y: farGrab.y };
     await dragAndHold(farGrab, farDrop);
     const farMid = await cdp.eval(reverseScene);
     const farDrag = farMid.shapes.find((el) => el.id === farShape.id);
-    if (!farDrag) failures.push("40 px away: the rectangle vanished while dragging");
-    else if (Math.abs(farDrag.x + farDrag.width - (farTip.x - 40)) > TIP_TOLERANCE) {
-      failures.push(`40 px away: the shape was moved by the magnet (edge ${(farDrag.x + farDrag.width).toFixed(2)})`);
+    if (!farDrag) failures.push("60 px away: the rectangle vanished while dragging");
+    else if (Math.abs(farDrag.x + farDrag.width - (farTip.x - 60)) > TIP_TOLERANCE) {
+      failures.push(`60 px away: the shape was moved by the magnet (edge ${(farDrag.x + farDrag.width).toFixed(2)})`);
     }
-    if (farMid.shown) failures.push("40 px away: snap mark shown without a snap");
-    await cdp.shot(`${REVERSE_SHOTS}/rectangle-40px-dragging.png`);
+    if (farMid.shown) failures.push("60 px away: snap mark shown without a snap");
+    await cdp.shot(`${REVERSE_SHOTS}/rectangle-60px-dragging.png`);
     await release(farDrop);
     const farAfter = await cdp.eval(reverseScene);
-    if (farAfter.arrow?.endBinding) failures.push("40 px away: the release bound the arrow end");
-    if (farAfter.arrow?.pin?.end) failures.push("40 px away: the release stored a pin");
+    if (farAfter.arrow?.endBinding) failures.push("60 px away: the release bound the arrow end");
+    if (farAfter.arrow?.pin?.end) failures.push("60 px away: the release stored a pin");
 
     /* 5. Alt held: the magnet is off and nothing binds. */
     await reset();
@@ -1575,6 +1692,10 @@ async function main() {
     await rm(profile, { recursive: true, force: true });
   }
 
+  if (PAGE_ERRORS.length) {
+    console.log("== page errors");
+    for (const error of [...new Set(PAGE_ERRORS)].slice(0, 20)) console.log(`  ${error}`);
+  }
   const failed = results.filter((result) => result.failures.length);
   console.log(
     failed.length
