@@ -2568,47 +2568,82 @@ export default function App() {
   }
 
   const others = peers.filter((p) => p.id !== meRef.current?.id);
-  const liveLabel = live === "open" ? `${peers.length} คน` : live === "connecting" ? "กำลังเชื่อมต่อ…" : "ออฟไลน์";
-  const liveTitle = others.length ? others.map((p) => p.name).join(", ") : "ยังไม่มีคนอื่นเข้ามาในกระดานนี้";
+  const peopleLabel = `${peers.length} คน`;
+  const peopleTitle = others.length ? others.map((p) => p.name).join(", ") : "ยังไม่มีคนอื่นเข้ามาในกระดานนี้";
   const MAX_AVATARS = 4;
   const shownPeers = peers.slice(0, MAX_AVATARS);
   const extraPeers = Math.max(0, peers.length - shownPeers.length);
-  const presenceTitle = live === "open" ? liveTitle : liveLabel;
-  const presenceLabel =
-    live === "open"
-      ? `คนในกระดานนี้ ${peers.length} คน`
-      : live === "connecting"
-        ? "กำลังเชื่อมต่อกับกระดานนี้"
-        : "ออฟไลน์";
+  const presenceLabel = `คนในกระดานนี้ ${peers.length} คน`;
+  // The stack only says who is here. Whether the board is online is part of the
+  // save pill now, so a lost connection leaves the corner to that one status.
+  const presenceOpen = live === "open";
 
   const savedTime = saveState.at
     ? new Date(saveState.at).toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit" })
     : "";
-  const saveLabel =
-    saveState.kind === "saving"
-      ? "กำลังบันทึกการเปลี่ยนแปลง"
-      : saveState.kind === "error"
-        ? "บันทึกไม่สำเร็จ กดเพื่อลองใหม่"
+  // One status for the whole board. The write state and the connection used to
+  // be two indicators side by side, which read as a contradiction ("saved" next
+  // to a red "offline"); they share this pill instead, in that order of weight:
+  // a failed write wins (it is the only one you can act on), then a lost
+  // connection, then the two transient states, then the quiet "saved".
+  const status =
+    saveState.kind === "error"
+      ? "error"
+      : live === "closed"
+        ? "offline"
+        : live === "connecting"
+          ? "connecting"
+          : saveState.kind === "saving"
+            ? "saving"
+            : "saved";
+  const savedLine =
+    saveState.kind === "error"
+      ? "บันทึกไม่สำเร็จ กดเพื่อลองใหม่"
+      : saveState.kind === "saving"
+        ? "กำลังบันทึกการเปลี่ยนแปลง"
         : savedTime
           ? `บันทึกแล้วเมื่อ ${savedTime}`
           : "บันทึกแล้ว";
+  const liveLine =
+    live === "open"
+      ? "เชื่อมต่อกับกระดานนี้อยู่"
+      : live === "connecting"
+        ? "กำลังเชื่อมต่อกับกระดานนี้"
+        : "ขาดการเชื่อมต่อ การแก้ไขยังถูกเก็บไว้ และจะซิงก์ให้เมื่อกลับมา";
+  // Whichever half the pill shows, the tooltip always carries both.
+  const statusTitle = `${savedLine}\n${liveLine}`;
+  const statusText =
+    status === "error"
+      ? "บันทึกไม่สำเร็จ"
+      : status === "offline"
+        ? "ออฟไลน์"
+        : status === "connecting"
+          ? "กำลังเชื่อมต่อ…"
+          : status === "saving"
+            ? "กำลังบันทึก…"
+            : "บันทึกแล้ว";
+  const statusLabel = status === "saved" ? `${savedLine}. ${liveLine}` : `${statusText}. ${savedLine}. ${liveLine}`;
+  // The pill is a disabled control while there is nothing to click, and Chrome
+  // drops the tooltip of a disabled control, so the wrapper carries the words.
   const savePill = (
-    <button
-      type="button"
-      className={`save-pill ${saveState.kind}`}
-      onClick={retrySave}
-      aria-live="polite"
-      aria-label={saveLabel}
-      title={saveLabel}
-      // status, not a control: only a failed save offers the retry
-      disabled={saveState.kind !== "error"}
-    >
-      <span className="save-dot" aria-hidden="true" />
-      <span className="save-text">
-        {saveState.kind === "saving" ? "กำลังบันทึก…" : saveState.kind === "error" ? "บันทึกไม่สำเร็จ" : "บันทึกแล้ว"}
-      </span>
-      {saveState.kind === "saved" && savedTime ? <span className="save-time">{savedTime}</span> : null}
-    </button>
+    <span className="save-status" title={statusTitle}>
+      <button
+        type="button"
+        className={`save-pill ${status}`}
+        onClick={retrySave}
+        // a status while nothing can be done; a real button again when a click retries
+        role={status === "error" ? undefined : "status"}
+        aria-live="polite"
+        aria-label={statusLabel}
+        disabled={status !== "error"}
+      >
+        <span className="save-dot" aria-hidden="true" />
+        <span className="save-text">{statusText}</span>
+        {savedTime && (status === "saved" || status === "offline") ? (
+          <span className="save-time">{savedTime}</span>
+        ) : null}
+      </button>
+    </span>
   );
 
   const themeButton = (
@@ -2626,12 +2661,13 @@ export default function App() {
 
   const presenceNode = (
     <div
-      className={`presence ${live}${presenceHost ? " docked" : ""}`}
+      className={`presence${presenceHost ? " docked" : ""}${presenceOpen ? "" : " idle"}`}
       ref={presenceRef}
-      title={presenceTitle}
+      title={peopleTitle}
       aria-label={presenceLabel}
+      aria-hidden={presenceOpen ? undefined : "true"}
     >
-      {live === "open" ? (
+      {presenceOpen ? (
         <>
           <span className="presence-avatars">
             {shownPeers.map((peer) => (
@@ -2645,19 +2681,14 @@ export default function App() {
               </span>
             ))}
             {extraPeers > 0 && (
-              <span className="presence-avatar presence-more" title={presenceTitle}>
+              <span className="presence-avatar presence-more" title={peopleTitle}>
                 +{extraPeers}
               </span>
             )}
           </span>
-          <span className="presence-count">{liveLabel}</span>
+          <span className="presence-count">{peopleLabel}</span>
         </>
-      ) : (
-        <span className="presence-state">
-          <i />
-          {liveLabel}
-        </span>
-      )}
+      ) : null}
     </div>
   );
 

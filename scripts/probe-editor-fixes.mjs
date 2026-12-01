@@ -400,7 +400,13 @@ async function waitForServer(base, timeout = 15000) {
       if (saved && saved.cls.includes("saved")) break;
       await sleep(150);
     }
-    check("B3 the existing retry saves once the request goes through", Boolean(saved && saved.cls.includes("saved")), JSON.stringify(saved));
+    // the socket stays blocked on purpose, so the pill keeps saying offline; a
+    // fresh save time next to it is what proves the retry went through
+    check(
+      "B3 the existing retry saves once the request goes through",
+      Boolean(saved && !saved.cls.includes("error") && /\d{2}:\d{2}/.test(saved.text)),
+      JSON.stringify(saved),
+    );
 
     /* ------------------------------------------------------------------ B6 */
     // the boundary cannot be thrown from the outside; prove its fallback copy

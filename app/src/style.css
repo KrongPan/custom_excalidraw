@@ -180,9 +180,11 @@ body {
   user-select: none;
 }
 
-/* Save status: a quiet pill in the top-right corner that says whether the board
-   on disk matches the canvas. Green dot = saved, amber pulse = in flight,
-   red = the write failed and a click retries it. */
+/* Save status: one quiet pill in the top-right corner that says whether the
+   canvas reached the disk and whether the board is still connected. Green dot
+   = saved, amber = in flight or reconnecting, red = the write failed (a click
+   retries it) or the connection is gone. */
+.save-status { display: inline-flex; }
 .save-pill {
   display: inline-flex;
   align-items: center;
@@ -203,6 +205,8 @@ body {
   transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 .save-pill.saving { color: var(--ink); }
+.save-pill.connecting { color: var(--warn); }
+.save-pill.offline { color: var(--bad); }
 .save-pill.error {
   color: var(--bad);
   border-color: color-mix(in srgb, var(--bad) 42%, transparent);
@@ -219,12 +223,14 @@ body {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 20%, transparent);
   flex: none;
 }
-.save-pill.saving .save-dot {
+.save-pill.saving .save-dot,
+.save-pill.connecting .save-dot {
   background: var(--warn);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 22%, transparent);
   animation: save-pulse 1s ease-in-out infinite;
 }
-.save-pill.error .save-dot {
+.save-pill.error .save-dot,
+.save-pill.offline .save-dot {
   background: var(--bad);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--bad) 22%, transparent);
 }
@@ -234,7 +240,8 @@ body {
   50% { opacity: 0.35; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .save-pill.saving .save-dot { animation: none; }
+  .save-pill.saving .save-dot,
+  .save-pill.connecting .save-dot { animation: none; }
 }
 
 /* Docked: the stack rides in Excalidraw's own top-right menu row, right before
@@ -264,7 +271,8 @@ body {
   gap: 6px;
   pointer-events: auto;
 }
-.top-actions.docked .save-pill { height: 33px; padding: 0 11px 0 10px; gap: 7px; font-size: 12.5px; border-radius: 11px; }
+/* One width for every state, so the status never moves in the corner. */
+.top-actions.docked .save-pill { height: 33px; padding: 0 11px 0 10px; gap: 7px; font-size: 12.5px; border-radius: 11px; min-width: 132px; }
 
 .theme-toggle {
   display: inline-flex;
@@ -320,6 +328,8 @@ body {
 }
 .presence.docked {
   position: static;
+  /* the status pill holds the corner, so the stack grows away from it */
+  order: -1;
   height: 33px;
   padding: 0;
   gap: 7px;
@@ -331,6 +341,11 @@ body {
   box-shadow: none;
   /* the FixedSideContainer that holds that row disables pointer events */
   pointer-events: auto;
+}
+/* nobody here: the stack keeps its node (the corner group is laid out around it)
+   but leaves the corner to the status pill */
+.presence.idle {
+  visibility: hidden;
 }
 .presence.docked .presence-avatar {
   width: 28px;
@@ -369,39 +384,6 @@ body {
 .presence-count {
   color: var(--muted);
   font-size: 11.5px;
-}
-
-.presence-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding-right: 2px;
-}
-.presence-state i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #b9b9c0;
-  flex: none;
-}
-.presence.connecting .presence-state i {
-  animation: pulse 1.6s ease-in-out infinite;
-}
-.presence.closed {
-  color: var(--bad);
-}
-.presence.closed .presence-state i {
-  background: var(--bad);
-}
-
-@keyframes pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.3;
-  }
 }
 
 /* ------------------------------------------------------------------ buttons */
@@ -967,10 +949,6 @@ code {
   }
   .presence-avatar:nth-child(n + 4) {
     display: none;
-  }
-  .presence-state {
-    padding-right: 0;
-    font-size: 11px;
   }
   .save-pill { height: 38px; padding: 0 10px 0 9px; font-size: 11px; gap: 5px; }
   .save-pill .save-time { display: none; }
