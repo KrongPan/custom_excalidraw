@@ -1013,7 +1013,7 @@ class Page {
           : `cells.filter((el) => el.customData.r === ${r} && el.customData.c === ${c})`
       };
       if (!target.length) return false;
-      api.scrollToContent(target, { fitToContent: false, animate: false });
+      api.setViewport({ target, fit: "none", animation: false });
       return true;
     })()`);
     await sleep(80);
@@ -1190,7 +1190,7 @@ class Page {
       const count = axis === "row" ? Math.max(...cells.map((el) => el.customData.r)) + 1 : Math.max(...cells.map((el) => el.customData.c)) + 1;
       const track = Math.max(0, Math.min(index > 0 ? index - 1 : 0, count - 1));
       const cell = cells.find((el) => el.customData.r === (axis === "row" ? track : 0) && el.customData.c === (axis === "row" ? 0 : track));
-      if (cell) api.scrollToContent([cell], { fitToContent: false, animate: false });
+      if (cell) api.setViewport({ target: [cell], fit: "none", animation: false });
     })()`);
     await sleep(220);
     return this.tableBox(gridId);
@@ -1407,12 +1407,22 @@ function geometryOf(elements, gridId) {
   };
 }
 
+/* A resize that re-measures text can land a track a few hundredths of a pixel
+   away when the same size comes back from a different path (preview rounding vs
+   the healed commit), so "the same geometry" means the same box within a
+   sub-pixel, not the same decimals. A drag that did nothing still shows up: it
+   moves a whole track, not 0.1 px. */
+const TRACK_TOLERANCE = 0.75;
+const tracksMatch = (a, b) =>
+  a.length === b.length &&
+  a.every(([index, size], at) => b[at] && b[at][0] === index && Math.abs(b[at][1] - size) <= TRACK_TOLERANCE);
 const sameGeometry = (a, b) =>
   !!a &&
   !!b &&
-  JSON.stringify(a.rows) === JSON.stringify(b.rows) &&
-  JSON.stringify(a.cols) === JSON.stringify(b.cols) &&
-  JSON.stringify(a.box) === JSON.stringify(b.box);
+  a.count === b.count &&
+  tracksMatch(a.rows, b.rows) &&
+  tracksMatch(a.cols, b.cols) &&
+  a.box.every((value, at) => Math.abs(b.box[at] - value) <= TRACK_TOLERANCE);
 
 /* --------------------------------------------------------------- the run */
 

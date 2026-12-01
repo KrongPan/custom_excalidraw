@@ -107,7 +107,10 @@ export default function RelationWaypoints({ apiRef, canvasRef, selected, onCommi
       if (!points[drag.index]) return;
       points[drag.index] = point;
       const next = setArrowScenePoints(api.getSceneElements(), drag.arrowId, points);
-      if (next) api.updateScene({ elements: next, captureUpdate: "NEVER" });
+      // EVENTUALLY: a NEVER update moves the history snapshot on 0.18, which
+      // would leave the drag with no undo step. The eventual change is folded
+      // into the capture that finish() takes, so the drag stays one step.
+      if (next) api.updateScene({ elements: next, captureUpdate: "EVENTUALLY" });
     };
 
     const finish = () => {
@@ -120,9 +123,8 @@ export default function RelationWaypoints({ apiRef, canvasRef, selected, onCommi
         api.getSceneElements().find((el) => el.id === drag.arrowId && !el.isDeleted) ?? null;
       if (!final) return;
       const finalScene = api.getSceneElements();
-      // one undo step for the whole drag: rewind the uncaptured previews,
-      // then capture the finished route
-      api.updateScene({ elements: drag.startElements, captureUpdate: "NEVER" });
+      // the previews are pending eventual changes: this capture folds them in, so
+      // the whole drag (and any point added with it) is one undo step
       api.updateScene({ elements: finalScene, captureUpdate: "IMMEDIATELY" });
       onCommit?.();
     };
@@ -148,7 +150,6 @@ export default function RelationWaypoints({ apiRef, canvasRef, selected, onCommi
     const arrow = api.getSceneElements().find((el) => el.id === selected.arrowId && !el.isDeleted);
     if (!arrow) return;
 
-    const startElements = api.getSceneElements();
     let points = arrowScenePoints(arrow);
     let index = pointIndex;
 
@@ -160,11 +161,13 @@ export default function RelationWaypoints({ apiRef, canvasRef, selected, onCommi
       points = [...points.slice(0, segment + 1), bend, ...points.slice(segment + 1)];
       index = segment + 1;
       const next = setArrowScenePoints(api.getSceneElements(), arrow.id, points);
-      if (next) api.updateScene({ elements: next, captureUpdate: "NEVER" });
+      // the new bend belongs to the drag that follows: EVENTUALLY keeps it in
+      // the same undo step as the movement (see onMove)
+      if (next) api.updateScene({ elements: next, captureUpdate: "EVENTUALLY" });
     }
 
     if (!points[index]) return;
-    dragRef.current = { arrowId: arrow.id, index, startElements };
+    dragRef.current = { arrowId: arrow.id, index };
   };
 
   const pointHandles = Array.from({ length: counts.points }, (_, i) => (

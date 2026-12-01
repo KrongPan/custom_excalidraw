@@ -14,6 +14,7 @@
  * redirected, so the dev copy lands under it instead of ~/.cache.
  */
 import { spawn } from "node:child_process";
+import { gzipSync } from "node:zlib";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
@@ -23,7 +24,11 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEV_ALL = join(ROOT, "scripts", "dev-all.mjs");
-const SOURCE = join(ROOT, "gallery", "scenes");
+/* A worktree has no gallery/scenes, so the suite builds a fixture source and
+   hands it to dev:all through DEV_SCENES_DIR; a full checkout uses the real one. */
+const REAL_SOURCE = join(ROOT, "gallery", "scenes");
+/* resolved in main(): the real folder when it exists, a fixture otherwise */
+let SOURCE = process.env.DEV_SCENES_DIR ? resolve(process.env.DEV_SCENES_DIR) : REAL_SOURCE;
 const CONTAINER = "excalidraw-boards";
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -114,7 +119,7 @@ async function startStack(home, extra = []) {
   let log = "";
   const proc = spawn(process.execPath, [DEV_ALL, "--port", String(apiPort), "--vite-port", String(vitePort), ...extra], {
     cwd: ROOT,
-    env: { ...process.env, HOME: home },
+    env: { ...process.env, HOME: home, DEV_SCENES_DIR: SOURCE },
     stdio: ["ignore", "pipe", "pipe"],
   });
   extras.push(proc);
@@ -151,8 +156,33 @@ async function historySample() {
   return null;
 }
 
+/** The smallest source folder dev:all can copy: two boards, one with history. */
+async function buildFixtureSource(base) {
+  const scene = (elements) => JSON.stringify({ type: "excalidraw", version: 2, source: "dev-all-test", elements, appState: { viewBackgroundColor: "#ffffff" }, files: {} });
+  const rect = (id, x, y, stroke) => ({
+    id, type: "rectangle", x, y, width: 200, height: 120, angle: 0, strokeColor: stroke, backgroundColor: "transparent",
+    fillStyle: "solid", strokeWidth: 2, strokeStyle: "solid", roughness: 1, opacity: 100, groupIds: [], frameId: null,
+    roundness: { type: 3 }, seed: 1, version: 1, versionNonce: 1, isDeleted: false, boundElements: null, updated: 1, link: null, locked: false,
+  });
+  /* board-alpha carries a history snapshot so the mtime assertion has a file */
+  await mkdir(join(base, "board-alpha", "history", "changes"), { recursive: true });
+  await writeFile(join(base, "board-alpha", "scene.excalidraw"), scene([rect("alpha-rect", 40, 40, "#1e1e1e")]));
+  await writeFile(join(base, "board-alpha", "meta.json"), JSON.stringify({ title: "Board Alpha", updated: "2024-01-01T00:00:00.000Z" }));
+  await writeFile(join(base, "board-alpha", "history", "index.json"), JSON.stringify({ current: null, changes: [], daily: [] }));
+  const stamp = "2024-01-01T00-00-00-000Z";
+  await writeFile(join(base, "board-alpha", "history", "changes", `${stamp}.excalidraw.gz`), gzipSync(scene([rect("alpha-old", 40, 40, "#e03131")])));
+  /* board-beta is the plain case, no history folder */
+  await mkdir(join(base, "board-beta"), { recursive: true });
+  await writeFile(join(base, "board-beta", "scene.excalidraw"), scene([rect("beta-rect", 80, 60, "#1971c2")]));
+  return base;
+}
+
 async function main() {
   tmp = await mkdtemp(join(tmpdir(), "dev-all-test-"));
+  if (!existsSync(SOURCE)) {
+    SOURCE = await buildFixtureSource(join(tmp, "scenes"));
+    process.stdout.write(`  · no gallery/scenes here, using a fixture source at ${SOURCE}\n`);
+  }
   const home = join(tmp, "home");
   await mkdir(home, { recursive: true });
   const apiPort = await freePort();
@@ -179,7 +209,7 @@ async function main() {
   let output = "";
   child = spawn(process.execPath, [DEV_ALL, "--port", String(apiPort), "--vite-port", String(vitePort)], {
     cwd: ROOT,
-    env: { ...process.env, HOME: home },
+    env: { ...process.env, HOME: home, DEV_SCENES_DIR: SOURCE },
     stdio: ["ignore", "pipe", "pipe"],
   });
   collect(child, (chunk) => {
@@ -192,7 +222,7 @@ async function main() {
   const devData = join(home, ".cache", "excalidraw-boards-dev", "data");
   check(
     "the API runs on the dev copy, not gallery/scenes",
-    Boolean(health) && resolve(health.dataDir) === devData && !resolve(health.dataDir).startsWith(SOURCE),
+    Boolean(health) && resolve(health.dataDir) === devData && !resolve(health.dataDir).startsWith(REAL_SOURCE),
     health ? `dataDir=${health.dataDir}` : "no health answer",
   );
 
@@ -333,7 +363,7 @@ async function main() {
   check(
     "--fresh copies the boards again",
     fresh.health?.ok === true && freshCopy && !existsSync(marker),
-    `health=${fresh.health?.ok} copied=${freshCopy} marker=${existsSync(marker)}`,
+    `health=${fresh.health?.ok} copied=${freshCopy} marker=${existsSync(marker)} log=${fresh.log.split("\n").filter((line) => line.trim()).slice(-14).join(" | ")}`,
   );
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { exportToSvg } from "@excalidraw/excalidraw";
+import { exportScene } from "@excalidraw/excalidraw";
 
 /** Thai month abbreviations, matching the "27 พ.ย." label the panel shows. */
 const THAI_MONTHS = [
@@ -103,7 +103,7 @@ function IconArrow() {
 
 /**
  * Right-side history sheet: the two snapshot tiers, a read-only preview built
- * with exportToSvg, and the restore flow with an inline confirm.
+ * with exportScene, and the restore flow with an inline confirm.
  *
  * The parent owns the restore request (it applies the scene to the canvas), so
  * this component only reports the chosen version through onRestore.
@@ -231,14 +231,17 @@ export default function HistoryPanel({ open, boardId, onClose, onRestore, onRest
         let svg = null;
         if (elements.length) {
           try {
-            const node = await exportToSvg({
-              elements,
-              appState: {
-                viewBackgroundColor: scene?.appState?.viewBackgroundColor || "#ffffff",
-                exportBackground: true,
-                exportPadding: 16,
+            const node = await exportScene({
+              type: "svg",
+              data: {
+                elements,
+                appState: { ...(scene?.appState || {}), viewBackgroundColor: scene?.appState?.viewBackgroundColor || "#ffffff" },
+                files: scene?.files || {},
               },
-              files: scene?.files || {},
+              config: {
+                canvasBackgroundColor: scene?.appState?.viewBackgroundColor || "#ffffff",
+                padding: 16,
+              },
             });
             svg = node?.outerHTML || null;
           } catch {

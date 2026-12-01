@@ -338,20 +338,82 @@ async function waitForServer(base, timeout = 15000) {
     await cdp.viewport(393, 852, true);
     await sleep(1200);
     const phone = await cdp.evaluate(`(() => {
+      /* 0.18 next docks the phone toolbar along the bottom edge instead of
+         giving it its own row under the top bar (no .App-toolbar--mobile any
+         more), so the contract is: one row, inside the screen, sitting on the
+         bottom edge, and nothing spilling sideways. */
       const rows = [...document.querySelectorAll(".App-toolbar")].filter((el) => el.getBoundingClientRect().width > 0);
+      const row = rows[0] ?? null;
+      const box = (el) => {
+        const r = el.getBoundingClientRect();
+        return { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom), width: Math.round(r.width) };
+      };
       return {
         vw: innerWidth,
-        mobile: rows.some((el) => el.classList.contains("App-toolbar--mobile")),
-        rows: rows.map((el) => { const r = el.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width), cls: el.className }; }),
-        maxRight: rows.length ? Math.max(...rows.map((el) => el.getBoundingClientRect().right)) : -1,
+        vh: innerHeight,
+        rows: rows.map((el) => ({ ...box(el), cls: el.className })),
+        docked: row ? row.getBoundingClientRect().bottom >= innerHeight - 90 : false,
+        inside: row ? row.getBoundingClientRect().left >= 0 && row.getBoundingClientRect().right <= innerWidth + 1 : false,
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       };
     })()`);
     check(
       "U5 toolbar re-lays and fits after 1400 -> 393",
-      phone.mobile && phone.maxRight > 0 && phone.maxRight <= 393.5,
+      phone.rows.length === 1 && phone.docked && phone.inside && phone.overflow <= 1,
       `desktop=${JSON.stringify(desktopRow)} phone=${JSON.stringify(phone)}`,
     );
     await cdp.screenshot(path.join(SHOTS, "editor-phone.png"));
+
+    /* ------------------------------------------------------------------ U6 */
+    /* A phone cannot see the ⋮ row at all (it hides at 560px), so every extra
+       tool lives in Excalidraw's ☰ menu instead. Open it at 393 and check the
+       six entries are really there, then run one and close it again. */
+    const PHONE_TOOLS = ["laser", "table", "er", "minimap", "lasso", "history"];
+    await cdp.evaluate(`document.querySelector('[data-testid="main-menu-trigger"]')?.click()`);
+    await cdp.waitFor(`!!document.querySelector(".main-menu")`, { label: "phone main menu", timeout: 5000 });
+    const menu = await cdp.evaluate(`(() => {
+      const items = ${JSON.stringify(PHONE_TOOLS)}.map((key) => {
+        const el = document.querySelector(\`[data-testid="main-menu-\${key}"]\`);
+        if (!el) return { key, present: false };
+        const r = el.getBoundingClientRect();
+        return {
+          key,
+          present: true,
+          visible: Boolean(el.offsetParent) && r.width > 0 && r.height > 0,
+          inside: r.left >= 0 && r.right <= document.documentElement.clientWidth + 1 && r.top >= 0 && r.bottom <= window.innerHeight + 1,
+        };
+      });
+      return { items, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+    })()`);
+    check(
+      "U6 every extra tool sits in the phone ☰ menu, inside 393 px",
+      menu.items.every((item) => item.present && item.visible && item.inside) && menu.overflow <= 1,
+      JSON.stringify(menu),
+    );
+    await cdp.screenshot(path.join(SHOTS, "editor-phone-menu.png"));
+    await cdp.evaluate(`document.querySelector('[data-testid="main-menu-table"]')?.click()`);
+    await cdp.waitFor(`document.querySelector("aside.panel")?.classList.contains("open")`, {
+      label: "table panel from the phone menu",
+      timeout: 5000,
+    });
+    const tablePanel = await cdp.evaluate(`(() => {
+      const panel = document.querySelector("aside.panel");
+      const box = panel.getBoundingClientRect();
+      return {
+        open: panel.classList.contains("open"),
+        left: Math.round(box.left), right: Math.round(box.right), width: Math.round(box.width),
+        vw: document.documentElement.clientWidth,
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    })()`);
+    check(
+      "U6 the phone menu opens a tool (table) without pushing the page sideways",
+      tablePanel.open && tablePanel.left >= 0 && tablePanel.right <= tablePanel.vw + 1 && tablePanel.overflow <= 1,
+      JSON.stringify(tablePanel),
+    );
+    await cdp.screenshot(path.join(SHOTS, "editor-phone-table.png"));
+    await cdp.evaluate(`document.querySelector("aside.panel .icon-btn[aria-label]")?.click()`);
+    await sleep(500);
 
     /* ------------------------------------------------------------------ B3 */
     // `?nows=1` keeps the WebSocket constructor failing (setBlockedURLs cannot

@@ -494,6 +494,21 @@ body {
 .canvas .excalidraw .FixedSideContainer_side_top > .App-menu_top {
   flex: 1 1 auto;
   min-width: 0;
+  /* 0.18 next makes this grid a hard 52 px tall, which is taller than the band:
+     shrink it to the band and centre its items, so the menu button, the shape
+     panel and the docked status all land on the back button's centre line */
+  height: 100%;
+  grid-template-rows: 100%;
+  align-items: center;
+}
+/* the left cell is a vertical stack stretched to the row height, so the menu
+   button would still sit at its top: centre the cell instead. The stack also
+   carries a 19.5 px row gap from its (empty) shape-actions child, which would
+   make it 52 px tall and push the button up again, so drop that gap */
+.canvas .excalidraw .FixedSideContainer_side_top > .App-menu_top > .App-menu_top__left {
+  align-self: center;
+  height: auto;
+  gap: 0;
 }
 /* the menu button would land under the back button: start the left stack after it */
 .canvas .excalidraw .App-menu_top .App-menu_top__left {
@@ -708,11 +723,16 @@ body {
   border-radius: 16px;
   box-shadow: var(--shadow);
   transform: translateX(calc(100% + 18px));
-  transition: transform 0.18s ease;
+  /* a closed sheet is parked outside the viewport, so it must not take focus or
+     report a hit area there (elementFromPoint would find it over the canvas) */
+  visibility: hidden;
+  transition: transform 0.18s ease, visibility 0s linear 0.18s;
   z-index: 40;
 }
 .panel.open {
   transform: translateX(0);
+  visibility: visible;
+  transition: transform 0.18s ease;
   box-shadow: -10px 14px 42px rgba(31, 36, 71, 0.16), var(--shadow);
 }
 
@@ -923,8 +943,41 @@ code {
     height: 38px;
     border-radius: 11px;
   }
+  /* the status corner keeps the back button's centre line (6 + 19 = the pill's
+     own centre), whatever height its children ask for */
+  .top-actions {
+    top: 6px;
+    right: 6px;
+    height: 38px;
+    align-items: center;
+  }
+  /* A 377px side sheet is desk furniture: on a phone the panel is a bottom
+     sheet, full width, so the board stays visible above it and no part of it
+     can land off the right edge. */
   .panel {
-    width: calc(100vw - 16px);
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100vw;
+    max-height: min(78vh, 640px);
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    border-radius: 18px 18px 0 0;
+    transform: translateY(calc(100% + 18px));
+  }
+  .panel.open {
+    transform: translateY(0);
+    box-shadow: 0 -12px 36px rgba(31, 36, 71, 0.18), var(--shadow);
+  }
+  /* a thumb needs a taller header than a mouse does */
+  .panel-head {
+    height: 48px;
+    padding: 0 8px 0 16px;
+  }
+  .panel-body {
+    padding: 12px 12px calc(16px + env(safe-area-inset-bottom));
   }
   .canvas {
     margin: 0;
@@ -1071,15 +1124,17 @@ code {
 
 /* phones: keep the card small and clear of the zoom footer */
 @media (max-width: 560px) {
-  /* phones keep Excalidraw's own row: every extra entry point (the overflow
-     menu with laser, table, minimap and lasso inside it) steps aside so the
-     fold control stays inside the island. */
+  /* The phone row is Excalidraw's own: 0.18 next docks the drawing tools to the
+     bottom of the screen and the row is full at 393 px, so there is no room for
+     an overflow button in it. Laser, table, ER, minimap and lasso live in the ☰
+     menu at this width instead (see the MainMenu in App.jsx), which exists at
+     every width; the desktop row and its ⋮ button are unchanged. */
   .tools-more,
   .tools-lasso {
     display: none;
   }
-  /* phones keep the back button and the avatars in the corners, so the tool
-     row still needs its own line under them */
+  /* phones keep the back button and the avatars in the corners, so the ☰ menu
+     button still needs its own line under them */
   .canvas .excalidraw .FixedSideContainer_side_top {
     top: 50px;
     height: 34px;
@@ -1489,7 +1544,8 @@ code {
   box-shadow: var(--shadow);
   transform: translateX(calc(100% + 18px));
   pointer-events: none;
-  transition: transform 0.2s ease;
+  visibility: hidden;
+  transition: transform 0.2s ease, visibility 0s linear 0.2s;
   /* above every piece of editor chrome (back pill, save capsule, theme button,
      presence, toolbar island and the ⋮ menu all top out at 70): on a phone the
      sheet is the whole screen and its header must not be painted over */
@@ -1499,6 +1555,8 @@ code {
 .history-sheet.open {
   transform: translateX(0);
   pointer-events: auto;
+  visibility: visible;
+  transition: transform 0.2s ease;
   box-shadow: -10px 14px 42px rgba(31, 36, 71, 0.16), var(--shadow);
 }
 
@@ -1882,6 +1940,7 @@ code {
 
 @media (prefers-reduced-motion: reduce) {
   .history-sheet,
+  .panel,
   .toast {
     transition: none;
     animation: none;

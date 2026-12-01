@@ -47,7 +47,9 @@ const SERVER = join(APP, "server.mjs");
 const VITE_BIN = join(APP, "node_modules", "vite", "bin", "vite.js");
 const GALLERY = join(ROOT, "gallery");
 const BUILD = join(GALLERY, "build.mjs");
-const LIVE = join(GALLERY, "scenes");
+/* DEV_SCENES_DIR lets a checkout without gallery/scenes (a worker worktree)
+   still exercise the copy path against a fixture folder. */
+const LIVE = process.env.DEV_SCENES_DIR ? resolve(process.env.DEV_SCENES_DIR) : join(GALLERY, "scenes");
 const LOGO = join(ROOT, "assets", "logo");
 const CONTAINER = "excalidraw-boards";
 
