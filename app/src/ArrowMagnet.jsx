@@ -13,6 +13,14 @@ import { bindArrowEndToShape } from "./arrowPin.js";
    end and the existing arrowPin pass keeps it. The dot on the canvas is only
    feedback: it reads the same snap the events carry.
 
+   The pull has to feel like a magnet, so a snap does not appear instantly: the
+   coordinates the events report glide from the pointer onto the outline over
+   PULL_MS. Only real pointermove events are rewritten; while the pointer rests,
+   the paint loop re-dispatches the last real one with the next interpolated
+   point, which is the same event the engine already handles and still adds no
+   scene writes. A release always reports the final outline point, never a
+   half-way frame, so the pin is exact.
+
    Which end is being dragged comes from the engine itself — `newElement` while
    an arrow is being drawn, `editingLinearElement.selectedPointsIndices` while an
    existing endpoint is dragged — so whole-arrow moves and midpoint edits are
@@ -27,6 +35,13 @@ import { bindArrowEndToShape } from "./arrowPin.js";
 
 /** Reuse the geometry of a move while it stays inside this many screen px. */
 const STILL = 0.75;
+/** Screen px the tip travels per animation from the pointer to the outline. */
+const PULL_MS = 110;
+/** How long the ring glows after a snap engages; keep in step with style.css. */
+const PULSE_MS = 280;
+
+/** Quadratic ease-out: fast at the pointer, gentle as it lands. */
+const easeOut = (t) => 1 - (1 - t) * (1 - t);
 
 export default function ArrowMagnet({ apiRef, canvasRef }) {
   const rootRef = useRef(null);
@@ -39,7 +54,6 @@ export default function ArrowMagnet({ apiRef, canvasRef }) {
   useEffect(() => {
     const host = canvasRef.current;
     if (!host) return undefined;
-
 
     const zoomOf = (state) => state.zoom?.value || 1;
 
@@ -74,20 +88,80 @@ export default function ArrowMagnet({ apiRef, canvasRef }) {
       }
     };
 
+    /**
+     * Where the displayed tip is between the pointer and the pull right now.
+     * `settle` skips the animation: a release lands on the outline itself.
+     */
+    const writtenPoint = (drag, now = performance.now(), settle = false) => {
+      const anim = drag.anim;
+      if (drag.mode === "shape") {
+        const offset = drag.offset;
+        if (settle || !anim) return { x: drag.raw.x + offset.x, y: drag.raw.y + offset.y };
+        const t = Math.min(1, (now - anim.startedAt) / PULL_MS);
+        if (t >= 1) {
+          drag.anim = null;
+          return { x: drag.raw.x + offset.x, y: drag.raw.y + offset.y };
+        }
+        const k = easeOut(t);
+        return {
+          x: drag.raw.x + anim.from.x + (offset.x - anim.from.x) * k,
+          y: drag.raw.y + anim.from.y + (offset.y - anim.from.y) * k,
+        };
+      }
+      const pull = drag.pull;
+      if (!pull) return drag.raw;
+      if (settle || !anim) return { x: pull.x, y: pull.y };
+      const t = Math.min(1, (now - anim.startedAt) / PULL_MS);
+      if (t >= 1) {
+        drag.anim = null;
+        return { x: pull.x, y: pull.y };
+      }
+      const k = easeOut(t);
+      return {
+        x: anim.from.x + (pull.x - anim.from.x) * k,
+        y: anim.from.y + (pull.y - anim.from.y) * k,
+      };
+    };
+
     const hide = () => {
       const root = rootRef.current;
       if (root) root.style.display = "none";
     };
 
+    /**
+     * Hand the engine the last real move again, now carrying the next animation
+     * point. Dispatching the same event keeps the drag state it already set up;
+     * our own capture listener steps aside through `drag.redispatch`.
+     */
+    const redispatch = (drag) => {
+      const api = apiRef.current;
+      const event = drag.event;
+      if (!api || !event) return;
+      const state = api.getAppState();
+      const point = writtenPoint(drag);
+      const target = event.target instanceof HTMLElement ? event.target : host;
+      rewire(event, clientOf(point, state));
+      drag.redispatch = true;
+      try {
+        target.dispatchEvent(event);
+      } finally {
+        drag.redispatch = false;
+      }
+    };
+
     /* Paint loop: the dot has to follow zooming and scrolling while the pointer
-       is still, so it is placed per frame instead of once per move. */
+       is still, so it is placed per frame instead of once per move. The same
+       loop drives the pull animation and the engage pulse. */
     const loop = () => {
       frameRef.current = 0;
+      const drag = dragRef.current;
       const snap = snapRef.current;
       const api = apiRef.current;
       const root = rootRef.current;
       const dot = dotRef.current;
       const ring = ringRef.current;
+      const now = performance.now();
+      if (drag?.anim) redispatch(drag);
       if (!snap || !api || !root || !dot) {
         hide();
         return;
@@ -101,8 +175,11 @@ export default function ArrowMagnet({ apiRef, canvasRef }) {
       dot.style.left = `${left}px`;
       dot.style.top = `${top}px`;
       if (ring) {
-        ring.style.display = snap.anchor ? "block" : "none";
-        if (snap.anchor) {
+        const pulsing = Boolean(drag?.pulseAt && now - drag.pulseAt < PULSE_MS);
+        const visible = Boolean(snap.anchor) || pulsing;
+        ring.style.display = visible ? "block" : "none";
+        ring.classList.toggle("is-pulse", pulsing);
+        if (visible) {
           ring.style.left = `${left}px`;
           ring.style.top = `${top}px`;
         }
@@ -125,8 +202,13 @@ export default function ArrowMagnet({ apiRef, canvasRef }) {
     const clearPull = (drag) => {
       if (!drag) return;
       drag.mode = null;
-      drag.lastOffset = { x: 0, y: 0 };
-      drag.snap = null;
+      drag.pull = null;
+      drag.pullKey = null;
+      drag.stickId = null;
+      drag.stick = null;
+      drag.offset = { x: 0, y: 0 };
+      drag.bind = null;
+      drag.anim = null;
     };
 
     const drop = () => {
@@ -176,15 +258,35 @@ export default function ArrowMagnet({ apiRef, canvasRef }) {
       return exclude;
     };
 
+    /** Identity of the current pull: one shape and, on it, one anchor or edge. */
+    const pullIdentity = (hit) => (hit.anchor ? `${hit.element.id}:${hit.pin.u},${hit.pin.v}` : `${hit.element.id}:outline`);
+
     /** Pull the arrow end being dragged to the nearest shape. */
-    const trackArrow = (event, state, elements, end, drag) => {
-      const pointer = sceneOf(event, state);
+    const trackArrow = (event, state, elements, end, drag, settle) => {
+      const pointer = drag.raw;
       const zoom = zoomOf(state);
       const exclude = exclusions(elements, end, pointer, zoom, drag);
-      const hit = findMagnetSnap(elements, pointer.x, pointer.y, zoom, { exclude });
-      if (!hit) return false;
+      const hit = findMagnetSnap(elements, pointer.x, pointer.y, zoom, { exclude, sticky: drag.stickId });
+      if (!hit) {
+        drag.pull = null;
+        drag.pullKey = null;
+        drag.stickId = null;
+        drag.anim = null;
+        return false;
+      }
+      const key = pullIdentity(hit);
+      const now = performance.now();
+      if (drag.pullKey !== key) {
+        /* first catch, or a different anchor/shape: ease in from the pointer.
+           A release settles at once, so a pin is never left half-way. */
+        drag.anim = { from: settle ? { x: hit.x, y: hit.y } : { x: pointer.x, y: pointer.y }, startedAt: now };
+        drag.pulseAt = now;
+      }
+      drag.pullKey = key;
+      drag.stickId = hit.element.id;
+      drag.pull = { x: hit.x, y: hit.y };
       snapRef.current = { x: hit.x, y: hit.y, anchor: hit.anchor };
-      rewire(event, clientOf({ x: hit.x, y: hit.y }, state));
+      rewire(event, clientOf(writtenPoint(drag, now, settle), state));
       return true;
     };
 
@@ -192,10 +294,9 @@ export default function ArrowMagnet({ apiRef, canvasRef }) {
      * Pull the dragged shapes so the nearest free arrow end sits on the outline
      * of one of them, and rewire the event for that extra offset.
      */
-    const trackShape = (event, state, elements, drag) => {
+    const trackShape = (event, state, elements, drag, settle) => {
       drag.mode = "shape";
-      drag.lastOffset = { x: 0, y: 0 };
-      const pointer = sceneOf(event, state);
+      const pointer = drag.raw;
       /* The engine places every dragged element at its position on pointerdown
          plus the pointer's travel since then, so the nudge has to be measured
          against that same un-nudged position, never against what is on screen. */
@@ -211,19 +312,36 @@ export default function ArrowMagnet({ apiRef, canvasRef }) {
       const ends = freeArrowEnds(elements, new Set(Object.keys(selected)));
       if (!ends.length) return false;
 
-      const hit = findArrowEndSnap(shapes, ends, zoomOf(state));
-      if (!hit) return false;
+      const hit = findArrowEndSnap(shapes, ends, zoomOf(state), { sticky: drag.stick });
+      if (!hit) {
+        drag.offset = { x: 0, y: 0 };
+        drag.bind = null;
+        drag.stick = null;
+        drag.anim = null;
+        return false;
+      }
 
-      const offset = { x: hit.tip.x - hit.x, y: hit.tip.y - hit.y };
-      drag.lastOffset = offset;
-      drag.snap = { arrowId: hit.end.element.id, index: hit.end.index, shapeId: hit.shape.id };
+      const stick = { shapeId: hit.shape.id, arrowId: hit.end.element.id, index: hit.end.index };
+      const caught = drag.stick;
+      const same =
+        Boolean(caught) && caught.shapeId === stick.shapeId && caught.arrowId === stick.arrowId && caught.index === stick.index;
+      const now = performance.now();
+      if (!same) {
+        /* first catch or a new pair: glide the nudge in from the offset that was
+           already applied, so the shape never jumps back for a frame */
+        drag.anim = { from: { x: drag.offset.x, y: drag.offset.y }, startedAt: now };
+        drag.pulseAt = now;
+      }
+      drag.stick = stick;
+      drag.offset = { x: hit.tip.x - hit.x, y: hit.tip.y - hit.y };
+      drag.bind = { arrowId: hit.end.element.id, index: hit.end.index, shapeId: hit.shape.id };
       snapRef.current = { x: hit.tip.x, y: hit.tip.y, anchor: hit.anchor };
-      rewire(event, clientOf({ x: pointer.x + offset.x, y: pointer.y + offset.y }, state));
+      rewire(event, clientOf(writtenPoint(drag, now, settle), state));
       return true;
     };
 
     /** Snap whatever the pointer is dragging and rewire the event for it. */
-    const track = (event) => {
+    const track = (event, settle = false) => {
       const drag = dragRef.current;
       const api = apiRef.current;
       if (!drag || !api || event.pointerId !== drag.pointerId) return false;
@@ -233,19 +351,23 @@ export default function ArrowMagnet({ apiRef, canvasRef }) {
       }
       const state = api.getAppState();
       const elements = api.getSceneElements();
+      drag.raw = sceneOf(event, state);
+      if (!settle) drag.event = event;
       const end = draggedEnd(state, elements);
       if (end) {
         drag.mode = "arrow";
-        drag.snap = null;
-        drag.lastOffset = { x: 0, y: 0 };
-        return trackArrow(event, state, elements, end, drag);
+        drag.stick = null;
+        drag.offset = { x: 0, y: 0 };
+        drag.bind = null;
+        return trackArrow(event, state, elements, end, drag, settle);
       }
       /* Element moves follow the pointer only under the selection tool, and the
          engine owns the grid: a shape that is being grid-snapped must not be
          nudged off it. */
       if (state.activeTool?.type !== "selection" || !state.selectedElementsAreBeingDragged) return false;
       if (state.gridModeEnabled && state.gridSize) return false;
-      return trackShape(event, state, elements, drag);
+      drag.stickId = null;
+      return trackShape(event, state, elements, drag, settle);
     };
 
     /* Release: once Excalidraw has finished the gesture, bind the arrow end that
@@ -263,6 +385,7 @@ export default function ArrowMagnet({ apiRef, canvasRef }) {
       const api = apiRef.current;
       if (!api) return;
       const state = api.getAppState();
+      const origin = sceneOf(event, state);
       /* Excalidraw drags every element from the position it had at pointerdown,
          including the one this very press is about to select, so the snapshot
          cannot wait for the selection to settle. */
@@ -275,31 +398,42 @@ export default function ArrowMagnet({ apiRef, canvasRef }) {
         away: null,
         at: null,
         mode: null,
-        origin: sceneOf(event, state),
+        origin,
+        raw: origin,
         start,
-        lastOffset: { x: 0, y: 0 },
-        snap: null,
+        offset: { x: 0, y: 0 },
+        pull: null,
+        pullKey: null,
+        stickId: null,
+        stick: null,
+        bind: null,
+        anim: null,
+        pulseAt: 0,
+        event: null,
+        redispatch: false,
       };
     };
 
     const onMove = (event) => {
       const drag = dragRef.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
+      /* our own animation frame: the coordinates are already interpolated */
+      if (drag.redispatch) {
+        drag.redispatch = false;
+        return;
+      }
       /* a pointer that has not really moved keeps the snap the arrow is drawn
          at; anything else gets a fresh pass, so a fast drag is never stale */
       if (drag.at && Math.abs(event.clientX - drag.at[0]) <= STILL && Math.abs(event.clientY - drag.at[1]) <= STILL) {
-        const snap = snapRef.current;
         const api = apiRef.current;
-        if (!snap || !api || event.altKey) return;
-        if (drag.mode === "shape") {
-          /* the engine re-applies the full delta on every move, so the pulled
-             offset has to ride along even when the pointer rests */
-          const state = api.getAppState();
-          const pointer = sceneOf(event, state);
-          rewire(event, clientOf({ x: pointer.x + drag.lastOffset.x, y: pointer.y + drag.lastOffset.y }, state));
-          return;
-        }
-        rewire(event, clientOf(snap, api.getAppState()));
+        if (!api || event.altKey) return;
+        const state = api.getAppState();
+        drag.raw = sceneOf(event, state);
+        if (drag.mode === "arrow" && !drag.pull) return;
+        /* the engine re-applies the full delta on every move, so the pulled
+           position has to ride along even when the pointer rests */
+        rewire(event, clientOf(writtenPoint(drag), state));
+        startLoop();
         return;
       }
       drag.at = [event.clientX, event.clientY];
@@ -311,11 +445,12 @@ export default function ArrowMagnet({ apiRef, canvasRef }) {
       const drag = dragRef.current;
       const api = apiRef.current;
       let pending = null;
-      /* the release is the same pass as a move: it lands on the snap the arrow
-         was drawn at, which is where Excalidraw then binds and pins it */
+      /* The release is the same pass as a move but with `settle`: it lands on the
+         outline itself even when it interrupts the animation, which is where
+         Excalidraw then binds and pins it. */
       if (drag && drag.pointerId === event.pointerId) {
-        track(event);
-        pending = drag.snap;
+        track(event, true);
+        pending = drag.bind;
       }
       dragRef.current = null;
       drop();

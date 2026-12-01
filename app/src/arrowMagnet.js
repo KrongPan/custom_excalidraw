@@ -8,6 +8,8 @@
  *   on the nearest outline point;
  * - within ANCHOR_ZONE screen px of a corner, an edge midpoint or (for an
  *   ellipse) one of its four cardinal points, the tip jumps to that anchor;
+ * - once stuck to a shape the tip stays on it out to STICKY_ZONE screen px, so
+ *   sliding along an edge or crossing it never drops the magnet by accident;
  * - further away nothing happens and Excalidraw places the tip freely.
  *
  * Anchors get a small head start (ANCHOR_PULL) when two shapes compete, so
@@ -22,9 +24,11 @@
 import { arrowEndPoint, pinFromPoint, pointFromPin, rotatePoint } from "./arrowPin.js";
 
 /** How far from an outline, in screen px, the tip starts to be pulled. */
-export const MAGNET_ZONE = 28;
+export const MAGNET_ZONE = 48;
 /** How far from a corner or edge midpoint, in screen px, the anchor takes over. */
-export const ANCHOR_ZONE = 12;
+export const ANCHOR_ZONE = 16;
+/** How far out a tip that already caught a shape may drift before it lets go. */
+export const STICKY_ZONE = 72;
 /** Screen px of head start an anchor gets when a nearer outline competes. */
 const ANCHOR_PULL = 4;
 /** A bound end this much farther out than at drag start is clearly leaving. */
@@ -74,8 +78,9 @@ export function outlineDistance(el, x, y, zoom = 1) {
 /**
  * Snap one shape's outline to a scene point, or null when the point is out of
  * range. `score` ranks candidates across shapes: anchors carry ANCHOR_PULL.
+ * `reach` widens the outline radius for a shape the tip is already stuck to.
  */
-export function snapToShape(el, x, y, zoom = 1) {
+export function snapToShape(el, x, y, zoom = 1, { reach = MAGNET_ZONE } = {}) {
   const scale = zoom > 0 ? zoom : 1;
   const [cx, cy] = [el.x + el.width / 2, el.y + el.height / 2];
   let best = null;
@@ -88,15 +93,18 @@ export function snapToShape(el, x, y, zoom = 1) {
     const point = pinPoint(el, { u, v });
     if (!point) continue;
     const score = distance - ANCHOR_PULL;
-    if (!best || score < best.score) best = { x: point.x, y: point.y, anchor: true, distance, score };
+    if (!best || score < best.score) {
+      best = { x: point.x, y: point.y, anchor: true, pin: { u, v }, distance, score };
+    }
   }
   if (best) return best;
 
-  const point = pinPoint(el, pinFromPoint(el, x, y));
+  const pin = pinFromPoint(el, x, y);
+  const point = pinPoint(el, pin);
   if (!point) return null;
   const distance = Math.hypot(point.x - x, point.y - y) * scale;
-  if (distance > MAGNET_ZONE) return null;
-  return { x: point.x, y: point.y, anchor: false, distance, score: distance };
+  if (distance > reach) return null;
+  return { x: point.x, y: point.y, anchor: false, pin, distance, score: distance };
 }
 
 /**
@@ -135,15 +143,36 @@ function gridFrames(elements) {
 
 /**
  * The shape nearest a scene point whose outline is in range, or null.
- * `exclude` holds element ids to skip (the arrow's own far shape).
+ * `exclude` holds element ids to skip (the arrow's own far shape). `sticky` is
+ * the shape the tip already caught: it keeps the tip out to STICKY_ZONE even
+ * when another shape's outline is closer, which is what makes the magnet hold.
  */
-export function findMagnetSnap(elements, x, y, zoom = 1, { exclude } = {}) {
+export function findMagnetSnap(elements, x, y, zoom = 1, { exclude, sticky } = {}) {
   const scale = zoom > 0 ? zoom : 1;
   const reach = MAGNET_ZONE / scale;
-  let best = null;
+  const candidates = [];
   for (const el of elements) {
     if (!isMagnetShape(el)) continue;
     if (exclude && exclude.has(el.id)) continue;
+    candidates.push(el);
+  }
+  for (const box of gridFrames(elements)) {
+    if (exclude && exclude.has(box.id)) continue;
+    candidates.push(box);
+  }
+
+  /* Hysteresis first: a caught shape keeps the tip until it is clearly gone,
+     so moving along an edge or just past a corner does not flicker. */
+  if (sticky) {
+    for (const el of candidates) {
+      if (el.id !== sticky) continue;
+      const hit = keepShape(el, x, y, scale);
+      if (hit) return hit;
+    }
+  }
+
+  let best = null;
+  for (const el of candidates) {
     // cheap rejection before the outline projection: rotation swings the box
     const slack = el.angle ? Math.hypot(el.width, el.height) / 2 : 0;
     const pad = reach + slack;
@@ -152,20 +181,17 @@ export function findMagnetSnap(elements, x, y, zoom = 1, { exclude } = {}) {
     const hit = snapToShape(el, x, y, scale);
     if (!hit) continue;
     if (!best || hit.score < best.score) {
-      best = { element: el, x: hit.x, y: hit.y, anchor: hit.anchor, distance: hit.distance, score: hit.score };
-    }
-  }
-  for (const box of gridFrames(elements)) {
-    if (exclude && exclude.has(box.id)) continue;
-    if (x < box.x - reach || x > box.x + box.width + reach) continue;
-    if (y < box.y - reach || y > box.y + box.height + reach) continue;
-    const hit = snapToShape(box, x, y, scale);
-    if (!hit) continue;
-    if (!best || hit.score < best.score) {
-      best = { element: box, x: hit.x, y: hit.y, anchor: hit.anchor, distance: hit.distance, score: hit.score };
+      best = { element: el, x: hit.x, y: hit.y, anchor: hit.anchor, pin: hit.pin, distance: hit.distance, score: hit.score };
     }
   }
   return best;
+}
+
+/** One caught shape at the wider station-keeping radius, or null. */
+function keepShape(el, x, y, scale) {
+  const hit = snapToShape(el, x, y, scale, { reach: STICKY_ZONE / scale });
+  if (!hit) return null;
+  return { element: el, x: hit.x, y: hit.y, anchor: hit.anchor, pin: hit.pin, distance: hit.distance, score: hit.score };
 }
 
 /* -------------------------------------------- reverse magnets (shape drag) */
@@ -202,9 +228,15 @@ function isBound(binding, live) {
  * The nearest (dragged shape outline -> free arrow end) pull, or null when no
  * tip is in range. `shapes` are the dragged shapes where the pointer alone would
  * put them; the winner's `x`/`y` is the outline point and `tip` the arrow end.
+ * `sticky` is the pull that already caught: it holds out to STICKY_ZONE so the
+ * shape does not let go the moment the pointer drifts past the tip.
  */
-export function findArrowEndSnap(shapes, ends, zoom = 1) {
+export function findArrowEndSnap(shapes, ends, zoom = 1, { sticky } = {}) {
   const scale = zoom > 0 ? zoom : 1;
+  if (sticky) {
+    const caught = catchArrowEnd(shapes, ends, scale, sticky, STICKY_ZONE);
+    if (caught) return caught;
+  }
   let best = null;
   for (const end of ends) {
     const point = arrowEndPoint(end.element, end.index);
@@ -219,4 +251,21 @@ export function findArrowEndSnap(shapes, ends, zoom = 1) {
     }
   }
   return best;
+}
+
+/** One already-caught (shape, arrow end) pair at a wider radius, or null. */
+function catchArrowEnd(shapes, ends, scale, sticky, reach) {
+  for (const end of ends) {
+    if (end.element.id !== sticky.arrowId || end.index !== sticky.index) continue;
+    const point = arrowEndPoint(end.element, end.index);
+    if (!point) return null;
+    const tip = { x: point[0], y: point[1] };
+    for (const el of shapes) {
+      if (el.id !== sticky.shapeId) continue;
+      const hit = snapToShape(el, tip.x, tip.y, scale, { reach: reach / scale });
+      if (!hit) return null;
+      return { shape: el, end, tip, x: hit.x, y: hit.y, anchor: hit.anchor, distance: hit.distance, score: hit.score };
+    }
+  }
+  return null;
 }
