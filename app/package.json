@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
+    "dev:all": "node ../scripts/dev-all.mjs",
     "dev": "vite",
     "build": "vite build && cp -R node_modules/@excalidraw/excalidraw/dist/prod/fonts dist/fonts",
     "serve": "node server.mjs"

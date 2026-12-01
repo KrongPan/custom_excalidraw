@@ -130,12 +130,48 @@ docker compose ps
 
 ## รันระหว่างพัฒนา
 
+คำสั่งเดียว (รันใน `app/`):
+
 ```bash
 cd app
-npm install --include=dev
-npm run dev      # vite :5173 proxy /api และ /scenes -> :5002
+npm install --include=dev   # ครั้งแรกครั้งเดียว
+npm run dev:all
+```
+
+เปิด editor ที่ http://localhost:5173 (hot reload) หรือ http://localhost:5002 (เสิร์ฟ `app/dist` แบบ production)
+ทั้งสองพอร์ตทำงานครบเหมือนกัน: live sync (`/ws/board/<id>`), พรีวิวกับโลโก้ (`/gallery/*`) และ `/scenes/*` ถูก proxy ไป API ให้หมด
+
+`dev:all` เตรียมให้ในรอบเดียว:
+
+- คัดลอก `gallery/scenes` มาทำสำเนาที่ `~/.cache/excalidraw-boards-dev/data` — ครั้งแรกครั้งเดียว ครั้งต่อไปใช้ของเดิม
+  (เก็บ mtime ไว้ ประวัติจึงยังแบ่งวันถูก) และ **ไม่แตะข้อมูลจริง**
+- render พรีวิวลง `~/.cache/excalidraw-boards-dev/site` ให้ catalog มีรูปตั้งแต่รอบแรก
+  (รูปของกระดานที่แก้ *ระหว่าง* รอบนี้จะยังเป็นรูปเดิม — เริ่ม `dev:all` ใหม่เพื่อ render เฉพาะใบที่เก่า)
+- build `app/dist` ให้ถ้ายังไม่มี แล้วเปิด API กับ vite พร้อมกัน
+- แก้ `app/server.mjs`, `app/identity.mjs` หรือ `gallery/page.mjs` → API restart เอง; Ctrl-C หยุดทั้งคู่
+
+ส่ง flag ต่อได้:
+
+```bash
+npm run dev:all -- --port 5003 --vite-port 5174
+```
+
+| flag | ความหมาย |
+| --- | --- |
+| `--port <n>` | พอร์ตของ API (ค่าเริ่มต้น 5002) |
+| `--vite-port <n>` | พอร์ตของ vite (ค่าเริ่มต้น 5173) |
+| `--fresh` | คัดลอกสำเนาข้อมูลใหม่ทับของเดิม |
+| `--real` | ใช้ `gallery/scenes` จริงโดยตรง — มีคำเตือนชัด ๆ และปฏิเสธถ้าคอนเทนเนอร์ `excalidraw-boards` รันอยู่ |
+
+> `--real` เขียนลงข้อมูลจริงตามที่แก้ใน editor — ปกติใช้ค่าเริ่มต้น (สำเนา) พอ
+> ที่เก็บสำเนา/พรีวิวเปลี่ยนได้ด้วย `DEV_DATA_HOME` (ค่าเริ่มต้น `~/.cache/excalidraw-boards-dev`)
+
+ถ้าไม่อยากใช้ `dev:all` ยังสั่งแยกเองได้ (แต่ต้องตั้ง env เอง เช่น `DATA_DIR`, `GALLERY_DIR`, `APP_DIR=dist`):
+
+```bash
+npm run dev      # vite :5173 — proxy /api /scenes /gallery /ws ไป :5002
 npm run build    # -> app/dist (คัดลอกฟอนต์ Excalidraw มาด้วย)
-node server.mjs  # เสิร์ฟ dist แบบ production ที่ :5002
+node server.mjs  # เสิร์ฟ dist ที่ :5002
 ```
 
 ---
@@ -163,7 +199,7 @@ gallery/
   site/                 # ผลลัพธ์ของ build.mjs (ไม่ commit)
 docker/entrypoint.sh    # ตอน start: migrate กระดานรุ่นแบน + เขียน catalog
 docker-compose.yml
-scripts/                # CLI สร้างตาราง, migrate, watch-previews (render พรีวิวอัตโนมัติ), และชุดเทสต์
+scripts/                # CLI สร้างตาราง, migrate, watch-previews, dev-all (เปิด dev ครบชุดด้วยคำสั่งเดียว), และชุดเทสต์
 ```
 
 ---
