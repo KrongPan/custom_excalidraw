@@ -39,7 +39,7 @@ const RECTANGULOIDS = new Set([
   "magicframe",
 ]);
 
-function rotatePoint(x, y, cx, cy, angle) {
+export function rotatePoint(x, y, cx, cy, angle) {
   if (!angle) return [x, y];
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
