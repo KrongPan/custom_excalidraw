@@ -557,6 +557,43 @@ const magnetScene = `(() => {
 })()`;
 
 /**
+ * How much of a drawn stroke lands around these scene points, so a check can
+ * prove the arrow is *painted* at the magnet and not only stored in appState.
+ * `ink` is the darkest, most opaque pixel in a 5x5 box (0 on the blank board,
+ * ~225 on the stroke).
+ */
+const canvasInk = (points) => `(() => {
+  const api = window.__boardsApi;
+  const state = api.getAppState();
+  const zoom = state.zoom?.value ?? 1;
+  // Every layer of the editor is sampled: the scene lives on
+  // \`excalidraw__canvas\`, or on the static canvas while a linear element is
+  // being edited. Ink is alpha weighted by darkness, so the opaque white
+  // background reads as empty while a dark stroke reads as full ink.
+  const layers = [...document.querySelectorAll("canvas")]
+    .filter((el) => (el.className || "").split(/\\s+/).includes("excalidraw__canvas"))
+    .map((canvas) => ({ canvas, ctx: canvas.getContext("2d") }))
+    .filter((layer) => layer.ctx);
+  if (!layers.length) return null;
+  return ${JSON.stringify(points)}.map(([x, y]) => {
+    let ink = 0;
+    for (const { canvas, ctx } of layers) {
+      const box = canvas.getBoundingClientRect();
+      const dpr = box.width ? canvas.width / box.width : 1;
+      const px = Math.round(((x + (state.scrollX ?? 0)) * zoom + (state.offsetLeft ?? 0)) * dpr);
+      const py = Math.round(((y + (state.scrollY ?? 0)) * zoom + (state.offsetTop ?? 0)) * dpr);
+      for (let dx = -2; dx <= 2; dx += 1) {
+        for (let dy = -2; dy <= 2; dy += 1) {
+          const [r, g, b, a] = ctx.getImageData(px + dx, py + dy, 1, 1).data;
+          ink = Math.max(ink, Math.round((a * (255 - (0.299 * r + 0.587 * g + 0.114 * b))) / 255));
+        }
+      }
+    }
+    return { x, y, ink };
+  });
+})()`;
+
+/**
  * Where the tip should land for a shape, plus the pointer that asks for it:
  * `at` is the outline point, `normal` the way out, `pin` the anchor (if any).
  */
@@ -768,6 +805,13 @@ async function runMagnet({ cdp, base }) {
     await sleepMs(Math.max(0, 170 - (Date.now() - started)));
     const landed = await cdp.eval(magnetScene);
     expectPoint("pull animation: on the outline after 150 ms", landed?.draftTip, onEdge, failures);
+    /* 15 px past the outline is empty unless the drawn shaft reaches the magnet:
+       the pointer is 40 px out, so ink there can only be the pulled arrow. */
+    const landedInk = await cdp.eval(canvasInk([[edgeX + 15, 320]]));
+    if (!(landedInk?.[0]?.ink > 40)) {
+      failures.push(`pull animation: the canvas draws no shaft 15 px past the outline (${JSON.stringify(landedInk?.[0])})`);
+    }
+    notes.push(`canvas ink 15 px past the outline while held: ${landedInk?.[0]?.ink ?? "?"}`);
 
     // Hysteresis: 60 screen px out still holds, 80 px out lets go.
     await cdp.mouse("mouseMoved", offEdge(60).x, offEdge(60).y, { button: "left", buttons: 1 });
@@ -780,6 +824,10 @@ async function runMagnet({ cdp, base }) {
     const letGo = await cdp.eval(magnetScene);
     expectPoint("hysteresis: released at 80 px", letGo?.draftTip, { x: edgeX + 80, y: 320 }, failures);
     if (letGo?.shown) failures.push("hysteresis: snap mark still shown 80 px out");
+    const letGoInk = await cdp.eval(canvasInk([[edgeX + 15, 320]]));
+    if (letGoInk?.[0]?.ink > 40) {
+      failures.push(`hysteresis: the canvas still draws the shaft 15 px past the outline 80 px out (${JSON.stringify(letGoInk?.[0])})`);
+    }
     await cdp.mouse("mouseReleased", offEdge(80).x, offEdge(80).y, { button: "left", buttons: 0, clickCount: 1 });
     await sleepMs(500);
     const letGoAfter = await cdp.eval(magnetScene);
@@ -912,6 +960,83 @@ async function runMagnet({ cdp, base }) {
         if (!settled?.pin) failures.push("endpoint drag: no pin stored after the drag settled");
         else if (settled.pin.elementId !== shape.id) failures.push("endpoint drag: the pin points at another shape");
       }
+    }
+
+    /* A plain grab of an existing tip handle — the arrow merely selected, not
+       opened for point editing. The engine keeps that drag in
+       `selectedLinearElement`, so this is the path that used to hold the tip
+       under the pointer until the release. */
+    await clearArrows();
+    await cdp.key("a", "KeyA", 65);
+    await sleepMs(150);
+    await cdp.drag(rect.left + 700, rect.top + 320, rect.left + 800, rect.top + 320, 8);
+    await sleepMs(400);
+    await cdp.key("Escape", "Escape", 27);
+    await sleepMs(250);
+    const plain = await cdp.eval(`(() => {
+      const el = window.__boardsApi.getSceneElements().filter((e) => e.type === "arrow" && !e.isDeleted).at(-1);
+      return el && { id: el.id, x: el.x, y: el.y, points: el.points };
+    })()`);
+    if (!plain) {
+      failures.push("plain end drag: the loose arrow was not created");
+    } else {
+      const plainStart = plain.points[0];
+      const plainEnd = plain.points.at(-1);
+      const body = {
+        x: rect.left + plain.x + (plainStart[0] + plainEnd[0]) / 2,
+        y: rect.top + plain.y + (plainStart[1] + plainEnd[1]) / 2,
+      };
+      const handle = { x: rect.left + plain.x + plainEnd[0], y: rect.top + plain.y + plainEnd[1] };
+      await cdp.mouse("mouseMoved", body.x, body.y, { button: "none", buttons: 0 });
+      await cdp.mouse("mousePressed", body.x, body.y, { button: "left", buttons: 1, clickCount: 1 });
+      await cdp.mouse("mouseReleased", body.x, body.y, { button: "left", buttons: 0, clickCount: 1 });
+      await sleepMs(250);
+      const picked = await cdp.eval(`window.__boardsApi.getAppState().selectedElementIds`);
+      if (!picked?.[plain.id]) failures.push(`plain end drag: the arrow was not selected (${JSON.stringify(picked)})`);
+
+      let sent = 0;
+      const countPlain = () => {
+        sent += 1;
+      };
+      await cdp.send("Network.enable");
+      cdp.on("Network.webSocketFrameSent", countPlain);
+      const plainEdge = { x: shape.x + shape.width, y: 320 };
+      const plainTarget = { x: rect.left + plainEdge.x + 20, y: rect.top + 320 };
+      await cdp.mouse("mouseMoved", handle.x, handle.y, { button: "none", buttons: 0 });
+      await cdp.mouse("mousePressed", handle.x, handle.y, { button: "left", buttons: 1, clickCount: 1 });
+      for (let i = 1; i <= 10; i += 1) {
+        await cdp.mouse("mouseMoved", handle.x + ((plainTarget.x - handle.x) * i) / 10, handle.y + ((plainTarget.y - handle.y) * i) / 10, {
+          button: "left",
+          buttons: 1,
+        });
+        await sleepMs(70);
+      }
+      // Long enough for the pull to settle, short enough that the board's own
+      // 300 ms live-save debounce has not fired yet.
+      await sleepMs(170);
+      const heldPlain = await cdp.eval(magnetScene);
+      expectPoint("plain end drag: tip on the outline while held", heldPlain?.tip, plainEdge, failures);
+      if (!heldPlain?.shown) failures.push("plain end drag: no snap mark while holding the tip handle");
+      const plainInk = await cdp.eval(canvasInk([[plainEdge.x + 15, plainEdge.y]]));
+      if (!(plainInk?.[0]?.ink > 40)) {
+        failures.push(`plain end drag: the canvas draws no shaft 15 px past the outline (${JSON.stringify(plainInk?.[0])})`);
+      }
+      const duringPlain = sent;
+      await cdp.shot(`${MAGNET_SHOTS}/plain-end-drag.png`);
+      await cdp.mouse("mouseReleased", plainTarget.x, plainTarget.y, { button: "left", buttons: 0, clickCount: 1 });
+      await sleepMs(900);
+      const releasedPlain = sent - duringPlain;
+      cdp.events.get("Network.webSocketFrameSent")?.delete(countPlain);
+      if (duringPlain !== 0) failures.push(`plain end drag: a held drag sent ${duringPlain} WebSocket frames (expected 0)`);
+      if (releasedPlain < 1) failures.push("plain end drag: the release sent no save");
+      const droppedPlain = await cdp.eval(magnetScene);
+      expectPoint("plain end drag: tip after release", droppedPlain?.tip, plainEdge, failures);
+      if (droppedPlain?.binding?.elementId !== shape.id) failures.push("plain end drag: the release did not bind to the shape");
+      if (!droppedPlain?.pin) failures.push("plain end drag: the release stored no pin");
+      else if (droppedPlain.pin.elementId !== shape.id) failures.push("plain end drag: the pin points at another shape");
+      notes.push(
+        `plain end drag: held at (${heldPlain?.tip?.x?.toFixed(1)}, ${heldPlain?.tip?.y?.toFixed(1)}), ink ${plainInk?.[0]?.ink}, ${duringPlain} frames while held, ${releasedPlain} on release`,
+      );
     }
 
     // Touch: the finger is a pointer too, and the same magnet has to hold.
