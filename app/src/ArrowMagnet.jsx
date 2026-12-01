@@ -22,8 +22,8 @@ import { bindArrowEndToShape } from "./arrowPin.js";
    half-way frame, so the pin is exact.
 
    Which end is being dragged comes from the engine itself — `newElement` while
-   an arrow is being drawn, `editingLinearElement.selectedPointsIndices` while an
-   existing endpoint is dragged — so whole-arrow moves and midpoint edits are
+   an arrow is being drawn, the point editor of the selected arrow while an
+   existing tip handle is dragged — so whole-arrow moves and midpoint edits are
    left alone. Alt/Option while dragging switches the magnet off.
 
    The reverse direction runs on the same listeners: while a selection drag moves
@@ -218,21 +218,31 @@ export default function ArrowMagnet({ apiRef, canvasRef }) {
       hide();
     };
 
-    /** The arrow end under the pointer, or null when nothing is being dragged. */
+    /**
+     * The arrow end under the pointer, or null when nothing is being dragged.
+     *
+     * An arrow that is still being drawn lives in `newElement`. Once it is on the
+     * board, grabbing one of its tip handles keeps the point editor in
+     * `selectedLinearElement` (a plain selection) or in `editingLinearElement`
+     * (opened for point editing); both carry the same `pointerDownState`, and the
+     * engine only drags a tip when that press landed on an end point, so the same
+     * check keeps whole-arrow moves and midpoint edits out.
+     */
     const draggedEnd = (state, elements) => {
       const draft = state.newElement;
       if (draft && draft.type === "arrow" && draft.points?.length) {
         return { arrow: draft, index: draft.points.length - 1 };
       }
-      const editing = state.editingLinearElement;
-      if (!editing) return null;
-      const arrow = elements.find((el) => el.id === editing.elementId && el.type === "arrow" && !el.isDeleted);
+      const editor = state.editingLinearElement || state.selectedLinearElement;
+      if (!editor) return null;
+      const arrow = elements.find((el) => el.id === editor.elementId && el.type === "arrow" && !el.isDeleted);
       if (!arrow || arrow.customData?.relation) return null;
-      const chosen = editing.selectedPointsIndices || [];
+      const chosen = editor.selectedPointsIndices || [];
       if (chosen.length !== 1) return null; // both ends or a midpoint: not one tip
+      const pressed = editor.pointerDownState || {};
       const last = arrow.points.length - 1;
-      if (chosen[0] === last) return { arrow, index: last };
-      if (chosen[0] === 0) return { arrow, index: 0 };
+      if (chosen[0] === last) return pressed.lastClickedIsEndPoint ? { arrow, index: last } : null;
+      if (chosen[0] === 0) return pressed.lastClickedPoint === 0 ? { arrow, index: 0 } : null;
       return null;
     };
 
