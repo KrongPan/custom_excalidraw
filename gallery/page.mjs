@@ -826,6 +826,12 @@ try {
      max-width keeps the bare list thumbnail (96px) from clipping the words */
   .placeholder { color: var(--muted); font-size: 12px; padding: 0 8px; max-width: 100%; text-align: center; }
   .body { display: flex; flex-direction: column; gap: 3px; padding: 12px 13px 13px; }
+  /* A card row stretches every card to the tallest one. Letting the body take
+     the rest of the card and pushing the pickers + actions down keeps those
+     controls on one line across the row even when a title wraps to a second
+     line. List and bento lay their bodies out themselves, so this stays here. */
+  body[data-view="card"] .body { flex: 1; }
+  body[data-view="card"] .picks { margin-top: auto; }
   /* long board names should wrap inside the card, not get sliced at its edge */
   h2 { margin: 0; font-size: 14.5px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
   /* the title opens the board the way the preview does; every other control in

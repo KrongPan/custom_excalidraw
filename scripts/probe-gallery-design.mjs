@@ -74,6 +74,8 @@ const BENTO_SHOTS = "/tmp/fix-bento2";
 // card/list preview evidence for the cover fix; before/after copies live here
 const COVER_SHOTS = "/tmp/fix-cover";
 const FIRST_SHOTS = "/tmp/fix-firstgroup";
+// card-row evidence for the wrapped-title alignment fix
+const CARD_SHOTS = "/tmp/fix-cards";
 
 const GROUPS = [
   { id: "grp_aaaaaaaa", name: "งาน", color: "violet" },
@@ -118,6 +120,22 @@ const BOARDS = [
   { id: "board-tower", title: "Tower", group: 1, elements: [rect("r1", 0, 0, 360, 880)] },
   { id: "board-archive", title: "คลังไอเดีย", group: 2, elements: [rect("r1", 0, 0, 700, 420)] },
   { id: "board-sketch", title: "Sketch", group: 2, elements: [rect("r1", 0, 0, 520, 340)] },
+];
+
+// Four boards fill one card row at 1400px. The second title needs two lines at
+// that width, which used to push its picker and buttons below its neighbours.
+// One group puts all four in a single section, so a row is one row of cards.
+const CARD_ROW_BOARDS = [
+  { id: "row-one", title: "แผนงานไตรมาสนี้", group: 0, elements: [rect("r1", 0, 0, 1200, 620)] },
+  {
+    id: "row-two",
+    title:
+      "ฟำพเสา่กหอวำพสา่เืกนิวหกสาดเ้า่ฝหกดอท ฟำพเสา่กหอวำพสา่เืกนิวหกสาดเ้า่ฝหกดอท",
+    group: 0,
+    elements: [rect("r1", 0, 0, 980, 540)],
+  },
+  { id: "row-three", title: "Dashboard", group: 0, elements: [rect("r1", 0, 0, 700, 420)] },
+  { id: "row-four", title: "Notes", group: 0, elements: [rect("r1", 0, 0, 520, 340)] },
 ];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -173,7 +191,7 @@ async function run(command, args, { env = process.env, timeout = 180000 } = {}) 
 // Throwaway fixture + catalogue build.
 // ---------------------------------------------------------------------------
 
-async function seed(dataDir) {
+async function seed(dataDir, boards = BOARDS) {
   await mkdir(dataDir, { recursive: true });
   const now = Date.now();
   await writeFile(
@@ -187,7 +205,7 @@ async function seed(dataDir) {
       })),
     }),
   );
-  for (const [index, board] of BOARDS.entries()) {
+  for (const [index, board] of boards.entries()) {
     const dir = path.join(dataDir, board.id);
     await mkdir(dir, { recursive: true });
     const scene = {
@@ -825,6 +843,34 @@ const ROW = `(() => {
   };
 })()`;
 
+// Each card row as the browser laid it out: the title's line count, and the
+// top edge of the group picker and the action row. Cards in one grid row share
+// a top, so rounding it to whole pixels groups them.
+const CARD_ROWS = `(() => {
+  const rows = new Map();
+  for (const card of document.querySelectorAll(".card")) {
+    const rect = card.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    const key = Math.round(rect.top);
+    if (!rows.has(key)) rows.set(key, []);
+    const title = card.querySelector("h2");
+    const pick = card.querySelector(".group-pick");
+    const actions = card.querySelector(".actions");
+    const pickRect = pick ? pick.getBoundingClientRect() : null;
+    const actionsRect = actions ? actions.getBoundingClientRect() : null;
+    const titleStyle = title ? getComputedStyle(title) : null;
+    const lineHeight = titleStyle ? parseFloat(titleStyle.lineHeight) : 0;
+    rows.get(key).push({
+      slug: card.dataset.slug || "",
+      top: rect.top,
+      titleLines: title && lineHeight ? Math.round(title.getBoundingClientRect().height / lineHeight) : 0,
+      pickTop: pickRect && pickRect.width > 0 && pickRect.height > 0 ? pickRect.top : null,
+      actionsTop: actionsRect && actionsRect.width > 0 && actionsRect.height > 0 ? actionsRect.top : null,
+    });
+  }
+  return [...rows.values()];
+})()`;
+
 const ALPHA = `(() => {
   const parseColour = (text) => {
     const match = text && text.match(/rgba?\\(([^)]+)\\)/);
@@ -1330,6 +1376,51 @@ async function measureRows(page, width) {
     "group chips render from the stub API",
     `${row.groupChips.length} chip(s)`,
   );
+}
+
+// The card's title may wrap, but the controls under it must not slide down
+// with it: every group picker and every action row in a grid row has to share
+// one top edge. The fixture row includes one two-line title, so a layout that
+// lets the title push the controls down fails here.
+async function measureCardRow(page, width, theme, dir) {
+  const tag = `card row ${width} ${theme}`;
+  const rows = await page.eval(CARD_ROWS);
+  const cards = rows.flat();
+  check(cards.length >= 4, `${tag}: cards to measure`, `${cards.length} card(s)`);
+  const wrapped = cards.filter((card) => card.titleLines >= 2);
+  check(
+    wrapped.length > 0,
+    `${tag}: a title wraps to 2+ lines`,
+    wrapped.map((card) => `${card.slug}:${card.titleLines}`).join(", ") || "no wrapped title",
+  );
+  for (const [index, row] of rows.entries()) {
+    const picks = row.map((card) => card.pickTop);
+    const actions = row.map((card) => card.actionsTop);
+    check(
+      picks.every((top) => top !== null),
+      `${tag}: row ${index + 1} has a visible group picker on every card`,
+      picks.join(", "),
+    );
+    check(
+      actions.every((top) => top !== null),
+      `${tag}: row ${index + 1} has a visible action row on every card`,
+      actions.join(", "),
+    );
+    if (picks.some((top) => top === null) || actions.some((top) => top === null)) continue;
+    const pickSpread = Math.max(...picks) - Math.min(...picks);
+    const actionSpread = Math.max(...actions) - Math.min(...actions);
+    check(
+      pickSpread <= 1,
+      `${tag}: row ${index + 1} group pickers share one top edge`,
+      `${pickSpread.toFixed(1)}px spread (${picks.map((top) => Math.round(top)).join(", ")})`,
+    );
+    check(
+      actionSpread <= 1,
+      `${tag}: row ${index + 1} action rows share one top edge`,
+      `${actionSpread.toFixed(1)}px spread (${actions.map((top) => Math.round(top)).join(", ")})`,
+    );
+  }
+  return page.shot(`row-${width}-${theme}`, dir);
 }
 
 async function measureTargets(page, width) {
@@ -2941,14 +3032,19 @@ async function main() {
   const zeroSite = path.join(TMP_ROOT, "zero-group-site");
   const roomsData = path.join(TMP_ROOT, "rooms-data");
   const roomsSite = path.join(TMP_ROOT, "rooms-site");
+  const cardsData = path.join(TMP_ROOT, "card-row-data");
+  const cardsSite = path.join(TMP_ROOT, "card-row-site");
   await mkdir(FIRST_SHOTS, { recursive: true });
+  await mkdir(CARD_SHOTS, { recursive: true });
   await seed(dataDir);
   await seedEmpty(emptyData);
   await seedZeroGroups(zeroData);
+  await seed(cardsData, CARD_ROW_BOARDS);
   console.log(`building catalogues from throwaway boards…`);
   await buildSite(dataDir, siteDir);
   await buildSite(emptyData, emptySite);
   await buildSite(zeroData, zeroSite);
+  await buildSite(cardsData, cardsSite);
 
   // The room switcher and the room dialog only exist where the build found a
   // rooms file, so the junk-text rule gets a fixture that has one: the seeded
@@ -3001,16 +3097,18 @@ async function main() {
 
   const state = { boards: "ok", groups: "ok" };
   const zeroState = { boards: "ok", groups: "ok" };
-  const [httpPort, debugPort, emptyPort, zeroPort, roomsPort] = await freePorts(5);
+  const [httpPort, debugPort, emptyPort, zeroPort, roomsPort, cardsPort] = await freePorts(6);
   const server = await serve(siteDir, dataDir, httpPort, state);
   const emptyServer = await serve(emptySite, emptyData, emptyPort);
   const zeroServer = await serve(zeroSite, zeroData, zeroPort, zeroState);
   const roomsServer = await serve(roomsSite, roomsData, roomsPort);
+  const cardsServer = await serve(cardsSite, cardsData, cardsPort);
   const cdp = await launchChrome(debugPort, path.join(TMP_ROOT, "chrome"));
   const base = `http://127.0.0.1:${httpPort}/`;
   const emptyBase = `http://127.0.0.1:${emptyPort}/`;
   const zeroBase = `http://127.0.0.1:${zeroPort}/`;
   const roomsBase = `http://127.0.0.1:${roomsPort}/`;
+  const cardsBase = `http://127.0.0.1:${cardsPort}/`;
   const summary = {};
   // heights sampled while the bar folds and unfolds, per width and theme
   const folds = [];
@@ -3114,6 +3212,22 @@ async function main() {
       desktopLight: desktopLightPreview,
       desktopDark: desktopDarkPreview,
     };
+
+    // ------------------------------------------- card row control line ------
+    console.log("\n1400x900 card view: a wrapped title keeps the controls on one line");
+    for (const theme of ["light", "dark"]) {
+      await page.viewport(1400, 900, false);
+      await openThemed(page, cardsBase, theme);
+      await setGalleryView(page, "card");
+      await waitForPage(
+        page,
+        'document.querySelectorAll(".card").length >= 4 && ' +
+          '[...document.querySelectorAll(".card button.card-group")].every(' +
+          '(button) => button.getClientRects().length > 0)',
+        "card row group pickers",
+      );
+      summary[`card-row-${theme}`] = await measureCardRow(page, 1400, theme, CARD_SHOTS);
+    }
     await page.close();
 
     // ------------------------------------------------------------ bento ------
@@ -3168,6 +3282,7 @@ async function main() {
     await new Promise((resolve) => emptyServer.close(resolve));
     await new Promise((resolve) => zeroServer.close(resolve));
     await new Promise((resolve) => roomsServer.close(resolve));
+    await new Promise((resolve) => cardsServer.close(resolve));
     for (const listener of bentoServers) {
       await new Promise((resolve) => listener.close(resolve));
     }
