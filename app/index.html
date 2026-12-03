@@ -8,6 +8,35 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/logo-32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/logo-180.png" />
     <meta name="theme-color" content="#f4f6ff" />
+    <!-- Pick the theme before the first byte is painted. The server already
+         stamped the board's saved theme onto <html>; a board that never stored
+         one follows this browser's last choice, and both fall back to light
+         (never to the OS setting). The saved scene stays the authority and
+         corrects a stale memory a moment later; this only stops a board from
+         painting one theme and switching itself to the other. -->
+    <script>
+      try {
+        var root = document.documentElement;
+        var theme = root.dataset.theme;
+        if (theme !== "dark" && theme !== "light") {
+          var m = location.pathname.match(/^\/b\/([^/?#]+)/);
+          var board = m && decodeURIComponent(m[1]);
+          theme =
+            (board && localStorage.getItem("boards-theme:" + board)) ||
+            localStorage.getItem("boards-theme");
+        }
+        if (theme === "dark" || theme === "light") {
+          root.dataset.theme = theme;
+          root.style.colorScheme = theme;
+          var scheme = document.querySelector('meta[name="color-scheme"]');
+          if (scheme) scheme.content = theme;
+          var color = document.querySelector('meta[name="theme-color"]');
+          if (color) color.content = theme === "dark" ? "#0f0f16" : "#f4f6ff";
+        }
+      } catch (e) {
+        /* private mode or a malformed key: the light default still paints */
+      }
+    </script>
     <!-- load Excalidraw's fonts from this server instead of a CDN -->
     <script>
       window.EXCALIDRAW_ASSET_PATH = "/";

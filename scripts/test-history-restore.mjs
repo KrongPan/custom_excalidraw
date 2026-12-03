@@ -8,6 +8,8 @@
  *      restore can be undone even when the every-30-saves counter is not due
  *   -> restoring that pre-restore snapshot gives the old board back
  *   -> a daily snapshot restores the same way
+ *   -> a restore keeps the theme the board is in now: a snapshot taken in the
+ *      other theme never flips it, and a board with no theme does not invent one
  *   -> bad tiers, bad names, a name that walks the tree and broken JSON are 400
  *   -> a well-formed name that is not on disk is 404 (and never leaks a scene)
  *   -> a save still sitting in a socket's debounce is written before the
@@ -310,6 +312,40 @@ await step("restore rewrites the board with the chosen changes snapshot", async 
   assert.deepEqual(idsOf(res.body), idsOf(CHANGES_OLD));
   assert.deepEqual(await getScene(a.base, id), CHANGES_OLD);
   assert.match(a.text(), new RegExp(`history restore ${id} changes`));
+});
+
+await step("restoring an old snapshot keeps the theme the board is in now", async () => {
+  // the theme is the reader's choice, not part of the drawing: a snapshot taken
+  // in the other theme must not flip the board back when it is restored
+  const id = await createBoard(a.base, "keeps-theme");
+  await saveScene(a.base, id, { ...BEFORE, appState: { theme: "dark" } });
+  const lightShot = `${stampOf(Date.now() - 90_000)}.excalidraw.gz`;
+  await putSnapshot(changesDir(dataDir, id), lightShot, { ...CHANGES_OLD, appState: { theme: "light" } });
+  await sleep(25);
+
+  const res = await restore(a.base, id, { tier: "changes", name: lightShot });
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(idsOf(res.body), idsOf(CHANGES_OLD), "elements still come from the snapshot");
+  assert.equal(res.body.appState.theme, "dark", "the response keeps the board's theme");
+  assert.equal((await getScene(a.base, id)).appState.theme, "dark", "the board stays dark");
+
+  // and the other way round: a dark snapshot does not darken a light board
+  const light = await createBoard(a.base, "stays-light");
+  await saveScene(a.base, light, { ...BEFORE, appState: { theme: "light" } });
+  const darkShot = `${stampOf(Date.now() - 80_000)}.excalidraw.gz`;
+  await putSnapshot(changesDir(dataDir, light), darkShot, { ...CHANGES_OLD, appState: { theme: "dark" } });
+  await sleep(25);
+  assert.equal((await restore(a.base, light, { tier: "changes", name: darkShot })).status, 200);
+  assert.equal((await getScene(a.base, light)).appState.theme, "light", "a light board stays light");
+
+  // a board that never chose a theme does not inherit the snapshot's
+  const blank = await createBoard(a.base, "no-theme-yet");
+  await saveScene(a.base, blank, BEFORE);
+  const themedShot = `${stampOf(Date.now() - 70_000)}.excalidraw.gz`;
+  await putSnapshot(changesDir(dataDir, blank), themedShot, { ...CHANGES_OLD, appState: { theme: "dark" } });
+  await sleep(25);
+  assert.equal((await restore(a.base, blank, { tier: "changes", name: themedShot })).status, 200);
+  assert.equal((await getScene(a.base, blank)).appState.theme, undefined, "no theme is invented");
 });
 
 await step("the replaced scene is kept in changes, so the restore can be undone", async () => {
