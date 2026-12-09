@@ -530,6 +530,10 @@ async function openEditor(boardId = BOARD) {
     cdp = new CDP(ws);
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
+    /* a headless tab can be reported hidden until it is brought to the front,
+       and a hidden tab gets no animation frames: CSS transitions (the table
+       panel sliding in) would then never advance */
+    await cdp.send("Page.bringToFront").catch(() => null);
     await cdp.send("Log.enable");
     await cdp.send("Network.enable");
 
@@ -717,6 +721,29 @@ async function openEditor(boardId = BOARD) {
       "one overflow button replaces the extra tools in the row",
       boardButtons.count === 1 && boardButtons.all[0].cls.includes("tools-more") && boardButtons.all.every((b) => b.inside && b.w > 20),      JSON.stringify(boardButtons),
     );
+    /* Excalidraw ships its own ⋮ ("extra tools") at the end of the row; it must
+       not be a second one next to the app's on a desktop. */
+    const overflowButtons = await cdp.evaluate(`(() => {
+      const row = document.querySelector(".App-toolbar").getBoundingClientRect();
+      const seen = [...document.querySelectorAll(".App-toolbar .tools-more, .App-toolbar .App-toolbar__extra-tools-trigger")].map((b) => {
+        const r = b.getBoundingClientRect();
+        return {
+          kind: b.classList.contains("tools-more") ? "app" : "native",
+          display: getComputedStyle(b).display,
+          visible: getComputedStyle(b).display !== "none" && r.width > 0 && r.height > 0,
+          inside: r.left >= row.left - 1 && r.right <= row.right + 1,
+          right: Math.round(r.right),
+        };
+      });
+      return { all: seen, visible: seen.filter((b) => b.visible).length, rowRight: Math.round(row.right) };
+    })()`);
+    check(
+      "the row shows exactly one overflow button",
+      overflowButtons.visible === 1 &&
+        overflowButtons.all.some((b) => b.kind === "app" && b.visible && b.inside) &&
+        overflowButtons.all.some((b) => b.kind === "native" && !b.visible),
+      JSON.stringify(overflowButtons),
+    );
     check(
       "the overflow button matches the native tool size",
       Math.abs((tablePlacement.w ?? 0) - (tablePlacement.nativeW ?? 29)) < 1.5 &&
@@ -732,6 +759,7 @@ async function openEditor(boardId = BOARD) {
       const t = trigger.getBoundingClientRect();
       return {
         rows: [...menu.querySelectorAll(".tools-more-row")].map((b) => b.querySelector(".tools-more-label").textContent),
+        caps: [...menu.querySelectorAll(".tools-more-cap")].map((p) => p.textContent),
         role: menu.getAttribute("role"),
         expanded: trigger.getAttribute("aria-expanded"),
         inside: r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1,
@@ -740,9 +768,15 @@ async function openEditor(boardId = BOARD) {
     })()`);
     check(
       "the overflow menu lists the extra tools under its button",
-      menuBox.rows.join("|") === "เลเซอร์พอยต์|สร้างตาราง|ER diagram|ประวัติ|แผนที่ย่อ|เลือกแบบบ่วง" &&
+      menuBox.rows.slice(0, 6).join("|") === "เลเซอร์พอยต์|สร้างตาราง|ER diagram|ประวัติ|แผนที่ย่อ|เลือกแบบบ่วง" &&
         menuBox.role === "menu" && menuBox.expanded === "true" && menuBox.inside && menuBox.under,
       JSON.stringify(menuBox),
+    );
+    check(
+      "the menu carries Excalidraw's own extra tools under a second group",
+      menuBox.rows.slice(6).join("|") === "แทรกรูปภาพ|กรอบ|ฝังเว็บ|วาดเป็นรูปร่าง|เทสี|Mermaid เป็น Excalidraw" &&
+        menuBox.caps.join("|") === "เครื่องมือเพิ่มเติม|เครื่องมือ Excalidraw",
+      JSON.stringify({ rows: menuBox.rows.slice(6), caps: menuBox.caps }),
     );
     await closeToolsMenu();
     check(
@@ -773,6 +807,76 @@ async function openEditor(boardId = BOARD) {
       laserOff.checked === "false" && (await cdp.evaluate(`window.__boardsApi.getAppState().activeTool.type`)) === "selection",
       JSON.stringify(laserOff),
     );
+
+    /* Excalidraw's rows have to keep behaving exactly as they did in its own
+       dropdown: each one arms that tool, and the mermaid row opens its dialog. */
+    await pickTool("กรอบ");
+    await cdp.waitFor(`window.__boardsApi.getAppState().activeTool.type === "frame"`, {
+      label: "the frame tool",
+      timeout: 4000,
+    }).catch(() => null);
+    check(
+      "the Excalidraw group arms the frame tool",
+      (await cdp.evaluate(`window.__boardsApi.getAppState().activeTool.type`)) === "frame",
+    );
+    await cdp.evaluate(`window.__boardsApi.setActiveTool({ type: "selection" })`);
+    await pickTool("เทสี");
+    await cdp.waitFor(`window.__boardsApi.getAppState().activeTool.type === "bucketfill"`, {
+      label: "the bucket fill tool",
+      timeout: 4000,
+    }).catch(() => null);
+    check(
+      "the Excalidraw group arms the bucket fill tool",
+      (await cdp.evaluate(`window.__boardsApi.getAppState().activeTool.type`)) === "bucketfill",
+    );
+    await cdp.evaluate(`window.__boardsApi.setActiveTool({ type: "selection" })`);
+    await pickTool("Mermaid เป็น Excalidraw");
+    await cdp.waitFor(`!!document.querySelector(".ttd-dialog")`, {
+      label: "the mermaid dialog",
+      timeout: 8000,
+    }).catch(() => null);
+    const mermaidDialog = await cdp.evaluate(`(() => {
+      const dlg = document.querySelector(".ttd-dialog");
+      return { open: Boolean(dlg), text: dlg ? dlg.textContent.replace(/\\s+/g, " ").slice(0, 40) : null };
+    })()`);
+    check(
+      "the mermaid row opens Excalidraw's text-to-diagram dialog",
+      mermaidDialog.open === true && /Mermaid/.test(mermaidDialog.text || ""),
+      JSON.stringify(mermaidDialog),
+    );
+    /* the dialog is Excalidraw's own: a real Escape closes it, and a click
+       would be swallowed by its backdrop */
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 53,
+    });
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 53,
+    });
+    const escClosed = await cdp
+      .waitFor(`!document.querySelector(".ttd-dialog")`, { label: "mermaid dialog closed by Escape", timeout: 3000 })
+      .then(() => true)
+      .catch(() => false);
+    /* this build has no close button inside the dialog, so if Escape did not
+       take it the same setter the row used closes it */
+    if (!escClosed) {
+      await cdp.evaluate(`window.__boardsApi.updateScene({ appState: { openDialog: null } })`);
+    }
+    await cdp.waitFor(`!document.querySelector(".ttd-dialog")`, { label: "mermaid dialog closed", timeout: 5000 }).catch(() => null);
+    const afterDialog = await cdp.evaluate(`({
+      open: Boolean(document.querySelector(".ttd-dialog")),
+      tool: window.__boardsApi.getAppState().activeTool.type,
+      menu: Boolean(document.querySelector(".tools-more-menu")),
+    })`);
+    check(
+      "closing the mermaid dialog leaves the board as it was",
+      afterDialog.open === false && afterDialog.tool === "selection",
+      JSON.stringify({ ...afterDialog, escClosed }),
+    );
+    /* opening one of Excalidraw's dialogs leaves the headless tab reported
+       hidden (no animation frames), so put it back in front before anything
+       else waits on a CSS transition */
+    await cdp.send("Page.bringToFront").catch(() => null);
+    await cdp.waitFor(`document.visibilityState === "visible"`, { label: "tab visible again", timeout: 5000 }).catch(() => null);
 
     const presenceBox = await cdp.evaluate(`(() => {
       const p = document.querySelector(".presence");
@@ -1974,6 +2078,20 @@ async function openEditor(boardId = BOARD) {
       "mobile presence falls back to its own corner pill",
       mobilePresence.docked === false && mobilePresence.parent === "top-actions",
       JSON.stringify(mobilePresence),
+    );
+
+    const phoneOverflow = await cdp.evaluate(`(() => {
+      const vis = (el) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return getComputedStyle(el).display !== "none" && r.width > 0 && r.height > 0;
+      };
+      return { native: vis(document.querySelector(".App-toolbar__extra-tools-trigger")), app: vis(document.querySelector(".tools-more")) };
+    })()`);
+    check(
+      "the phone row keeps Excalidraw's single overflow button",
+      phoneOverflow.native === true && phoneOverflow.app === false,
+      JSON.stringify(phoneOverflow),
     );
 
     /* The ⋮ row hides below 560px, so the extra tools have to live in

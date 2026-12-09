@@ -207,6 +207,57 @@ const IconClock = () => (
   </svg>
 );
 
+/* Excalidraw keeps image, frame, embed, autoshape, bucketfill and mermaid in
+   its own ⋮ dropdown. That dropdown would be a second overflow button next to
+   the app's, so its rows move into the app menu and borrow these glyphs. */
+const IconImage = () => (
+  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
+    <rect x="3" y="4.2" width="18" height="15.6" rx="2.4" />
+    <circle cx="8.4" cy="9.4" r="1.7" />
+    <path d="M21 16.2l-5.1-5-8.2 8.6" />
+  </svg>
+);
+
+const IconFrame = () => (
+  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
+    <path d="M7.4 3v18M16.6 3v18M3 7.4h18M3 16.6h18" />
+  </svg>
+);
+
+const IconEmbed = () => (
+  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
+    <path d="M10.2 13.8l-1.6 1.6a3.9 3.9 0 0 1-5.5-5.5l2.6-2.6a3.9 3.9 0 0 1 5.5 0" />
+    <path d="M13.8 10.2l1.6-1.6a3.9 3.9 0 0 1 5.5 5.5l-2.6 2.6a3.9 3.9 0 0 1-5.5 0" />
+    <path d="M9.6 14.4l4.8-4.8" />
+  </svg>
+);
+
+const IconAutoShape = () => (
+  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
+    <rect x="3" y="8.4" width="12.6" height="12.6" rx="2.2" />
+    <path d="M17.4 2.4l1.1 3.1 3.1 1.1-3.1 1.1-1.1 3.1-1.1-3.1-3.1-1.1 3.1-1.1z" />
+  </svg>
+);
+
+const IconFill = () => (
+  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
+    <path d="M9.3 3.6l7.8 7.8a1.6 1.6 0 0 1 0 2.3l-4.6 4.6a1.6 1.6 0 0 1-2.3 0L3 11.1z" />
+    <path d="M6.4 6.5L4.2 4.3M19.4 15.6c1 1.3 1.6 2.2 1.6 2.9a1.6 1.6 0 1 1-3.2 0c0-.7.6-1.6 1.6-2.9z" />
+  </svg>
+);
+
+const IconMermaid = () => (
+  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
+    <rect x="2.6" y="3.2" width="7" height="5.4" rx="1.4" />
+    <rect x="14.4" y="15.4" width="7" height="5.4" rx="1.4" />
+    <path d="M6.1 8.6v5.6a2.4 2.4 0 0 0 2.4 2.4h5.9" />
+  </svg>
+);
+
+/* The caption that opens the Excalidraw rows in the overflow menu; the phone
+   ☰ menu uses it to keep those rows out (the native ⋮ is there). */
+const EXCALIDRAW_GROUP = "เครื่องมือ Excalidraw";
+
 /* "แขก 42" has to render as one Thai cluster, not a dotted-circle vowel: a
    leading vowel (เ แ โ ใ ไ) is its own grapheme cluster, so glue it to the
    consonant that follows. */
@@ -3003,6 +3054,61 @@ export default function App() {
       active: lassoArmed,
       onSelect: () => setLassoArmed((value) => !value),
     },
+    /* Excalidraw's own ⋮ is hidden on desktop (see style.css) so this menu is
+       the row's only overflow; these rows are the same calls its dropdown made.
+       On phones the native button stays and this group is left out of ☰. */
+    {
+      key: "image",
+      group: EXCALIDRAW_GROUP,
+      label: "แทรกรูปภาพ",
+      hint: "9",
+      icon: <IconImage />,
+      onSelect: () => apiRef.current?.setActiveTool({ type: "image" }),
+    },
+    {
+      key: "frame",
+      group: EXCALIDRAW_GROUP,
+      label: "กรอบ",
+      hint: "F",
+      icon: <IconFrame />,
+      onSelect: () => apiRef.current?.setActiveTool({ type: "frame" }),
+    },
+    {
+      key: "embeddable",
+      group: EXCALIDRAW_GROUP,
+      label: "ฝังเว็บ",
+      icon: <IconEmbed />,
+      onSelect: () => apiRef.current?.setActiveTool({ type: "embeddable" }),
+    },
+    {
+      key: "autoshape",
+      group: EXCALIDRAW_GROUP,
+      label: "วาดเป็นรูปร่าง",
+      hint: "⇧X",
+      icon: <IconAutoShape />,
+      onSelect: () => apiRef.current?.setActiveTool({ type: "autoshape" }),
+    },
+    {
+      key: "bucketfill",
+      group: EXCALIDRAW_GROUP,
+      label: "เทสี",
+      hint: "B",
+      icon: <IconFill />,
+      onSelect: () => apiRef.current?.setActiveTool({ type: "bucketfill" }),
+    },
+    {
+      key: "mermaid",
+      group: EXCALIDRAW_GROUP,
+      label: "Mermaid เป็น Excalidraw",
+      icon: <IconMermaid />,
+      /* 0.18's imperative API has no setOpenDialog, so this opens the same
+         dialog Excalidraw's own row does by setting the appState field behind
+         it; SAVE_APP_STATE does not carry openDialog, so nothing is stored. */
+      onSelect: () =>
+        apiRef.current?.updateScene({
+          appState: { openDialog: { name: "ttd", tab: "mermaid" } },
+        }),
+    },
   ];
 
   return (
@@ -3097,7 +3203,7 @@ export default function App() {
               {phone ? (
                 <MainMenu.Group title="เครื่องมือเพิ่มเติม">
                   {toolMenuItems
-                    .filter((item) => item.key !== "history")
+                    .filter((item) => item.key !== "history" && item.group !== EXCALIDRAW_GROUP)
                     .map((item) => (
                       <MainMenu.Item
                         key={item.key}

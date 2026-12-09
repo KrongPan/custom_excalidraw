@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 /* Extra tools live behind one overflow button, the way excalidraw.com keeps
@@ -149,24 +149,34 @@ export default function ToolMenu({ host, items = [], open, onOpenChange }) {
             }}
           >
             <p className="tools-more-cap">เครื่องมือเพิ่มเติม</p>
-            {items.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                role={item.active === undefined ? "menuitem" : "menuitemcheckbox"}
-                aria-checked={item.active === undefined ? undefined : Boolean(item.active)}
-                className={`tools-more-row${item.active ? " active" : ""}`}
-                onClick={() => pick(item)}
-                title={item.title || item.label}
-              >
-                <span className="tools-more-icon">{item.icon}</span>
-                <span className="tools-more-label">{item.label}</span>
-                {item.hint ? <span className="tools-more-hint">{item.hint}</span> : null}
-                <span className="tools-more-tick" aria-hidden="true">
-                  {item.active ? <IconCheck /> : null}
-                </span>
-              </button>
-            ))}
+            {items.map((item, index) => {
+              /* A group caption opens each run of rows that share a group name:
+                 the app's own tools first, then Excalidraw's. */
+              const caption =
+                item.group && item.group !== items[index - 1]?.group ? item.group : null;
+              return (
+                <Fragment key={item.key}>
+                  {caption ? (
+                    <p className="tools-more-cap tools-more-cap-sub">{caption}</p>
+                  ) : null}
+                  <button
+                    type="button"
+                    role={item.active === undefined ? "menuitem" : "menuitemcheckbox"}
+                    aria-checked={item.active === undefined ? undefined : Boolean(item.active)}
+                    className={`tools-more-row${item.active ? " active" : ""}`}
+                    onClick={() => pick(item)}
+                    title={item.title || item.label}
+                  >
+                    <span className="tools-more-icon">{item.icon}</span>
+                    <span className="tools-more-label">{item.label}</span>
+                    {item.hint ? <span className="tools-more-hint">{item.hint}</span> : null}
+                    <span className="tools-more-tick" aria-hidden="true">
+                      {item.active ? <IconCheck /> : null}
+                    </span>
+                  </button>
+                </Fragment>
+              );
+            })}
           </div>,
           document.body,
         )}
