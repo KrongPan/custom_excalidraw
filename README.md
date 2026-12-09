@@ -17,7 +17,7 @@ http://localhost:5001          # catalog + ตัวแก้ไข อยู่
 - หน้าแรกเป็น catalog การ์ดกระดาน พร้อมรูปพรีวิว, ช่องค้นหา (ชื่อ/คำอธิบาย/แท็ก) และปุ่ม `+ กระดานใหม่`
 - จัดหมวดหมู่กระดานได้ (ชื่อ + สี) — **หนึ่งกระดานอยู่ได้หมวดเดียว** จึงปรากฏใต้หมวดเดียวเสมอ (ไม่มีหมวด = อยู่ใต้ “ไม่มีหมวดหมู่”); เลือกหมวดใหม่จากเมนูบนการ์ด (ยิง PATCH ครั้งเดียวต่อการเปลี่ยนแล้วเมนูปิด)
 - แต่ละหมวดหุบ/กางได้ จำสถานะไว้ในเบราว์เซอร์; ค้นหาสลับกับ chip หมวดได้ (ผลคือส่วนตัดกัน)
-- **ห้อง (rooms)**: กระดานและหมวดถูกจัดเป็นห้อง — เห็นเฉพาะของห้องที่ตัวเองอยู่; พอเปิด `AUTH_MODE=header` ทุกทางเข้าถูกกรองด้วยห้องเดียวกัน (API, ดาวน์โหลด `/scenes/…`, รูปพรีวิว, หน้า `/b/<id>`, WebSocket) — กระดานของห้องอื่นตอบ `404` เหมือนไม่มีอยู่ ไม่ใช่ `403`
+- **ห้อง (rooms)**: กระดานและหมวดถูกจัดเป็นห้อง — เห็นเฉพาะของห้องที่ตัวเองอยู่; พอเปิด `AUTH_MODE=header` ทุกทางเข้าถูกกรองด้วยห้องเดียวกัน (API, ดาวน์โหลด `/scenes/…`, รูปพรีวิว, หน้า `/b/<id>`, WebSocket) — กระดานของห้องอื่นตอบ `404` เหมือนไม่มีอยู่ ไม่ใช่ `403`; คำขอที่ไม่มีตัวตนเห็นเฉพาะห้อง `everyone`
   - ห้อง `ทั่วไป` ตอน start ครั้งแรกเป็นห้องแบบ `everyone` — ทุกคนที่ล็อกอินเห็นหมด จึงไม่มีใครเสียกระดานเดิมตอนเปิดใช้ตัวตน; เปลี่ยนเป็นห้องธรรมดาได้ด้วย `PATCH {"everyone":false}`
   - สร้างห้องไหนก็เป็นเจ้าของห้องนั้นทันที; เพิ่ม/ถอดสมาชิก, เปลี่ยนชื่อ, ลบห้อง ทำได้เฉพาะเจ้าของห้อง และห้องต้องเหลือเจ้าของอย่างน้อย 1 คน (ลบตัวเองคนสุดท้าย = 409)
   - ย้ายกระดานข้ามห้องได้ (`PATCH /api/boards/<id>/meta {"roomId":"…"}`) — ต้องเห็นทั้งห้องเก่าและห้องใหม่ และการย้ายจะถอดหมวดของกระดานออก เพราะหมวดเป็นของห้อง
@@ -26,6 +26,7 @@ http://localhost:5001          # catalog + ตัวแก้ไข อยู่
   - การ์ดมีปุ่ม “ย้ายห้อง” เปิดรายการห้องอื่นที่เห็น แล้วยืนยันอีกครั้ง (บอกด้วยว่าหมวดของกระดานจะถูกล้าง)
   - หน้า catalog ที่เสิร์ฟออกไปมีแค่กระดานของห้องนั้น — ชื่อ/พรีวิว/จำนวนของห้องอื่นไม่ถูกส่งไปเลย ไม่ใช่แค่ซ่อนด้วย CSS
   - `AUTH_MODE=none` = ไม่มีตัวตน ไม่มีการกันห้อง: เห็นทุกห้องและสลับได้ทุกห้อง โดย dialog บอกไว้ตรง ๆ ว่า “ยังไม่ได้เชื่อมระบบผู้ใช้ — ทุกคนเห็นทุกห้อง”
+  - สมาชิกทุกคนสร้าง/แก้/ย้ายกระดานในห้องได้ตามปกติ แต่ **ลบกระดานหรือลบหมวดเป็นสิทธิ์ของเจ้าของห้อง** (API ตอบ `403`) การ์ดของสมาชิกจึงไม่มีปุ่มลบ และ dialog ลบจะบอกว่าเฉพาะเจ้าของเท่านั้นถ้าสิทธิ์เพิ่งเปลี่ยน
 - **สลับมุมมองได้ 3 แบบ** จากปุ่มที่แถวหัวเรื่อง — `การ์ด` (กริดการ์ดแนวตั้ง), `แถว` (แถวเต็มความกว้าง อ่านชื่อ/ขนาดง่าย) และ `bento` (กริดผสม: ใบที่เนื้อหาเยอะ/ผืนใหญ่กว่าได้ช่อง 2×2, ผืนกว้างได้ 2 คอลัมน์, ผืนสูงได้ 2 แถว ใบเล็กได้ 1 ช่อง) — ขนาดช่องคิดจากจำนวน element และสัดส่วนภาพของแต่ละกระดาน (คำนวณตอน build) และจำโหมดที่เลือกไว้ใน `localStorage["boards-view"]` โดยใช้ก่อนเฟรมแรก
 - **พับแถบหมวดหมู่** ด้วยปุ่มที่มุมขวาของหัวเรื่อง: พับแล้วเหลือหัวเรื่องแถวเดียว ความสูง 56px (จากเดิมที่บวมได้ทั้งจอเมื่อหมวดเยอะ) จำสถานะใน `localStorage["boards-bar"]`; ถ้ากำลังกรองด้วย chip อยู่จะมีจุดบอกว่าซ่อนฟิลเตอร์ไว้ และกดแล้วกางกลับมาเห็นชิปพร้อมสถานะเดิม
 - เปลี่ยนชื่อ/คำอธิบาย/หมวดจากหน้ารวมที่เดียว — คนที่เปิดกระดานอยู่เห็นชื่อใหม่ทันที
@@ -271,7 +272,10 @@ curl -s localhost:5002/api/me
 
 - **เชื่อ header เฉพาะเมื่อ peer อยู่ใน `AUTH_TRUSTED_PROXIES`** (ค่าเริ่มต้น `127.0.0.1,::1`; ใส่ IP หรือ CIDR คั่นด้วย comma ได้) — ถ้าไม่ได้รันหลัง proxy ให้ตั้งเป็น IP ของ proxy ตัวนั้น ไม่งั้นใครก็ปลอม header ได้
 - ค่า header ถูกอ่านเป็น UTF-8 (ชื่อไทยไม่เพี้ยน) และถูกลัดความยาว; ค่าที่ URL-encode มาก็ถอดให้
-- `AUTH_REQUIRED=1` = บังคับมีตัวตน: `/api/*` ตอบ `401` และ WebSocket upgrade ถูกปฏิเสธ `401` — ยกเว้น `GET /api/health` กับ `GET /api/me` (ต้องตอบได้เสมอ เพื่อให้ healthcheck และหน้าเว็บที่ยังไม่ล็อกอินรู้สถานะ) และไฟล์ static ยังเสิร์ฟตามปกติ
+- `AUTH_REQUIRED=1` = บังคับมีตัวตน: `/api/*` ตอบ `401`, WebSocket upgrade ถูกปฏิเสธ `401` และ **เนื้อหากระดานก็ต้องล็อกอินก่อน** — หน้า catalog `/` และ `/index.html`, `/new` (หน้าเปล่า), หน้า `/b/<id>`, `/scenes/…` (scene/ดาวน์โหลด), `/gallery/…` (รูปพรีวิว, manifest, หน้า catalog ที่ build ไว้) ตอบ `401 authentication required` ทั้งหมด; ยกเว้น `GET /api/health` กับ `GET /api/me` (ต้องตอบได้เสมอ เพื่อให้ healthcheck และหน้าเว็บที่ยังไม่ล็อกอินรู้สถานะ) — ไฟล์ bundle ของแอป (`/assets/…`) ยังโหลดได้ แต่ไม่มีหน้าไหนเรียกถึงมันถ้ายังไม่ล็อกอิน
+- **anonymous ไม่ใช่สมาชิกของอะไร**: พอเปิด `AUTH_MODE=header` คำขอที่ไม่มีตัวตนเห็นเฉพาะห้องที่ตั้ง `everyone: true` (ห้อง `ทั่วไป` ตั้งต้น) — ทั้ง `/api/boards`, `/api/groups`, หน้า catalog, รูปพรีวิว, `/scenes/…`, `/b/<id>` และ WebSocket; ห้องอื่นตอบ `404` เหมือนไม่มีอยู่ (ไม่ใช่ `403`) ส่วน `AUTH_MODE=none` ยังเห็นทุกห้องเหมือนก่อนมี rooms
+- **ลบกระดาน/ลบหมวด = สิทธิ์ของเจ้าของห้อง**: สมาชิกสร้างและแก้ได้ตามปกติ แต่ `DELETE /api/boards/:id` และ `DELETE /api/groups/:id` ของห้องที่ตัวเองเป็นแค่สมาชิกตอบ `403`; หน้า catalog ไม่วาดปุ่มลบให้คนที่ไม่ใช่เจ้าของ (สลับไปห้องที่ตัวเองเป็นเจ้าของแล้วปุ่มจะขึ้น) และถ้าสิทธิ์เปลี่ยนระหว่างเปิดหน้าอยู่ ปุ่มที่กดไปแล้วจะขึ้นข้อความว่าเฉพาะเจ้าของเท่านั้น ไม่ใช่ “ลองใหม่อีกครั้ง”
+- **คำขอที่เปลี่ยนข้อมูลต้องมาจากเว็บเดียวกัน**: ถ้าเบราว์เซอร์แนบ `Origin` มา แล้วไม่ตรงกับ host ที่ร้องขอ (หรือไม่อยู่ใน `ALLOWED_ORIGINS`) จะตอบ `403 cross-origin request refused` — กัน CSRF ครอบทั้ง `/api/*` ที่เขียนข้อมูลและการ upgrade WebSocket; ตั้ง `ALLOWED_ORIGINS=https://boards.example.com,https://boards.example.net` (คั่นด้วย comma) เมื่อมีหน้าเว็บอื่นที่ต้องยิงเข้ามาจริง ๆ; ค่าที่ผิดรูปแบบทำให้เซิร์ฟเวอร์ไม่ start และบอกค่าที่ผิดใน log
 - `AUTH_MODE` ที่ไม่รู้จัก หรือ `AUTH_TRUSTED_PROXIES` ที่ผิดรูปแบบ → เซิร์ฟเวอร์ **ไม่ยอม start** และบอกสาเหตุใน log
 - ตัวอย่างหลัง nginx ที่ยืนยันตัวตนด้วย `auth_request` ไว้แล้ว:
 
@@ -344,7 +348,7 @@ networks:
 |---|---|---|
 | GET | `/api/health` | `{ ok: true, commit, date, dataDir }` — `commit`/`date` มาจากตอน build (ไม่ตั้ง = `"dev"`); ตอบเสมอแม้เปิด `AUTH_REQUIRED=1` |
 | GET | `/api/me` | `{id,name,email,roles,source}` ของผู้เรียก หรือ `{anonymous:true}` — ตอบเสมอแม้เปิด `AUTH_REQUIRED=1` |
-| GET | `/api/boards` | `{boards:[{id,title,subtitle,groupId,groupIds,roomId,bytes,updated,elements}]}` (`groupId` = หมวดเดียวของกระดาน หรือ `null`, `groupIds` = `[]`/`[groupId]` ไว้ให้การ์ดรุ่นเก่าอ่าน, `roomId` = ห้อง) — `?room=<id>` กรองเฉพาะห้องนั้น (ห้องที่มองไม่เห็น 404, id ผิดรูปแบบ 400); ไม่ส่ง `?room=` = ทุกห้องที่เห็น |
+| GET | `/api/boards` | `{boards:[{id,title,subtitle,groupId,groupIds,roomId,bytes,updated,elements}]}` (`groupId` = หมวดเดียวของกระดาน หรือ `null`, `groupIds` = `[]`/`[groupId]` ไว้ให้การ์ดรุ่นเก่าอ่าน, `roomId` = ห้อง) — `?room=<id>` กรองเฉพาะห้องนั้น (ห้องที่มองไม่เห็น 404, id ผิดรูปแบบ 400); ไม่ส่ง `?room=` = ทุกห้องที่เห็น (คำขอที่ไม่มีตัวตน = เฉพาะห้อง `everyone`) |
 | POST | `/api/boards` | สร้างใหม่ body `{"name":"...","roomId":"..."}` คืน `{id, scene, roomId}` — ไม่ส่ง `roomId` = ห้อง `everyone` ตั้งต้น (ถ้าอยู่); ห้องที่มองไม่เห็น 403 |
 | GET | `/api/boards/:id` | scene เต็ม |
 | PUT | `/api/boards/:id` | เขียนทับ (validate `type === "excalidraw"`, `elements` เป็น array) |
@@ -354,11 +358,11 @@ networks:
 | POST | `/api/boards/:id/history/restore` | body `{"tier":"changes"\|"daily","name":"…"}` → เขียน snapshot นั้นทับ scene ของกระดาน คืน **scene ที่กู้คืน**; ก่อนเขียนจะเก็บ scene ปัจจุบันเป็น snapshot ใหม่ในชั้น `changes` ก่อนเสมอ (แม้ตัวนับยังไม่ครบ `HISTORY_EVERY`) แล้ว broadcast `{type:"update", scene, restore:true}` ให้ทุกแท็บของกระดาน (แท็บที่ได้ `restore` แทนที่ element ทั้งชุด ไม่ merge); `tier`/`name` ผิดรูปแบบหรือ traversal 400, ไม่พบไฟล์ 404 |
 | GET | `/api/boards/:id/meta` | `{id,title,subtitle,tags,groupId,groupIds,createdBy?,updatedBy?,updatedAt?}` — `title` ว่างแปลว่าใช้ `id`, `groupId` เป็น `null` เมื่อไม่มีหมวด และ `groupIds` เป็น `[]`/`[groupId]` เสมอ; ฟิลด์ผู้ใช้มีเฉพาะเมื่อรู้ตัวตนจริง (หรือมีชื่อจาก editor) |
 | PATCH | `/api/boards/:id/meta` | เปลี่ยนชื่อ/หมวด/ห้อง — `{"title":"..."}`, `{"groupId":"grp_…"}` (ตั้งหมวดเดียว, `""`/`null` = ล้าง, id ไม่มีจริง 404) หรือแบบเดิม `{"groupIds":["grp_…"]}` ที่ใส่ได้ไม่เกิน 1 id (`[]` = ล้าง, เกิน 1 ตัว 400); `{"roomId":"room_…"}` = ย้ายห้อง (ต้องเห็นทั้งสองห้อง, id ไม่มีจริง/มองไม่เห็น 404) — ส่ง `roomId` พร้อม `groupIds`/`groupId` พร้อมกันไม่ได้ (400) เพราะย้ายห้องถอดหมวดให้อยู่แล้ว; หมวดที่ย้ายมาใส่ต้องเป็นของห้องนั้น |
-| DELETE | `/api/boards/:id` | ลบทั้งโฟลเดอร์ + แจ้ง socket (`{type:"deleted"}`) |
+| DELETE | `/api/boards/:id` | ลบทั้งโฟลเดอร์ + แจ้ง socket (`{type:"deleted"}`) — **เฉพาะเจ้าของห้องของกระดาน** (สมาชิกได้ `403`); กระดานที่ไม่ผูกห้องยังลบได้เหมือนเดิม |
 | GET | `/api/groups` | `{groups:[{id,name,color,roomId,createdAt,updatedAt,createdBy?,updatedBy?,count}]}` — `count` = จำนวนกระดานในหมวดนี้ (หนึ่งกระดานนับได้หมวดเดียว); `?room=<id>` กรองเฉพาะห้อง |
 | POST | `/api/groups` | สร้างหมวด `{"name":"...","color":"...","roomId":"..."}` (ไม่ใส่สี = `violet`, ไม่ใส่ห้อง = ห้อง `everyone`); ชื่อซ้ำ *ในห้องเดียวกัน* 409 |
 | PATCH | `/api/groups/:id` | เปลี่ยนชื่อ/สี |
-| DELETE | `/api/groups/:id` | ลบหมวด — กระดานที่อยู่ในหมวดนี้กลายเป็น “ไม่มีหมวดหมู่” (กระดานไม่ถูกลบ); คืน `{deleted, moved}` |
+| DELETE | `/api/groups/:id` | ลบหมวด — กระดานที่อยู่ในหมวดนี้กลายเป็น “ไม่มีหมวดหมู่” (กระดานไม่ถูกลบ); คืน `{deleted, moved}` — **เฉพาะเจ้าของห้อง** (สมาชิกได้ `403`) |
 | GET | `/api/rooms` | `{rooms:[{id,name,color,everyone,role,memberCount,boardCount}]}` — เฉพาะห้องที่ผู้เรียกเห็น (`role` = บทบาทของเขาในห้องนั้น) |
 | POST | `/api/rooms` | สร้างห้อง `{"name":"...","color":"...","everyone":true\|false}` (ไม่ใส่สี = `violet`); ผู้สร้างเป็นเจ้าของห้อง; ชื่อซ้ำ 409, ชื่อว่างหรือเกิน 40 ตัว 400 |
 | PATCH | `/api/rooms/:id` | เปลี่ยนชื่อ/สี/`everyone` — เฉพาะเจ้าของห้อง (คนอื่น 403), ไม่ได้ส่งอะไรเลย 400, ชื่อไปชนห้องอื่น 409 |
@@ -368,7 +372,7 @@ networks:
 | PATCH | `/api/rooms/:id/members/:userId` | เปลี่ยนบทบาทสมาชิก — ลดเจ้าของคนสุดท้ายไม่ได้ (409) |
 | DELETE | `/api/rooms/:id/members/:userId` | เอาออกจากห้อง — สมาชิกถอนตัวเองได้, เจ้าของเอาคนอื่นออกได้, เจ้าของคนสุดท้ายออกไม่ได้ (409) |
 
-WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหัสแท็บ>` — ตัวตนมาจาก `resolveUser()` ตัวเดียวกับ HTTP (`name` ใน query เป็นแค่ชื่อของแท็บในโหมด `none`; เปิด `AUTH_REQUIRED=1` แล้วไม่มีตัวตน = upgrade ถูกปฏิเสธ 401) — ฝั่งเซิร์ฟเวอร์ส่ง `welcome`, `presence`, `update`
+WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหัสแท็บ>` — ตัวตนมาจาก `resolveUser()` ตัวเดียวกับ HTTP (`name` ใน query เป็นแค่ชื่อของแท็บในโหมด `none`; เปิด `AUTH_REQUIRED=1` แล้วไม่มีตัวตน = upgrade ถูกปฏิเสธ 401, `Origin` ที่ไม่ใช่เว็บเดียวกันหรือไม่อยู่ใน `ALLOWED_ORIGINS` = 403) — ฝั่งเซิร์ฟเวอร์ส่ง `welcome`, `presence`, `update`
 (มี `restore: true` เมื่อมาจากการกู้คืนประวัติ), `saved`/`save-failed`, `pointer`, `meta`, `deleted`
 
 ---
@@ -393,13 +397,14 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 | `SKIP_MIGRATE` | `0` | `1` = ไม่ migrate กระดานรุ่นแบนตอน start |
 | `SKIP_GALLERY` | `0` | `1` = ไม่เขียน catalog ตอน start (เช่น mount `/gallery` แบบอ่านอย่างเดียว) |
 | `AUTH_MODE` | `none` | `none` = ไม่มีผู้ใช้ (พฤติกรรมเดิม), `header` = อ่านตัวตนจาก header ของ proxy; ค่าอื่น = ไม่ยอม start |
-| `AUTH_REQUIRED` | `0` | `1` = `/api/*` และ WebSocket ต้องมีตัวตน (401) — `/api/health`, `/api/me`, ไฟล์ static ยังตอบได้ |
+| `AUTH_REQUIRED` | `0` | `1` = `/api/*`, WebSocket และเนื้อหากระดาน (`/`, `/b/<id>`, `/scenes/…`, `/gallery/…`) ต้องมีตัวตน (401) — `/api/health` กับ `/api/me` ยังตอบได้เสมอ |
 | `AUTH_TRUSTED_PROXIES` | `127.0.0.1,::1` | IP/CIDR ของ peer ที่เชื่อ header ได้ (คั่นด้วย comma) |
 | `AUTH_HEADER_ID` | `x-user-id` | header ของ id ผู้ใช้ (โหมด `header`) |
 | `AUTH_HEADER_NAME` | `x-user-name` | header ของชื่อที่แสดง (รองรับไทย) |
 | `AUTH_HEADER_EMAIL` | `x-user-email` | header ของอีเมล |
 | `AUTH_HEADER_ROLES` | `x-user-roles` | header ของสิทธิ์ คั่นด้วย comma |
 | `ROOM_ADMIN_ROLE` | `boards-admin` | ชื่อ role ที่ถือว่าเป็นผู้ดูแลทุกห้อง (เห็น/จัดการได้หมด) |
+| `ALLOWED_ORIGINS` | (ว่าง) | origin อื่นที่ยิงคำขอเขียนข้อมูลเข้ามาได้ นอกเหนือจาก host ของตัวเอง (คั่นด้วย comma เช่น `https://boards.example.com`); ค่าที่ผิดรูปแบบ = ไม่ยอม start |
 
 > `MAX_BODY` ไม่ใช่ env — เพดาน payload ตอน PUT และข้อความ WebSocket ตรึงไว้ที่ 32MB
 > ใน `app/server.mjs` (`const MAX_BODY = 32 * 1024 * 1024;`)
@@ -417,6 +422,7 @@ node scripts/test-history-restore.mjs  # กู้คืน: เขียนท�
 node scripts/test-board-meta.mjs       # เปลี่ยนชื่อ/คำอธิบาย + broadcast
 node scripts/test-identity.mjs         # ชั้นตัวตน: AUTH_MODE none/header, trusted proxy, AUTH_REQUIRED 401 + WS 401, /api/me, createdBy/updatedBy/by, กู้คืน, config ผิดต้องไม่ start
 node scripts/test-rooms.mjs            # ห้อง: migrate ครั้งแรก, ทุกคนในห้อง everyone, กระดาน/หมวด/พรีวิว/WS ของห้องอื่น = 404, ย้ายห้องถอดหมวด, เจ้าของคนสุดท้าย, ลบห้องไม่ว่าง 409, catalog ทีละห้องตามสิทธิ์
+node scripts/test-access.mjs           # สิทธิ์เข้าถึง: AUTH_MODE=none เท่ากับเดิม, anonymous เห็นเฉพาะห้อง everyone, ลบกระดาน/ลบหมวดเฉพาะเจ้าของห้อง (403), AUTH_REQUIRED ปิดหน้า/ไฟล์/WS (401), CSRF จาก Origin + ALLOWED_ORIGINS
 node scripts/test-board-presence.mjs   # presence, sid ซ้ำ, heartbeat, relay เฟรม pointer/เลเซอร์
 node scripts/test-preview-watcher.mjs  # พรีวิว render ครั้งแรก, แก้ scene แล้ว render ใหม่, stamp ตาม scene
 node scripts/test-grid-resize.mjs      # ตาราง: ย่อ/ขยายแถวและคอลัมน์
