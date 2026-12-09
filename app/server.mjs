@@ -124,6 +124,59 @@ try {
 }
 
 /*
+ * `AUTH_MODE=none` is the deployment with no user system at all: nobody is
+ * signed in, and every request keeps the pre-identity behaviour. Any other
+ * mode has a real caller to answer, so a request that arrives without one is a
+ * stranger — it may read the rooms marked `everyone`, and it owns nothing.
+ */
+const AUTH_OFF = identity.mode === "none";
+
+/*
+ * A browser puts Origin on a cross-site POST and on every WebSocket handshake;
+ * another site must not be able to drive this one with the visitor's cookies.
+ * Same host is us, an entry of ALLOWED_ORIGINS is an origin the operator trusts
+ * (a proxy that rewrites Host, a separate front-end), and a request with no
+ * Origin at all is not a browser crossing sites — curl, the build scripts and
+ * the tests send none — so it passes. A malformed entry refuses the start for
+ * the same reason a bad AUTH_MODE does: silently ignoring it would look right
+ * and refuse every legitimate cross-origin caller.
+ */
+const ALLOWED_ORIGINS = (() => {
+  const out = new Set();
+  for (const entry of String(process.env.ALLOWED_ORIGINS || "").split(",")) {
+    const value = entry.trim();
+    if (!value) continue;
+    let url;
+    try {
+      url = new URL(value);
+    } catch {
+      console.error(`ALLOWED_ORIGINS: "${value}" is not an origin like https://boards.example.com`);
+      process.exit(1);
+    }
+    out.add(url.origin);
+  }
+  return out;
+})();
+
+/** Whether this request may act on the site: same origin, allowed, or no browser. */
+function originAllowed(req) {
+  const raw = req.headers.origin;
+  if (raw === undefined || raw === "") return true;
+  let origin;
+  try {
+    origin = new URL(String(raw));
+  } catch {
+    return false; // "null" from a sandboxed frame or a file:// page
+  }
+  if (ALLOWED_ORIGINS.has(origin.origin)) return true;
+  // scheme is not compared: TLS usually terminates at the proxy, so the page
+  // is https:// while this hop is plain http — the host is what the browser
+  // sent and what we answer on
+  const host = String(req.headers.host || "");
+  return host !== "" && origin.host === host;
+}
+
+/*
  * A rendered page depends on who is asking: the cookie picks the remembered
  * room, and in header mode the identity headers decide which rooms exist for
  * that caller. Vary has to say so, or a proxy cache could answer one viewer
@@ -1475,8 +1528,9 @@ async function apiGroupsList(res, req) {
     const room = rooms.find((entry) => entry.id === only) || null;
     if (!canSeeRoom(room, req.user)) return fail(res, 404, `room not found: ${only}`);
   }
-  // nobody signed in sees everything, exactly as before rooms existed
-  const visible = isRealUser(req.user) ? new Set(visibleRooms(rooms, req.user).map((room) => room.id)) : null;
+  // no user system: everything is visible, exactly as before rooms existed.
+  // With one on, an identity-less caller is filtered like anybody else.
+  const visible = AUTH_OFF ? null : new Set(visibleRooms(rooms, req.user).map((room) => room.id));
   const out = [];
   for (const group of groups) {
     const room = roomOfGroup(rooms, group);
@@ -1578,6 +1632,12 @@ async function apiGroupPatch(res, req, id) {
 async function apiGroupDelete(res, req, id) {
   const access = await enterGroup(req, res, id);
   if (!access) return;
+  // membership is enough to work in a room; removing a category from under
+  // everybody in it is an owner's call (a group that lost its room — an older
+  // file, or a room deleted by hand — keeps the old rule, like a board's)
+  if (access.room && roomRole(access.room, req.user) !== "owner") {
+    return fail(res, 403, "only a room owner can delete a group");
+  }
   const outcome = await withGroupsLock(async () => {
     const { groups } = await readGroupStore();
     const index = groups.findIndex((group) => group.id === id);
@@ -1660,12 +1720,16 @@ const isRoomAdmin = (user) => isRealUser(user) && hasRole(user, ROOM_ADMIN_ROLE)
 
 /**
  * What the caller is inside one room: "owner", "member" or null when the room
- * is none of their business. With no identity nothing is enforced, so such a
- * caller is answered "owner" and every room call succeeds as before.
+ * is none of their business. In AUTH_MODE=none nothing is enforced, so such a
+ * caller is answered "owner" and every room call succeeds as before. With a
+ * user system on, a request that carries no identity is a stranger who owns
+ * nothing: the `everyone` room is open to it as a member, exactly like it is
+ * open to any signed-in person who is not on the member list.
  */
 function roomRole(room, user) {
   if (!room) return null;
-  if (!isRealUser(user)) return "owner";
+  if (AUTH_OFF) return "owner";
+  if (!isRealUser(user)) return room.everyone ? "member" : null;
   const member = room.members.find((entry) => entry.userId === user.id);
   if (member) return member.role;
   if (isRoomAdmin(user)) return "owner";
@@ -1680,7 +1744,9 @@ const canSeeRoom = (room, user) => roomRole(room, user) !== null;
  * otherwise vanish for everybody, so an admin keeps seeing it and can fix it.
  */
 function canSeeBoardRoom(user, room) {
-  if (!isRealUser(user)) return true;
+  if (AUTH_OFF) return true;
+  // a board with no room can only be reached by an admin, signed in or not —
+  // an identity-less caller never gets the orphan-board shortcut
   if (!room) return isRoomAdmin(user);
   return canSeeRoom(room, user);
 }
@@ -1728,8 +1794,9 @@ async function targetRoom(req, rooms, raw) {
   if (raw === undefined || raw === null || raw === "") {
     const room = defaultRoomOf(rooms);
     // the default room is a convenience, never somewhere to file work the
-    // person filing it cannot see afterwards
-    if (room && isRealUser(req.user) && !canSeeRoom(room, req.user)) {
+    // person filing it cannot see afterwards — that includes a caller with no
+    // identity once a user system is on
+    if (room && !canSeeRoom(room, req.user)) {
       return { status: 400, error: "roomId is required" };
     }
     return { room };
@@ -1902,6 +1969,9 @@ async function roomGroupCounts(rooms) {
  * The gate every board route goes through. Answers `{ meta, room }` when the
  * caller may touch the board; otherwise writes the 404 itself and answers null —
  * a board in another room must not even prove that it exists.
+ *
+ * The room comes back with the board because deleting is the room owner's call
+ * and needs the role the gate has just worked out.
  */
 async function enterBoard(req, res, id) {
   if (!(await boardExists(id))) {
@@ -1920,7 +1990,7 @@ async function enterBoard(req, res, id) {
 
 /** Same question without a response, for the static and socket routes. */
 async function canSeeBoard(user, id) {
-  if (!isRealUser(user)) return true;
+  if (AUTH_OFF) return true;
   if (!(await boardExists(id))) return true; // nothing to protect; the route answers as before
   const { rooms } = await readRoomStore();
   return canSeeBoardRoom(user, roomOfMeta(rooms, await readMeta(id)));
@@ -2158,7 +2228,9 @@ async function renderCatalogue(req, res, { manifest = false } = {}) {
       roomView(entry, { role: roomRole(entry, req.user), boardCount: counts.get(entry.id) || 0 }),
     ),
     roomId: room.id,
-    noneMode: !isRealUser(req.user),
+    // the "no user system" wording and the room-management controls belong to
+    // AUTH_MODE=none, not to every caller without an identity
+    noneMode: AUTH_OFF,
     canManage: roomRole(room, req.user) === "owner",
     me: isRealUser(req.user) ? { id: req.user.id, name: req.user.name || req.user.id } : null,
   };
@@ -2656,8 +2728,9 @@ async function apiList(res, req) {
     const room = rooms.find((entry) => entry.id === only) || null;
     if (!canSeeRoom(room, req.user)) return fail(res, 404, `room not found: ${only}`);
   }
-  // no identity: every board, exactly as before rooms existed
-  const visible = isRealUser(req.user) ? new Set(visibleRooms(rooms, req.user).map((room) => room.id)) : null;
+  // no user system: every board, exactly as before rooms existed. With one on,
+  // a request that carries no identity sees the `everyone` rooms and nothing else.
+  const visible = AUTH_OFF ? null : new Set(visibleRooms(rooms, req.user).map((room) => room.id));
   for (const [id, path] of await listBoards()) {
     try {
       const info = await stat(path);
@@ -2707,7 +2780,7 @@ async function apiCreate(res, req) {
   const { rooms } = await readRoomStore();
   const target = await targetRoom(req, rooms, roomWanted);
   if (target.status) return fail(res, target.status, target.error);
-  if (!target.room && isRealUser(req.user)) return fail(res, 400, 'expected "roomId" of a room you are in');
+  if (!target.room && !AUTH_OFF) return fail(res, 400, 'expected "roomId" of a room you are in');
   const id = await uniqueId(wanted || `board-${new Date().toISOString().slice(0, 16).replace(/[:T-]/g, "")}`);
   const scene = emptyScene();
   await mkdir(boardDir(id), { recursive: true });
@@ -2768,6 +2841,12 @@ async function apiPut(res, req, id) {
 async function apiDelete(res, req, id) {
   const access = await enterBoard(req, res, id);
   if (!access) return;
+  // a member works in the room; only an owner may take a board out of it.
+  // A board with no room (access.room === null) keeps the old rule: whoever
+  // the gate let through.
+  if (access.room && roomRole(access.room, req.user) !== "owner") {
+    return fail(res, 403, "only a room owner can delete a board");
+  }
   countCache.delete(id);
   // the folder owns the scene, its sidecar and its snapshots: deleting the
   // board means deleting the folder, not just the file it happens to live in
@@ -3154,6 +3233,21 @@ heartbeat.unref?.();
 
 /* ------------------------------------------------------------------ routing */
 
+/**
+ * Paths that carry board bytes: a scene, a preview, a catalogue listing or a
+ * board's editor shell. With AUTH_REQUIRED=1 these answer 401 to a request with
+ * no identity, exactly like /api/* — a gate on the /api/ prefix alone lets a
+ * scene download or a thumbnail walk around it.
+ */
+const BOARD_CONTENT_RE = /^\/(?:scenes\/|gallery(?:\/|$)|b\/[^/]+\/?$)/;
+const isBoardContent = (path) =>
+  path === "/" ||
+  path === "/index.html" ||
+  // the new-board editor is the same shell, and with no identity there is
+  // nothing to create with anyway
+  path === "/new" ||
+  path === "/new/" ||
+  BOARD_CONTENT_RE.test(path);
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
@@ -3172,7 +3266,20 @@ const server = createServer(async (req, res) => {
     // able to learn it is signed out, and a container healthcheck has to stay
     // healthy. Everything else under /api/ is a 401 without an identity.
     if (path === "/api/me") return json(res, 200, meView(user));
+
+    // CSRF: a request a browser marked with an Origin must come from us (or an
+    // origin the operator listed). Checked before routing so no handler can
+    // forget it, and only for methods that change something.
+    if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS" && !originAllowed(req)) {
+      return fail(res, 403, "cross-origin request refused");
+    }
+
     if (path.startsWith("/api/") && identity.required && isAnonymous(user)) {
+      return fail(res, 401, "authentication required");
+    }
+    // the same rule for the files: a scene, a thumbnail, a catalogue page or a
+    // /b/ shell is board content too, and gets the same 401
+    if (identity.required && isAnonymous(user) && isBoardContent(path)) {
       return fail(res, 401, "authentication required");
     }
 
@@ -3363,6 +3470,13 @@ server.on("upgrade", async (request, socket, head) => {
   // the same rule as the API, checked before the board id: a tab that cannot
   // identify itself has no business joining a live room either
   request.user = identity.resolveUser(request);
+  // a page on another origin must not open a live socket with this visitor's
+  // cookies; same answer as a cross-origin POST
+  if (!originAllowed(request)) {
+    socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    socket.destroy();
+    return;
+  }
   if (identity.required && isAnonymous(request.user)) {
     socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     socket.destroy();
@@ -3433,6 +3547,8 @@ async function boot() {
   log(`build ${BUILD.commit} (${BUILD.date})`);
   log(identity.describe());
   if (identity.warning) log(identity.warning); // a trusted range that also covers the LAN
+  // one line so an operator can see the CSRF allowlist that is actually in force
+  if (ALLOWED_ORIGINS.size) log(`origins ${[...ALLOWED_ORIGINS].join(" ")}`);
   // a crashed writer's temps must go before anything lists or saves boards
   await sweepAllSceneTemps().catch((error) => log("temp sweep failed:", error?.message));
   // flat history from older releases becomes the two gzip tiers, once

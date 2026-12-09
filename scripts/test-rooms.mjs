@@ -573,13 +573,17 @@ try {
       "?room= shows that room",
     );
     const anonymous = await api(base, "/");
-    assert.equal(anonymous.status, 200, "no identity: exactly the behaviour before rooms");
+    assert.equal(anonymous.status, 200, "no identity still gets a catalogue");
     assert.match(anonymous.text, /id="boards"/);
-    // anonymous is not filtered either: every board, from every room
-    assert.deepEqual(
-      (await boardIds(base, {})).sort(),
-      ["board-a", "board-b", looseId, opsBoard, posterId].sort(),
-    );
+    // identity is on, so no identity is not "everyone": the anonymous visitor
+    // sees the rooms marked `everyone` — the same set the room switcher offers
+    const openRooms = (await api(base, "/api/rooms")).body.rooms.map((room) => room.id);
+    assert.ok(openRooms.length > 0, "there is an everyone room to land in");
+    const openIds = [];
+    for (const id of openRooms) openIds.push(...(await boardIds(base, {}, `?room=${id}`)));
+    assert.deepEqual((await boardIds(base, {})).sort(), openIds.sort(), "the list is the open rooms' boards");
+    assert.equal((await boardIds(base, {})).includes(opsBoard), false, "not a board of a members-only room");
+    assert.equal(anonymous.text.includes("แผนลับ"), false, "nor is that room's title on the page");
     assert.equal((await api(base, "/gallery/manifest.json")).status, 200);
     // a thumbnail follows its board
     assert.equal((await api(base, "/gallery/thumbs/board-a.png", { headers: ALICE })).status, 200);
