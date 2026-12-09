@@ -121,6 +121,11 @@ export function renderPage(entries, generatedAt, catalogue = null) {
       : null;
   // build.mjs renders without a catalogue: no room control in the markup then
   const showRooms = roomList.length > 0;
+  // Working in a room is membership; deleting a board or a group from under
+  // everybody in it is the owner's call (the API answers 403 to a member), so
+  // a member's card never offers the button. No rooms at all is the pre-rooms
+  // deployment, where there is no role to ask.
+  const mayDeleteBoards = !showRooms || canManageRoom;
   const roomRows = roomList
     .map((room) => {
       const on = room.id === roomId;
@@ -282,9 +287,13 @@ ${roomRows}
             <a class="iconbtn" href="${download}" download aria-label="ดาวน์โหลด ${escapeHtml(
               entry.title,
             )}" title="ดาวน์โหลด">${ICON_DOWNLOAD}</a>
-            <button class="iconbtn danger del" type="button" data-id="${escapeHtml(
-              entry.slug,
-            )}" aria-label="ลบ ${escapeHtml(entry.title)}" title="ลบ">${ICON_TRASH}<span>ลบ</span></button>
+            ${
+              mayDeleteBoards
+                ? `<button class="iconbtn danger del" type="button" data-id="${escapeHtml(
+                    entry.slug,
+                  )}" aria-label="ลบ ${escapeHtml(entry.title)}" title="ลบ">${ICON_TRASH}<span>ลบ</span></button>`
+                : ""
+            }
           </div>
         </div>
       </article>`;
@@ -1708,6 +1717,15 @@ ${roomModals}
   const meId = CATALOGUE.me && CATALOGUE.me.id ? CATALOGUE.me.id : null;
   let roomBusySwitch = false;
 
+  /* Deleting is owner-only on the server, so the page does not offer it where
+     the answer would be a 403: the current room's role is already in the page.
+     A page built with no rooms at all has no role to ask — keep the button. */
+  function mayDeleteHere() {
+    if (noneMode || rooms.length === 0) return true;
+    const room = roomById(currentRoom);
+    return Boolean(room && room.role === "owner");
+  }
+
   function roomById(id) {
     for (const room of rooms) if (room.id === id) return room;
     return null;
@@ -2777,14 +2795,17 @@ ${roomModals}
         rename.textContent = "แก้ชื่อ";
         rename.setAttribute("aria-label", "แก้ชื่อหมวด " + group.name);
         head.appendChild(rename);
-        const del = document.createElement("button");
-        del.className = "sect-btn danger";
-        del.type = "button";
-        del.dataset.act = "group-del";
-        del.dataset.group = group.id;
-        del.textContent = "ลบ";
-        del.setAttribute("aria-label", "ลบหมวด " + group.name);
-        head.appendChild(del);
+        // a member works with the room's groups but does not delete them
+        if (mayDeleteHere()) {
+          const del = document.createElement("button");
+          del.className = "sect-btn danger";
+          del.type = "button";
+          del.dataset.act = "group-del";
+          del.dataset.group = group.id;
+          del.textContent = "ลบ";
+          del.setAttribute("aria-label", "ลบหมวด " + group.name);
+          head.appendChild(del);
+        }
       }
       const toggle = document.createElement("button");
       toggle.className = "sect-toggle";
@@ -3598,7 +3619,9 @@ ${roomModals}
     gdelConfirm.textContent = "กำลังลบ…";
     apiJson("DELETE", "/api/groups/" + encodeURIComponent(group.id))
       .then(({ ok, status, data }) => {
-        if (!ok) throw new Error(groupErrorText(status));
+        if (!ok) {
+          throw new Error(status === 403 ? "เฉพาะเจ้าของห้องที่ลบหมวดได้" : groupErrorText(status));
+        }
         const moved = data && Number.isFinite(data.moved) ? data.moved : local;
         groups = groups.filter((item) => item.id !== group.id);
         let toNone = 0;
@@ -3797,6 +3820,15 @@ ${roomModals}
     holdFill.style.width = "0%";
   }
 
+  /* A role can change while this page is open (a member made owner, an owner
+     demoted), so the 403 has to read as itself: "try again" would invite a
+     press that can never work for them. */
+  function boardDeleteErrorText(status) {
+    if (status === 403) return "เฉพาะเจ้าของห้องที่ลบกระดานได้";
+    if (status === 404) return "ไม่พบกระดานนี้แล้ว";
+    return "ลบไม่สำเร็จ พอกดค้างอีกครั้ง";
+  }
+
   function finishHold() {
     cancelAnimationFrame(holdRaf);
     holdRaf = 0;
@@ -3807,7 +3839,7 @@ ${roomModals}
     const id = pendingId;
     fetch("/api/boards/" + encodeURIComponent(id), { method: "DELETE" })
       .then((res) => {
-        if (!res.ok) throw new Error(String(res.status));
+        if (!res.ok) throw new Error(boardDeleteErrorText(res.status));
         for (const card of cardsFor(id)) card.remove();
         prototypes.delete(id);
         membership.delete(id);
@@ -3821,10 +3853,10 @@ ${roomModals}
         applyFilter();
         restoreFocus(trigger);
       })
-      .catch(() => {
+      .catch((error) => {
         deleting = false;
         holdBtn.disabled = false;
-        holdLbl.textContent = "ลบไม่สำเร็จ พอกดค้างอีกครั้ง";
+        holdLbl.textContent = (error && error.message) || "ลบไม่สำเร็จ พอกดค้างอีกครั้ง";
         holdFill.style.width = "0%";
       });
   }
@@ -4107,10 +4139,14 @@ ${roomModals}
             '<button class="iconbtn rename" type="button" aria-label="แก้ชื่อกระดาน" title="แก้ชื่อกระดาน">' +
             ICONS.pencil + '<span>แก้ชื่อ</span></button>' +
             '<a class="iconbtn" download aria-label="ดาวน์โหลด" title="ดาวน์โหลด">' + ICONS.download + '</a>' +
-            '<button class="iconbtn danger del" type="button" aria-label="ลบกระดาน" title="ลบ">' +
-            ICONS.trash + '<span>ลบ</span></button></div></div>';
+            (mayDeleteHere()
+              ? '<button class="iconbtn danger del" type="button" aria-label="ลบกระดาน" title="ลบ">' +
+                ICONS.trash + '<span>ลบ</span></button>'
+              : "") +
+            '</div></div>';
           card.querySelector(".rename").dataset.id = board.id;
-          card.querySelector(".del").dataset.id = board.id;
+          const del = card.querySelector(".del");
+          if (del) del.dataset.id = board.id;
           card.querySelector(".meta").textContent =
             (board.elements ?? "?") + " องค์ประกอบ · " + fmtSize(board.bytes) + " · " + thaiDay(board.updated);
           card.querySelector(".meta").title = thaiDate(board.updated);

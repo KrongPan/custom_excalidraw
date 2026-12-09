@@ -493,12 +493,17 @@ try {
     assert.deepEqual(meta.updatedBy, { id: "u-1", name: "ออม" });
   });
 
-  await step("required — the editor shell and a static asset are still served", async () => {
+  await step("required — the editor shell and static files need a signed-in user", async () => {
+    // a board's page is content: no login, no shell
     const shell = await api(required.base, `/b/${encodeURIComponent(requiredId)}`);
-    assert.equal(shell.status, 200);
-    assert.match(shell.text, /shell/);
+    assert.equal(shell.status, 401);
+    assert.equal(shell.body.error, "authentication required");
     const unknown = await api(required.base, "/b/no-such-board");
-    assert.match(unknown.text, /shell/, "a missing board still gets the shell, not a 401");
+    assert.equal(unknown.status, 401, "the gate comes before the lookup");
+    // the app itself is behind the same gate, and the health check is not
+    assert.equal((await api(required.base, "/index.html")).status, 401);
+    assert.equal((await api(required.base, "/")).status, 401);
+    assert.equal((await api(required.base, "/api/health")).status, 200);
   });
 
   await required.stop();
