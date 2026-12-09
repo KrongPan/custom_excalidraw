@@ -557,7 +557,7 @@ export default function App() {
     // the browser paints its own chrome from this tag, so it has to follow the
     // board's theme rather than the light one baked into index.html
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = theme === "dark" ? "#0f0f16" : "#f4f6ff";
+    if (meta) meta.content = theme === "dark" ? "#0f1011" : "#f7f7f8";
     // only this board's own memory is written here: the theme this tab is
     // showing is what a reload should paint before the scene arrives. The
     // browser-wide key is written by chooseTheme alone, so opening a dark board
