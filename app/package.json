@@ -11,6 +11,8 @@
   },
   "dependencies": {
     "@excalidraw/excalidraw": "0.18.0-dabd83c",
+    "jose": "^6.3.1",
+    "openid-client": "^6.9.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "ws": "^8.23.0"

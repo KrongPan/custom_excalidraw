@@ -193,6 +193,7 @@ app/                    # ตัวแอป (React + @excalidraw/excalidraw 0.1
   src/tools/LassoTool.jsx
   server.mjs            # node:http API + WebSocket ต่อกระดาน + static (dependency เดียว: ws)
   identity.mjs          # ชั้นระบุตัวผู้ใช้ (pluggable ตาม AUTH_MODE) — ใช้ทั้ง HTTP และ WebSocket
+  oidc.mjs              # เส้นทาง /auth/login, /auth/callback, /auth/logout (openid-client + PKCE + session cookie)
   Dockerfile            # multi-stage: vite build -> node:24-slim (build context = repo root)
 gallery/
   scenes/               # ← กระดานทั้งหมด (<id>/scene.excalidraw) ไดเรกทอรีเดียวกับที่ API อ่าน/เขียน
@@ -242,15 +243,15 @@ gallery/scenes/<id>/
 
 ## ผู้ใช้และการยืนยันตัวตน
 
-วันนี้แอป **ไม่มีการล็อกอิน** — ทุกคนที่เปิดลิงก์แก้กระดานได้ และค่าเริ่มต้นยังเป็นแบบนั้นเป๊ะ
+ค่าเริ่มต้นของแอปยังเป็น **ไม่มีการล็อกอิน** — `AUTH_MODE=none` ทุกคนที่เปิดลิงก์แก้กระดานได้เหมือนเดิมทุกไบต์
 แต่ฝั่งเซิร์ฟเวอร์แยก "ใครเป็นคนเขียน" ออกมาเป็นชั้นเดียว (`app/identity.mjs`) ที่เลือกด้วย `AUTH_MODE`
-เพื่อให้ต่อระบบผู้ใช้ทีหลังได้โดยไม่ต้องแก้ตัวเรียกใช้ที่เหลือ
+จึงต่อระบบผู้ใช้ได้สองแบบโดยไม่ต้องแก้ตัวเรียกใช้ที่เหลือ: ผ่าน reverse proxy (`header`) หรือล็อกอิน OIDC เอง (`oidc`)
 
 | `AUTH_MODE` | พฤติกรรม |
 |---|---|
 | `none` (ค่าเริ่มต้น) | ทุกคำขอเป็น anonymous `{id:null, name:null}` — ไฟล์และ API เหมือนเดิมทุกไบต์ |
 | `header` | อ่านตัวตนจาก header ที่ reverse proxy ใส่ให้ (ต้องมาจาก peer ที่อยู่ใน `AUTH_TRUSTED_PROXIES`) |
-| `oidc` | ยังไม่มี — ชั้นนี้เผื่อไว้ ใส่เพิ่มได้โดยไม่แตะ API/editor |
+| `oidc` | ล็อกอินผ่าน OpenID Connect (Keycloak หรือ provider มาตรฐาน) — session อยู่ใน cookie ที่เซ็นด้วย `SESSION_SECRET`; ดูหัวข้อ “เชื่อม SSO” ด้านล่าง |
 
 ทุกคำขอ HTTP และทุกการ upgrade WebSocket ผ่าน `resolveUser(req)` ตัวเดียวกัน และมี `GET /api/me` ให้ฝั่งหน้าเว็บถามว่า "ฉันคือใคร":
 
@@ -271,7 +272,7 @@ curl -s localhost:5002/api/me
 
 - **เชื่อ header เฉพาะเมื่อ peer อยู่ใน `AUTH_TRUSTED_PROXIES`** (ค่าเริ่มต้น `127.0.0.1,::1`; ใส่ IP หรือ CIDR คั่นด้วย comma ได้) — ถ้าไม่ได้รันหลัง proxy ให้ตั้งเป็น IP ของ proxy ตัวนั้น ไม่งั้นใครก็ปลอม header ได้
 - ค่า header ถูกอ่านเป็น UTF-8 (ชื่อไทยไม่เพี้ยน) และถูกลัดความยาว; ค่าที่ URL-encode มาก็ถอดให้
-- `AUTH_REQUIRED=1` = บังคับมีตัวตน: `/api/*` ตอบ `401`, WebSocket upgrade ถูกปฏิเสธ `401` และ **เนื้อหากระดานก็ต้องล็อกอินก่อน** — หน้า catalog `/` และ `/index.html`, `/new` (หน้าเปล่า), หน้า `/b/<id>`, `/scenes/…` (scene/ดาวน์โหลด), `/gallery/…` (รูปพรีวิว, manifest, หน้า catalog ที่ build ไว้) ตอบ `401 authentication required` ทั้งหมด; ยกเว้น `GET /api/health` กับ `GET /api/me` (ต้องตอบได้เสมอ เพื่อให้ healthcheck และหน้าเว็บที่ยังไม่ล็อกอินรู้สถานะ) — ไฟล์ bundle ของแอป (`/assets/…`) ยังโหลดได้ แต่ไม่มีหน้าไหนเรียกถึงมันถ้ายังไม่ล็อกอิน
+- `AUTH_REQUIRED=1` = บังคับมีตัวตน: `/api/*` ตอบ `401`, WebSocket upgrade ถูกปฏิเสธ `401` และ **เนื้อหากระดานก็ต้องล็อกอินก่อน** — หน้า catalog `/` และ `/index.html`, `/new` (หน้าเปล่า), หน้า `/b/<id>`, `/scenes/…` (scene/ดาวน์โหลด), `/gallery/…` (รูปพรีวิว, manifest, หน้า catalog ที่ build ไว้) ตอบ `401 authentication required` ทั้งหมด; ยกเว้น `GET /api/health` กับ `GET /api/me` (ต้องตอบได้เสมอ เพื่อให้ healthcheck และหน้าเว็บที่ยังไม่ล็อกอินรู้สถานะ) — ไฟล์ bundle ของแอป (`/assets/…`) ยังโหลดได้ แต่ไม่มีหน้าไหนเรียกถึงมันถ้ายังไม่ล็อกอิน. **ในโหมด `oidc` หน้าเว็บจะพาไปล็อกอินแทน**: `/`, `/index.html`, `/b/<id>`, `/new` ตอบ `302` ไป `/auth/login?returnTo=<path>` ส่วน `/api/*`, `/scenes/…`, `/gallery/…` และ WebSocket ยังตอบ `401` เหมือนเดิม (สคริปต์ต้องเห็นการปฏิเสธจริง ไม่ใช่หน้า HTML)
 - **anonymous ไม่ใช่สมาชิกของอะไร**: พอเปิด `AUTH_MODE=header` คำขอที่ไม่มีตัวตนเห็นเฉพาะห้องที่ตั้ง `everyone: true` (ห้อง `ทั่วไป` ตั้งต้น) — ทั้ง `/api/boards`, `/api/groups`, หน้า catalog, รูปพรีวิว, `/scenes/…`, `/b/<id>` และ WebSocket; ห้องอื่นตอบ `404` เหมือนไม่มีอยู่ (ไม่ใช่ `403`) ส่วน `AUTH_MODE=none` ยังเห็นทุกห้องเหมือนก่อนมี rooms
 - **ลบกระดาน/ลบหมวด = สิทธิ์ของเจ้าของห้อง**: สมาชิกสร้างและแก้ได้ตามปกติ แต่ `DELETE /api/boards/:id` และ `DELETE /api/groups/:id` ของห้องที่ตัวเองเป็นแค่สมาชิกตอบ `403`; หน้า catalog ไม่วาดปุ่มลบให้คนที่ไม่ใช่เจ้าของ (สลับไปห้องที่ตัวเองเป็นเจ้าของแล้วปุ่มจะขึ้น) และถ้าสิทธิ์เปลี่ยนระหว่างเปิดหน้าอยู่ ปุ่มที่กดไปแล้วจะขึ้นข้อความว่าเฉพาะเจ้าของเท่านั้น ไม่ใช่ “ลองใหม่อีกครั้ง”
 - **คำขอที่เปลี่ยนข้อมูลต้องมาจากเว็บเดียวกัน**: ถ้าเบราว์เซอร์แนบ `Origin` มา แล้วไม่ตรงกับ host ที่ร้องขอ (หรือไม่อยู่ใน `ALLOWED_ORIGINS`) จะตอบ `403 cross-origin request refused` — กัน CSRF ครอบทั้ง `/api/*` ที่เขียนข้อมูลและการ upgrade WebSocket; ตั้ง `ALLOWED_ORIGINS=https://boards.example.com,https://boards.example.net` (คั่นด้วย comma) เมื่อมีหน้าเว็บอื่นที่ต้องยิงเข้ามาจริง ๆ; ค่าที่ผิดรูปแบบทำให้เซิร์ฟเวอร์ไม่ start และบอกค่าที่ผิดใน log
@@ -325,6 +326,69 @@ networks:
    `curl -H "x-user-id: fake" http://<host>:5001/api/me` ต้องได้ `{"anonymous":true}` หรือ **ต่อไม่ติดเลย** (ไม่มีทางเข้าตรง = ดีที่สุด)
    ถ้าได้ `{"id":"fake",…}` แปลว่ายังเปิดช่องอยู่ — และถ้า log ตอน start ขึ้นบรรทัด `warn AUTH_TRUSTED_PROXIES trusts …` ก็แปลว่า proxy list กว้างเกิน
 
+### เชื่อม SSO (Keycloak/OIDC)
+
+โหมด `oidc` ให้แอปล็อกอินเองด้วย authorization code + PKCE (S256) แล้วเก็บ session ใน cookie ที่เซ็นด้วย `SESSION_SECRET`
+ไม่ต้องมี reverse proxy คั่น — ใช้ได้กับ Keycloak และ provider มาตรฐานที่ทำ discovery (`/.well-known/openid-configuration`) และ JWKS
+
+**1) ตั้ง client ฝั่ง provider** (ตัวอย่าง Keycloak 26):
+
+1. สร้าง realm เช่น `boards` แล้วสร้าง client ชื่อ `boards`
+2. เปิด **Client authentication** (confidential client) และ **Standard flow** — ปิด implicit/direct access
+3. **Valid redirect URIs**: `http://localhost:5001/auth/callback` (ท้องถิ่น) และ `https://boards.example.com/auth/callback` (จริง)
+4. **Valid post logout redirect URIs**: `http://localhost:5001/*` และ `https://boards.example.com/*`
+5. เปิด **Proof Key for Code Exchange (PKCE)** เป็น `S256` (แอปส่ง `code_challenge` ให้ทุกครั้งอยู่แล้ว)
+6. ให้ roles ไปอยู่ใน ID token: เพิ่ม client scope `roles` เป็น default ของ client แล้วเปิด mapper `realm roles` (Client scopes → roles → Mappers) ที่ **Add to ID token = ON** — ค่าเริ่มต้นของ Keycloak ใส่ roles ใน access token แต่ไม่ใส่ใน ID token
+7. คัดลอก client secret ไปใส่ `OIDC_CLIENT_SECRET`
+
+ถ้า role อยู่คนละที่ ให้ตั้ง `OIDC_ROLES_CLAIM` เป็น path เต็ม เช่น `resource_access.boards.roles` หรือ `groups`
+role ที่ตรงกับ `ROOM_ADMIN_ROLE` (ค่าเริ่มต้น `boards-admin`) จะเห็นและจัดการได้ทุกห้อง
+
+**2) รัน Keycloak ท้องถิ่น** (อยู่ใน compose profile `sso` จึงไม่ start ตอน `docker compose up` ปกติ):
+
+```bash
+docker compose --profile sso up -d keycloak
+# ครั้งแรก import realm สำเร็จแล้ว เปิด http://localhost:8080 (admin / admin)
+# ผู้ใช้ทดสอบ: alice / alice (มี role boards-admin), bob / bob
+```
+
+realm ตัวอย่างอยู่ที่ `docker/keycloak/realm-boards.json` — client `boards` เป็น confidential, secret `boards-development-secret`,
+redirect URI `http://localhost:5001/auth/callback` และ post-logout `http://localhost:5001/*` พร้อม mapper ที่ใส่ `realm_access.roles` ใน ID token
+(ใช้เฉพาะเครื่อง dev — secret นี้ห้ามใช้จริง)
+
+**3) รัน boards ด้วยโหมด oidc** (จากรากรีโป; ต้องมี `app/dist` จาก `npm run build` แล้ว):
+
+```bash
+AUTH_MODE=oidc \
+OIDC_ISSUER=http://localhost:8080/realms/boards \
+OIDC_CLIENT_ID=boards \
+OIDC_CLIENT_SECRET=boards-development-secret \
+PUBLIC_URL=http://localhost:5001 \
+SESSION_SECRET="$(openssl rand -hex 32)" \
+AUTH_REQUIRED=1 \
+PORT=5001 node app/server.mjs
+```
+
+เปิด `http://localhost:5001` → ถูกพาไปหน้า Keycloak → ล็อกอิน `alice` → กลับมาที่ catalog พร้อมชื่อและปุ่ม “ออกจากระบบ”
+ถ้าไม่ตั้ง `AUTH_REQUIRED` ผู้ใช้ที่ยังไม่ล็อกอินยังเปิดดูได้ (เห็นเฉพาะห้อง `everyone`) และจะมีปุ่ม “เข้าสู่ระบบ” ให้กด
+
+**4) ค่าที่ต้องตรงกัน**
+
+| ที่ | ค่า |
+|---|---|
+| redirect URI ใน client | `${PUBLIC_URL}/auth/callback` เป๊ะ ๆ (scheme/host/port ต้องตรงกับที่เบราว์เซอร์เห็น) |
+| `PUBLIC_URL` | origin ที่เบราว์เซอร์ใช้จริง เช่น `https://boards.example.com` — ใช้สร้าง redirect URI และตัดสินว่า cookie ต้อง `Secure` ไหม (https = Secure) |
+| `OIDC_ISSUER` | issuer ที่ตรงกับ `iss` ใน ID token เช่น `https://sso.example.com/realms/boards` (อย่าใส่ slash เกิน) |
+| post-logout | `${PUBLIC_URL}/` ต้องอยู่ในรายการ post logout redirect URI ของ client ไม่งั้น Keycloak จะไม่พากลับ |
+
+- **session cookie**: `boards_session` เป็น HttpOnly, SameSite=Lax, `Path=/`, อายุ `SESSION_TTL` (ค่าเริ่มต้น 8h), `Secure` เมื่อ `PUBLIC_URL` เป็น https — ข้างในมีแค่ id/name/email/roles/exp (และ id_token เมื่อยังเก็บใต้ 4KB เพื่อใช้ตอน logout) เซ็นด้วย HMAC-SHA256 จาก `SESSION_SECRET`; cookie ที่แก้ไข/หมดอายุถือเป็น anonymous
+- **state/nonce/PKCE** เก็บใน cookie `boards_oidc_state` อายุ 10 นาที (HttpOnly, SameSite=Lax) — callback ที่ state ไม่ตรงหรือไม่มี cookie ตอบ `400`
+- **returnTo ต้องเป็น path เดียวกันเท่านั้น**: `/b/...`, `/new` ฯลฯ; ค่าที่เป็น `//evil.example`, `https://…` หรือมี `\` ถูกปฏิเสธแล้วกลับไป `/` (กัน open redirect)
+- **`SESSION_SECRET` บังคับในโหมด oidc** และต้องยาวอย่างน้อย 32 ตัวอักษร — ไม่มี/สั้นเกิน เซิร์ฟเวอร์ไม่ยอม start (เหมือน config ผิดตัวอื่น) การเปลี่ยน secret = ทุก session หลุดพร้อมกัน
+- **`AUTH_REQUIRED=1` + oidc**: หน้า `/`, `/index.html`, `/b/<id>`, `/new` ตอบ `302` ไป `/auth/login?returnTo=<path>`; `/api/*`, `/scenes/…`, `/gallery/…` และ WebSocket ยัง `401` (ไม่ redirect) เพื่อให้สคริปต์เห็นการปฏิเสธจริง — `/api/health`, `/api/me`, `/auth/*`, `/assets/*` เข้าถึงได้เสมอ
+- **โหมด `header` ยังใช้ได้เหมือนเดิม** (ไม่ต้องมี OIDC) และ `AUTH_MODE=none` คือค่าเริ่มต้นที่พฤติกรรมไม่เปลี่ยน — เลือกได้ทีละโหมดเท่านั้น
+- ข้อจำกัดที่รู้: session เก็บใน cookie จึงเรียก logout ฝั่ง provider แบบ back-channel ไม่ได้; ถ้า role เปลี่ยนที่ provider ผู้ใช้จะเห็นค่าใหม่เมื่อ session หมดอายุ (หรือ logout/login ใหม่); ยังไม่มี refresh token — session หมดอายุแล้วต้องล็อกอินใหม่
+
 **ใครถูกบันทึกบ้าง** (ทุกฟิลด์เป็น optional — ข้อมูลเก่าที่ไม่มีฟิลด์นี้ยังอ่าน/เขียนได้ปกติ):
 
 | ที่ | ฟิลด์ |
@@ -337,7 +401,7 @@ networks:
 
 โหมด `none` ไม่มีตัวตนจริง แต่ editor ยังส่งชื่อที่ผู้ใช้ตั้งเอง (ค่าเริ่มต้น `แขก NN`, เก็บใน `localStorage`) มากับคำขอเขียน
 เซิร์ฟเวอร์จึงเก็บเป็น **soft actor** `{id:null, name:"แขก 42", soft:true}` เพื่อให้ panel ประวัติขึ้น "โดย …" ได้
-ชื่อนี้เป็นแค่ป้าย ไม่ใช่ตัวตน: พอมี `AUTH_MODE=header` ชื่อจาก header ชนะเสมอ และ editor จะเลิกใช้ชื่อที่ตั้งเอง
+ชื่อนี้เป็นแค่ป้าย ไม่ใช่ตัวตน: พอมี `AUTH_MODE=header` หรือ `oidc` ชื่อจากระบบผู้ใช้ชนะเสมอ และ editor จะเลิกใช้ชื่อที่ตั้งเอง
 
 ---
 
@@ -346,7 +410,7 @@ networks:
 | method | path | หมายเหตุ |
 |---|---|---|
 | GET | `/api/health` | `{ ok: true, commit, date, dataDir }` — `commit`/`date` มาจากตอน build (ไม่ตั้ง = `"dev"`); ตอบเสมอแม้เปิด `AUTH_REQUIRED=1` |
-| GET | `/api/me` | `{id,name,email,roles,source}` ของผู้เรียก หรือ `{anonymous:true}` — ตอบเสมอแม้เปิด `AUTH_REQUIRED=1` |
+| GET | `/api/me` | `{id,name,email,roles,source}` ของผู้เรียก หรือ `{anonymous:true}` — ตอบเสมอแม้เปิด `AUTH_REQUIRED=1`; โหมด `oidc` เพิ่ม `authMode:"oidc"` กับ `loginUrl:"/auth/login"` ให้หน้าเว็บรู้ว่าจะพาไปล็อกอิน/ออกตรงไหน (โหมด `none`/`header` ไม่มีสองฟิลด์นี้) |
 | GET | `/api/boards` | `{boards:[{id,title,subtitle,groupId,groupIds,roomId,bytes,updated,elements}]}` (`groupId` = หมวดเดียวของกระดาน หรือ `null`, `groupIds` = `[]`/`[groupId]` ไว้ให้การ์ดรุ่นเก่าอ่าน, `roomId` = ห้อง) — `?room=<id>` กรองเฉพาะห้องนั้น (ห้องที่มองไม่เห็น 404, id ผิดรูปแบบ 400); ไม่ส่ง `?room=` = ทุกห้องที่เห็น (คำขอที่ไม่มีตัวตน = เฉพาะห้อง `everyone`) |
 | POST | `/api/boards` | สร้างใหม่ body `{"name":"...","roomId":"..."}` คืน `{id, scene, roomId}` — ไม่ส่ง `roomId` = ห้อง `everyone` ตั้งต้น (ถ้าอยู่); ห้องที่มองไม่เห็น 403 |
 | GET | `/api/boards/:id` | scene เต็ม |
@@ -395,14 +459,23 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 | `GALLERY_BUILD` | `/srv/tools/build.mjs` | สคริปต์ที่เซิร์ฟเวอร์เรียกหลังกระดานเปลี่ยน (`--no-render`); ไม่ตั้ง = ไม่ refresh เอง |
 | `SKIP_MIGRATE` | `0` | `1` = ไม่ migrate กระดานรุ่นแบนตอน start |
 | `SKIP_GALLERY` | `0` | `1` = ไม่เขียน catalog ตอน start (เช่น mount `/gallery` แบบอ่านอย่างเดียว) |
-| `AUTH_MODE` | `none` | `none` = ไม่มีผู้ใช้ (พฤติกรรมเดิม), `header` = อ่านตัวตนจาก header ของ proxy; ค่าอื่น = ไม่ยอม start |
-| `AUTH_REQUIRED` | `0` | `1` = `/api/*`, WebSocket และเนื้อหากระดาน (`/`, `/b/<id>`, `/scenes/…`, `/gallery/…`) ต้องมีตัวตน (401) — `/api/health` กับ `/api/me` ยังตอบได้เสมอ |
+| `AUTH_MODE` | `none` | `none` = ไม่มีผู้ใช้ (พฤติกรรมเดิม), `header` = อ่านตัวตนจาก header ของ proxy, `oidc` = ล็อกอินผ่าน OIDC; ค่าอื่น = ไม่ยอม start |
+| `AUTH_REQUIRED` | `0` | `1` = `/api/*`, WebSocket และเนื้อหากระดาน (`/`, `/b/<id>`, `/scenes/…`, `/gallery/…`) ต้องมีตัวตน (401) — `/api/health` กับ `/api/me` ยังตอบได้เสมอ; โหมด `oidc` เปลี่ยนเฉพาะหน้า `/`, `/index.html`, `/b/<id>`, `/new` เป็น `302` ไป `/auth/login` |
 | `AUTH_TRUSTED_PROXIES` | `127.0.0.1,::1` | IP/CIDR ของ peer ที่เชื่อ header ได้ (คั่นด้วย comma) |
 | `AUTH_HEADER_ID` | `x-user-id` | header ของ id ผู้ใช้ (โหมด `header`) |
 | `AUTH_HEADER_NAME` | `x-user-name` | header ของชื่อที่แสดง (รองรับไทย) |
 | `AUTH_HEADER_EMAIL` | `x-user-email` | header ของอีเมล |
 | `AUTH_HEADER_ROLES` | `x-user-roles` | header ของสิทธิ์ คั่นด้วย comma |
-| `ROOM_ADMIN_ROLE` | `boards-admin` | ชื่อ role ที่ถือว่าเป็นผู้ดูแลทุกห้อง (เห็น/จัดการได้หมด) |
+| `OIDC_ISSUER` | — | issuer ของ provider เช่น `https://sso.example.com/realms/boards` — discovery อ่านจาก `<issuer>/.well-known/openid-configuration` (บังคับในโหมด `oidc`) |
+| `OIDC_CLIENT_ID` | — | client id ที่ลงทะเบียนกับ provider (บังคับ) |
+| `OIDC_CLIENT_SECRET` | (ว่าง) | client secret ของ confidential client; ไม่ใส่ = public client (ต้องเปิด PKCE ซึ่งแอปส่ง S256 ให้ทุกครั้ง) |
+| `PUBLIC_URL` | — | origin ที่เบราว์เซอร์ใช้เปิดแอป เช่น `https://boards.example.com` — redirect URI คือ `${PUBLIC_URL}/auth/callback` และ post-logout คือ `${PUBLIC_URL}/` (บังคับ, ห้ามมี path) |
+| `OIDC_SCOPES` | `openid profile email` | scope ที่ขอ; ต้องมี `openid` |
+| `SESSION_SECRET` | — | กุญแจ HMAC สำหรับเซ็น state/session cookie — **อย่างน้อย 32 ตัวอักษร** และต้องไม่ซ้ำกับ secret อื่น (`openssl rand -hex 32`); โหมด `oidc` ไม่มี/สั้นเกิน = ไม่ยอม start |
+| `SESSION_TTL` | `8h` | อายุ session; รับ `30m`, `8h`, `7d` หรือจำนวนวินาที (1 วินาที – 30 วัน) |
+| `OIDC_ROLES_CLAIM` | `realm_access.roles` | path ใน ID token ที่เก็บ roles (คั่นด้วยจุด) — Keycloak ใช้ค่าเริ่มต้นนี้; ถ้าใช้ `resource_access.<client>.roles` ก็ใส่ path เต็ม |
+| `OIDC_NAME_CLAIM` | `name` | path ของชื่อที่แสดง; ถ้าไม่มีจะถอยไปใช้ `preferred_username` แล้ว `email` ตามลำดับ |
+| `ROOM_ADMIN_ROLE` | `boards-admin` | ชื่อ role ที่ถือว่าเป็นผู้ดูแลทุกห้อง (เห็น/จัดการได้หมด) — role มาจาก claim ข้างบน จึงใช้ร่วมกับ `oidc` ได้ |
 | `ALLOWED_ORIGINS` | (ว่าง) | origin อื่นที่ยิงคำขอเขียนข้อมูลเข้ามาได้ นอกเหนือจาก host ของตัวเอง (คั่นด้วย comma เช่น `https://boards.example.com`); ค่าที่ผิดรูปแบบ = ไม่ยอม start |
 
 > `MAX_BODY` ไม่ใช่ env — เพดาน payload ตอน PUT และข้อความ WebSocket ตรึงไว้ที่ 32MB
@@ -420,6 +493,7 @@ node scripts/test-history.mjs          # history 2 ชั้น: ทุก 30 �
 node scripts/test-history-restore.mjs  # กู้คืน: เขียนทับด้วย snapshot ที่เลือก, เก็บ scene เดิมก่อนเสมอ (undo ได้), 400/404, broadcast, save ที่ค้างใน debounce ถูกเขียนก่อน
 node scripts/test-board-meta.mjs       # เปลี่ยนชื่อ/คำอธิบาย + broadcast
 node scripts/test-identity.mjs         # ชั้นตัวตน: AUTH_MODE none/header, trusted proxy, AUTH_REQUIRED 401 + WS 401, /api/me, createdBy/updatedBy/by, กู้คืน, config ผิดต้องไม่ start
+node scripts/test-oidc.mjs             # OIDC กับ mock IdP ในโปรเซส: state/nonce/PKCE, ID token ผิด (ลายเซ็น/iss/aud/exp/nonce), session cookie, WS, AUTH_REQUIRED redirect, open redirect, logout, SESSION_SECRET, roles
 node scripts/test-rooms.mjs            # ห้อง: migrate ครั้งแรก, ทุกคนในห้อง everyone, กระดาน/หมวด/พรีวิว/WS ของห้องอื่น = 404, ย้ายห้องถอดหมวด, เจ้าของคนสุดท้าย, ลบห้องไม่ว่าง 409, catalog ทีละห้องตามสิทธิ์
 node scripts/test-access.mjs           # สิทธิ์เข้าถึง: AUTH_MODE=none เท่ากับเดิม, anonymous เห็นเฉพาะห้อง everyone, ลบกระดาน/ลบหมวดเฉพาะเจ้าของห้อง (403), AUTH_REQUIRED ปิดหน้า/ไฟล์/WS (401), CSRF จาก Origin + ALLOWED_ORIGINS
 node scripts/test-board-presence.mjs   # presence, sid ซ้ำ, heartbeat, relay เฟรม pointer/เลเซอร์

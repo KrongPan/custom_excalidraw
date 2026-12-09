@@ -23,3 +23,23 @@ services:
     # keep files on the host owned by you instead of root
     user: "${DOCKER_UID:-501}:${DOCKER_GID:-20}"
     restart: unless-stopped
+
+  # Optional local identity provider for trying AUTH_MODE=oidc:
+  #   docker compose --profile sso up keycloak
+  # It is in the `sso` profile only, so a plain `docker compose up` never starts
+  # it and the default AUTH_MODE=none deployment is untouched. The realm import
+  # and the boards settings that match it are documented in README.md.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.1
+    profiles: ["sso"]
+    container_name: excalidraw-keycloak
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HOSTNAME: http://localhost:8080
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./docker/keycloak/realm-boards.json:/opt/keycloak/data/import/realm-boards.json:ro
+    restart: unless-stopped

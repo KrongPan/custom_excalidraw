@@ -395,19 +395,23 @@ function guestName() {
  * live connection can wait for it instead of announcing a name it will replace.
  */
 function useMe() {
-  const [state, setState] = useState({ user: null, settled: false });
+  const [state, setState] = useState({ user: null, auth: null, settled: false });
   useEffect(() => {
     let alive = true;
     (async () => {
       let user = null;
+      let auth = null;
       try {
         const res = await fetch("/api/me", { signal: AbortSignal.timeout(FETCH_TIMEOUT) });
         const data = res.ok ? await res.json() : null;
+        if (data && data.authMode === "oidc") {
+          auth = { authMode: "oidc", loginUrl: data.loginUrl || "/auth/login" };
+        }
         if (data && !data.anonymous && (data.name || data.id)) user = data;
       } catch {
         /* an old server without /api/me just looks anonymous */
       }
-      if (alive) setState({ user, settled: true });
+      if (alive) setState({ user, auth, settled: true });
     })();
     return () => {
       alive = false;
@@ -415,6 +419,10 @@ function useMe() {
   }, []);
   return state;
 }
+
+/** /auth/login with the page to come back to, for the top-right sign-in link. */
+const loginHref = (base) =>
+  `${base}?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`;
 
 const TAB_SID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
@@ -522,7 +530,19 @@ export default function App() {
   const [saveState, setSaveState] = useState({ kind: "saved", at: 0 });
   // a signed-in user is named by the server; everyone else keeps the guest name
   // this browser remembers (and may still choose to change later)
-  const { user: me, settled: meSettled } = useMe();
+  const { user: me, auth, settled: meSettled } = useMe();
+  const authRef = useRef(null);
+  useEffect(() => {
+    authRef.current = auth;
+  }, [auth]);
+  // an expired session is not a board error: in oidc mode the browser goes to
+  // the provider and comes back to this same board instead of showing a 401
+  const bounceToLogin = useCallback(() => {
+    const current = authRef.current;
+    if (current?.authMode !== "oidc") return false;
+    window.location.assign(loginHref(current.loginUrl));
+    return true;
+  }, []);
   const [guest] = useState(() => guestName());
   const displayName = me?.name || guest;
   // The soft name rides along with writes as a header, percent-encoded: header
@@ -627,6 +647,7 @@ export default function App() {
           body: wanted ? JSON.stringify({ roomId: wanted }) : "{}",
           signal: AbortSignal.timeout(FETCH_TIMEOUT),
         });
+        if (res.status === 401 && bounceToLogin()) return;
         if (!res.ok) throw new Error(`สร้างกระดานไม่สำเร็จ (${res.status})`);
         const created = await res.json();
         window.location.replace(`/b/${encodeURIComponent(created.id)}`);
@@ -647,6 +668,7 @@ export default function App() {
         fetch(`/api/boards/${encoded}`, { signal: AbortSignal.timeout(FETCH_TIMEOUT) }),
         fetch(`/api/boards/${encoded}/meta`, { signal: AbortSignal.timeout(FETCH_TIMEOUT) }).catch(() => null),
       ]);
+      if (res.status === 401 && bounceToLogin()) return;
       if (!res.ok) throw new Error(`โหลดกระดาน ${boardId} ไม่ได้ (${res.status})`);
       const data = await res.json();
       const meta = metaRes && metaRes.ok ? await metaRes.json().catch(() => null) : null;
@@ -947,6 +969,7 @@ export default function App() {
         setFatal("กระดานนี้ถูกลบไปแล้ว");
         return;
       }
+      if (res.status === 401 && bounceToLogin()) return;
       if (!res.ok) throw new Error(await res.text());
       // the server merges element-by-element, so its scene may contain newer
       // elements this tab did not have; adopt them rather than staying stale
@@ -972,7 +995,7 @@ export default function App() {
       console.error("[save]", error);
       setSaveState({ kind: "error", at: Date.now() });
     }
-  }, [boardId, actorHeaders]);
+  }, [boardId, actorHeaders, bounceToLogin]);
 
   const flush = useCallback(() => {
     const book = saveRef.current;
@@ -2885,6 +2908,19 @@ export default function App() {
     </button>
   );
 
+  const authControls = auth?.authMode === "oidc" ? (
+    me ? (
+      <span className="auth-user" title={me.email || me.name || me.id}>
+        <span className="auth-name">{me.name || me.id}</span>
+        <form className="auth-logout" method="post" action="/auth/logout">
+          <button type="submit" className="auth-btn">ออกจากระบบ</button>
+        </form>
+      </span>
+    ) : (
+      <a className="auth-btn" href={loginHref(auth.loginUrl)}>เข้าสู่ระบบ</a>
+    )
+  ) : null;
+
   const presenceNode = (
     <div
       className={`presence${presenceHost ? " docked" : ""}${presenceOpen ? "" : " idle"}`}
@@ -3040,6 +3076,7 @@ export default function App() {
           <span className="top-actions docked">
             {savePill}
             {themeButton}
+            {authControls}
             {presenceNode}
           </span>,
           presenceHost,
@@ -3048,6 +3085,7 @@ export default function App() {
         <span className="top-actions">
           {savePill}
           {themeButton}
+          {authControls}
           {presenceNode}
         </span>
       )}

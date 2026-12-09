@@ -119,6 +119,24 @@ export function renderPage(entries, generatedAt, catalogue = null) {
     catalogue && catalogue.me && typeof catalogue.me.id === "string"
       ? { id: catalogue.me.id, name: String(catalogue.me.name || "") }
       : null;
+  const authMode = catalogue && catalogue.authMode === "oidc" ? "oidc" : null;
+  const loginHref =
+    authMode && !me && typeof catalogue.loginHref === "string" ? catalogue.loginHref : "";
+  // The header shows who is signed in. In oidc mode a signed-out visitor can
+  // start a login when the page is reachable at all; with AUTH_REQUIRED on the
+  // server redirects before this template renders.
+  const authBlock = !authMode
+    ? ""
+    : me
+      ? `      <span class="auth-user" title="${escapeHtml(me.name || me.id)}">
+        <span class="auth-name">${escapeHtml(me.name || me.id)}</span>
+        <form class="auth-logout" method="post" action="/auth/logout"><button type="submit" class="auth-btn">ออกจากระบบ</button></form>
+      </span>
+`
+      : loginHref
+        ? `      <a class="auth-btn auth-link" href="${escapeHtml(loginHref)}">เข้าสู่ระบบ</a>
+`
+        : "";
   // build.mjs renders without a catalogue: no room control in the markup then
   const showRooms = roomList.length > 0;
   // Working in a room is membership; deleting a board or a group from under
@@ -466,6 +484,31 @@ try {
   }
   .themebtn:hover { background: var(--surface-hover); border-color: var(--line-strong); }
   .themebtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  /* who is signed in: a quiet chip, the same one the editor shows */
+  .auth-user {
+    display: inline-flex; align-items: center; gap: 3px;
+    height: 28px; padding: 0 3px 0 9px; min-width: 0;
+    border: 1px solid var(--line); border-radius: var(--radius);
+    background: var(--surface); font-size: 12.5px;
+  }
+  .auth-name {
+    max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-weight: 500; color: var(--ink);
+  }
+  .auth-logout { display: inline-flex; margin: 0; }
+  .auth-btn {
+    display: inline-flex; align-items: center; height: 22px; padding: 0 7px;
+    border: 0; border-radius: 4px; background: none;
+    color: var(--muted); font: inherit; font-size: 12px; cursor: pointer;
+    text-decoration: none; white-space: nowrap;
+  }
+  .auth-btn:hover { background: var(--accent-soft); color: var(--accent-text); }
+  .auth-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  a.auth-link {
+    height: 28px; padding: 0 10px; border: 1px solid var(--line);
+    background: var(--surface); color: var(--ink); font-size: 12.5px;
+  }
+  a.auth-link:hover { background: var(--surface-hover); border-color: var(--line-strong); color: var(--accent-text); }
   #boards { max-width: 1180px; margin: 0 auto; padding: 0 22px; }
   .grid {
     display: grid; gap: 15px;
@@ -1051,6 +1094,7 @@ try {
     .bar-actions #view-switch { order: 0; }
     .bar-actions #theme-toggle { order: 1; margin-left: auto; }
     .bar-actions .app-link { order: 2; }
+    .bar-actions .auth-user, .bar-actions a.auth-link { order: 3; }
     input[type="search"] { order: 4; flex: 1 1 100%; width: 100%; }
   }
   /* list rows on a narrow screen: smaller thumbnail, text stacked next to the actions */
@@ -1273,7 +1317,7 @@ ${roomSwitch}    <span class="count" id="count">${entries.length} กระด�
       </div>
       <button class="themebtn" type="button" id="theme-toggle" aria-label="สลับเป็นโหมดมืด" title="สลับธีม"><span class="theme-glyph" aria-hidden="true">☾</span></button>
       <a class="app-link" id="new-board" href="${newBoardHref}">+ กระดานใหม่</a>
-    </div>
+${authBlock}    </div>
   </div>
   <div id="groupwrap" class="group-wrap">
     <div class="group-clip">
@@ -1374,6 +1418,8 @@ ${roomModals}
     noneMode,
     canManage: canManageRoom,
     me: me ? { id: me.id, name: me.name } : null,
+    authMode: authMode || "none",
+    loginUrl: authMode ? "/auth/login" : null,
     rooms: roomList.map((room) => ({ ...room })),
   })};
   const q = document.getElementById("q");
@@ -3217,12 +3263,19 @@ ${roomModals}
       init.headers = { "content-type": "application/json" };
       init.body = JSON.stringify(body);
     }
-    return fetch(url, init).then((res) =>
-      res
+    return fetch(url, init).then((res) => {
+      // an expired session is not a catalogue error: go through the provider
+      // and come back to this same room instead of toasting a 401
+      if (res.status === 401 && CATALOGUE.authMode === "oidc" && CATALOGUE.loginUrl) {
+        location.assign(
+          CATALOGUE.loginUrl + "?returnTo=" + encodeURIComponent(location.pathname + location.search),
+        );
+      }
+      return res
         .json()
         .catch(() => ({}))
-        .then((data) => ({ ok: res.ok, status: res.status, data })),
-    );
+        .then((data) => ({ ok: res.ok, status: res.status, data }));
+    });
   }
 
   function groupErrorText(status) {

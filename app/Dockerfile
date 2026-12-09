@@ -20,8 +20,9 @@ RUN npm run build
 
 # write .br/.gz next to every text asset now, so the runtime never brotli-
 # compresses the 1.5MB entry bundle on a request. The precompress boots the
-# server, which imports ./identity.mjs — the module has to travel with it.
-COPY app/server.mjs app/identity.mjs ./
+# server, which imports ./identity.mjs and ./oidc.mjs — both modules have to
+# travel with it.
+COPY app/server.mjs app/identity.mjs app/oidc.mjs ./
 RUN node server.mjs --precompress dist
 
 # ---- runtime -----------------------------------------------------------------
@@ -44,14 +45,18 @@ ENV NODE_ENV=production \
     BUILD_DATE=${BUILD_DATE}
 
 WORKDIR /srv
-# same pair as the build stage: server.mjs imports ./identity.mjs and the
-# shared scene merge module it uses for every live save
-COPY app/server.mjs app/identity.mjs ./
+# the same modules as the build stage: server.mjs imports ./identity.mjs,
+# ./oidc.mjs and the shared scene merge module it uses for every live save
+COPY app/server.mjs app/identity.mjs app/oidc.mjs ./
 COPY app/src/sceneMerge.js ./src/sceneMerge.js
 COPY --from=build /app/dist ./dist
-# the websocket server needs `ws`; it ships without dependencies of its own, so
-# copying the one folder keeps the runtime image from carrying the whole tree
+# the websocket server needs `ws`; the OIDC routes need openid-client and its
+# two dependencies. Each ships without further dependencies, so copying these
+# folders keeps the runtime image from carrying the whole dev tree.
 COPY --from=build /app/node_modules/ws ./node_modules/ws
+COPY --from=build /app/node_modules/openid-client ./node_modules/openid-client
+COPY --from=build /app/node_modules/jose ./node_modules/jose
+COPY --from=build /app/node_modules/oauth4webapi ./node_modules/oauth4webapi
 
 # boot-time helpers: migrate legacy boards, then write the catalogue
 COPY docker/entrypoint.sh /srv/entrypoint.sh
