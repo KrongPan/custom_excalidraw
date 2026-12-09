@@ -24,7 +24,6 @@ import RelationWaypoints from "./RelationWaypoints.jsx";
 import GridAddControl from "./GridAddControl.jsx";
 import GridResizeControl from "./GridResizeControl.jsx";
 import ErRowControls from "./ErRowControls.jsx";
-import Minimap from "./Minimap.jsx";
 import LassoTool, { IconLasso } from "./tools/LassoTool.jsx";
 import { createMeasure, wrapThaiTexts } from "./thaiWrap.js";
 import ToolMenu from "./ToolMenu.jsx";
@@ -59,7 +58,15 @@ const SAVE_DELAY = 900; // http fallback (no websocket)
 const LIVE_DELAY = 300; // websocket push while several people edit
 const ARM_DELAY = 1200; // ignore the onChange burst that follows the initial load
 const FETCH_TIMEOUT = 15000; // a stalled board request must not hang the editor forever
-const SAVE_APP_STATE = ["viewBackgroundColor", "gridSize", "gridStep", "gridModeEnabled", "theme"];
+const SAVE_APP_STATE = [
+  "viewBackgroundColor",
+  "gridSize",
+  "gridStep",
+  "gridModeEnabled",
+  "theme",
+  /* the minimap is Excalidraw's own now, and its footer toggle writes here */
+  "minimapEnabled",
+];
 const measureText = createMeasure(); // canvas metrics for the Thai wrap pass
 
 /* The merge/split buttons need to know what is picked: one cell that may be
@@ -190,15 +197,6 @@ const IconLaser = () => (
   </svg>
 );
 
-/* Same metrics as the table button: a map frame with the viewport inside. */
-const IconMinimap = () => (
-  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
-    <rect x="2.4" y="3.6" width="14.4" height="12.8" rx="2.1" />
-    <path d="M2.4 9.2h5.1v7.2M12.2 3.6v5.4h4.6" />
-    <rect x="12.6" y="11.4" width="5.4" height="4.4" rx="1" strokeWidth={1.4} />
-  </svg>
-);
-
 /* History: a clock with its hand running back, one size under the table icon. */
 const IconClock = () => (
   <svg {...icon} width={17} height={17} strokeWidth={1.6}>
@@ -207,6 +205,57 @@ const IconClock = () => (
     <path d="M3.2 12a8.8 8.8 0 0 1 2.2-5.7" strokeWidth={1.9} />
   </svg>
 );
+
+/* Excalidraw keeps image, frame, embed, autoshape, bucketfill and mermaid in
+   its own ⋮ dropdown. That dropdown would be a second overflow button next to
+   the app's, so its rows move into the app menu and borrow these glyphs. */
+const IconImage = () => (
+  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
+    <rect x="3" y="4.2" width="18" height="15.6" rx="2.4" />
+    <circle cx="8.4" cy="9.4" r="1.7" />
+    <path d="M21 16.2l-5.1-5-8.2 8.6" />
+  </svg>
+);
+
+const IconFrame = () => (
+  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
+    <path d="M7.4 3v18M16.6 3v18M3 7.4h18M3 16.6h18" />
+  </svg>
+);
+
+const IconEmbed = () => (
+  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
+    <path d="M10.2 13.8l-1.6 1.6a3.9 3.9 0 0 1-5.5-5.5l2.6-2.6a3.9 3.9 0 0 1 5.5 0" />
+    <path d="M13.8 10.2l1.6-1.6a3.9 3.9 0 0 1 5.5 5.5l-2.6 2.6a3.9 3.9 0 0 1-5.5 0" />
+    <path d="M9.6 14.4l4.8-4.8" />
+  </svg>
+);
+
+const IconAutoShape = () => (
+  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
+    <rect x="3" y="8.4" width="12.6" height="12.6" rx="2.2" />
+    <path d="M17.4 2.4l1.1 3.1 3.1 1.1-3.1 1.1-1.1 3.1-1.1-3.1-3.1-1.1 3.1-1.1z" />
+  </svg>
+);
+
+const IconFill = () => (
+  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
+    <path d="M9.3 3.6l7.8 7.8a1.6 1.6 0 0 1 0 2.3l-4.6 4.6a1.6 1.6 0 0 1-2.3 0L3 11.1z" />
+    <path d="M6.4 6.5L4.2 4.3M19.4 15.6c1 1.3 1.6 2.2 1.6 2.9a1.6 1.6 0 1 1-3.2 0c0-.7.6-1.6 1.6-2.9z" />
+  </svg>
+);
+
+const IconMermaid = () => (
+  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
+    <rect x="2.6" y="3.2" width="7" height="5.4" rx="1.4" />
+    <rect x="14.4" y="15.4" width="7" height="5.4" rx="1.4" />
+    <path d="M6.1 8.6v5.6a2.4 2.4 0 0 0 2.4 2.4h5.9" />
+  </svg>
+);
+
+/* The caption that opens the Excalidraw rows in the overflow menu; the phone
+   ☰ menu uses it to keep those rows out (the native ⋮ is there). */
+const EXCALIDRAW_GROUP = "เครื่องมือ Excalidraw";
 
 /* "แขก 42" has to render as one Thai cluster, not a dotted-circle vowel: a
    leading vowel (เ แ โ ใ ไ) is its own grapheme cluster, so glue it to the
@@ -389,8 +438,6 @@ function tabSid() {
 
 /* The drawing tools float above the canvas in a fixed row: no grip to move them
    and no fold button — they always sit centred, and only the extra tools change. */
-const MINIMAP_KEY = "boards-minimap";
-const MINIMAP_FOLD_KEY = "boards-minimap-fold";
 const THEME_KEY = "boards-theme";
 const TOOLS_MARGIN = 8;
 
@@ -465,37 +512,6 @@ export default function App() {
   const [phone, setPhone] = useState(isPhone);
   // DOM slot inside the drawing tools row; the table button is portalled into it.
   const [tableSlot, setTableSlot] = useState(null);
-  // the minimap is on unless someone turned it off; the choice survives a reload
-  const [minimapOn, setMinimapOn] = useState(() => {
-    try {
-      return window.localStorage.getItem(MINIMAP_KEY) !== "off";
-    } catch {
-      return true;
-    }
-  });
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(MINIMAP_KEY, minimapOn ? "on" : "off");
-    } catch {
-      /* private mode: the toggle still works for this session */
-    }
-  }, [minimapOn]);
-  /* The card folds down to a pill the way the drawing tools do, so it can get
-     out of the way without losing the board's place. */
-  const [minimapFolded, setMinimapFolded] = useState(() => {
-    try {
-      return window.localStorage.getItem(MINIMAP_FOLD_KEY) === "on";
-    } catch {
-      return false;
-    }
-  });
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(MINIMAP_FOLD_KEY, minimapFolded ? "on" : "off");
-    } catch {
-      /* private mode: folding still works for this session */
-    }
-  }, [minimapFolded]);
   // DOM slot inside Excalidraw's top-right menu row (next to Library), when that
   // row exists. Phones have no such row, so the stack falls back to the corner.
   const [presenceHost, setPresenceHost] = useState(null);
@@ -2902,9 +2918,9 @@ export default function App() {
     </div>
   );
 
-  /* Table, minimap and lasso used to sit in the row as three extra buttons.
-     They are extras, not drawing tools, so they live behind one overflow
-     button the way excalidraw.com keeps its own "More tools" menu. */
+  /* Table and lasso used to sit in the row as their own buttons. They are
+     extras, not drawing tools, so they live behind one overflow button the way
+     excalidraw.com keeps its own "More tools" menu. */
   const toolMenuItems = [
     {
       key: "laser",
@@ -2953,20 +2969,67 @@ export default function App() {
       },
     },
     {
-      key: "minimap",
-      label: "แผนที่ย่อ",
-      hint: minimapOn ? "เปิด" : "ปิด",
-      icon: <IconMinimap />,
-      active: minimapOn,
-      onSelect: () => setMinimapOn((value) => !value),
-    },
-    {
       key: "lasso",
       label: "เลือกแบบบ่วง",
       hint: "ลากเส้นรอบ",
       icon: <IconLasso />,
       active: lassoArmed,
       onSelect: () => setLassoArmed((value) => !value),
+    },
+    /* Excalidraw's own ⋮ is hidden on desktop (see style.css) so this menu is
+       the row's only overflow; these rows are the same calls its dropdown made.
+       On phones the native button stays and this group is left out of ☰. */
+    {
+      key: "image",
+      group: EXCALIDRAW_GROUP,
+      label: "แทรกรูปภาพ",
+      hint: "9",
+      icon: <IconImage />,
+      onSelect: () => apiRef.current?.setActiveTool({ type: "image" }),
+    },
+    {
+      key: "frame",
+      group: EXCALIDRAW_GROUP,
+      label: "กรอบ",
+      hint: "F",
+      icon: <IconFrame />,
+      onSelect: () => apiRef.current?.setActiveTool({ type: "frame" }),
+    },
+    {
+      key: "embeddable",
+      group: EXCALIDRAW_GROUP,
+      label: "ฝังเว็บ",
+      icon: <IconEmbed />,
+      onSelect: () => apiRef.current?.setActiveTool({ type: "embeddable" }),
+    },
+    {
+      key: "autoshape",
+      group: EXCALIDRAW_GROUP,
+      label: "วาดเป็นรูปร่าง",
+      hint: "⇧X",
+      icon: <IconAutoShape />,
+      onSelect: () => apiRef.current?.setActiveTool({ type: "autoshape" }),
+    },
+    {
+      key: "bucketfill",
+      group: EXCALIDRAW_GROUP,
+      label: "เทสี",
+      hint: "B",
+      icon: <IconFill />,
+      onSelect: () => apiRef.current?.setActiveTool({ type: "bucketfill" }),
+    },
+    {
+      key: "mermaid",
+      group: EXCALIDRAW_GROUP,
+      label: "Mermaid เป็น Excalidraw",
+      icon: <IconMermaid />,
+      /* 0.18's imperative API has no setOpenDialog, so this opens the same
+         dialog Excalidraw's own row does by setting the appState field behind
+         it; SAVE_APP_STATE does not carry openDialog, so nothing is stored. */
+      onSelect: () =>
+        apiRef.current?.updateScene({
+          appState: { openDialog: { name: "ttd", tab: "mermaid" } },
+        }),
     },
   ];
 
@@ -3017,7 +3080,10 @@ export default function App() {
             theme={theme}
             initialData={{
               elements: scene.elements || [],
-              appState: { ...(scene.appState || {}), theme },
+              /* Excalidraw keeps its minimap off until someone asks for it; the
+                 board has always had one, so it starts on and the footer toggle
+                 (button-minimap) turns it off for good. */
+              appState: { minimapEnabled: true, ...(scene.appState || {}), theme },
               files: scene.files || {},
               scrollToContent: true,
             }}
@@ -3062,7 +3128,7 @@ export default function App() {
               {phone ? (
                 <MainMenu.Group title="เครื่องมือเพิ่มเติม">
                   {toolMenuItems
-                    .filter((item) => item.key !== "history")
+                    .filter((item) => item.key !== "history" && item.group !== EXCALIDRAW_GROUP)
                     .map((item) => (
                       <MainMenu.Item
                         key={item.key}
@@ -3116,13 +3182,6 @@ export default function App() {
           selected={selectedRelation}
           onCommit={commitRelationRoute}
         />
-        <Minimap
-              apiRef={apiRef}
-              theme={theme}
-              visible={minimapOn}
-              folded={minimapFolded}
-              onToggle={() => setMinimapFolded((folded) => !folded)}
-            />
       </div>
 
       <TableBuilder

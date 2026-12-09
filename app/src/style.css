@@ -481,8 +481,23 @@ body {
   margin: 0 1px;
 }
 
-/* One overflow button keeps the row to the drawing tools; laser, table, minimap
-   and lasso open from here (the same idea as Excalidraw's own "More tools").
+/* Excalidraw 0.18 renders its own ⋮ ("extra tools") at the end of the row, so
+   the portalled app button next to it would make two. Its rows now live in the
+   app menu (see toolMenuItems in App.jsx), so the native trigger and the
+   divider that prepares for it step aside wherever the app button is shown.
+   Phones keep it: there .tools-more is hidden (see the max-width: 560px block)
+   and the native ⋮ is the row's only overflow. */
+@media (min-width: 561px) {
+  .canvas .excalidraw .App-toolbar__extra-tools-trigger {
+    display: none;
+  }
+  .canvas .excalidraw .App-toolbar__divider:has(+ .dropdown-menu-event-wrapper) {
+    display: none;
+  }
+}
+
+/* One overflow button keeps the row to the drawing tools; laser, table and
+   lasso open from here (the same idea as Excalidraw's own "More tools").
    These portalled row buttons borrow the native tool metrics: a 33px box inside
    the 2.25rem row. */
 .tools-more,
@@ -539,6 +554,12 @@ body {
   color: var(--muted);
   font-size: 10.5px;
   letter-spacing: 0.02em;
+}
+/* A second caption opens the next group of rows and draws the rule above it. */
+.tools-more-cap-sub {
+  margin: 6px 0 4px;
+  padding: 7px 5px 0;
+  border-top: 1px solid var(--line);
 }
 .tools-more-row {
   display: flex;
@@ -928,113 +949,10 @@ code {
   .save-pill .save-time { display: none; }
 }
 
-/* Minimap: a live miniature of the board, in the bottom-left corner above the
-   zoom footer. It mirrors the .panel surface so it reads as board chrome. */
-.minimap {
-  position: absolute;
-  left: 14px;
-  bottom: 54px;
-  width: 214px;
-  z-index: 5;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  overflow: hidden;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.minimap-map {
-  display: block;
-  width: 100%;
-  height: 128px;
-  cursor: grab;
-  touch-action: none;
-}
-.minimap-map.dragging {
-  cursor: grabbing;
-}
-.minimap-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 24px;
-  padding: 0 9px;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1;
-}
-.minimap-zoom {
-  color: var(--accent-text);
-  font-size: 13px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Folding the card: the chevron sits in the footer's right corner, and the
-   folded state is a pill with the same metrics as the tools launcher. */
-.minimap-fold {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--muted);
-  cursor: pointer;
-  transition:
-    background 0.12s ease,
-    color 0.12s ease;
-}
-.minimap-fold:hover {
-  background: var(--surface-hover);
-  color: var(--ink);
-}
-.minimap-fold:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-.minimap-pill {
-  position: absolute;
-  left: 14px;
-  bottom: 54px;
-  z-index: 45;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 10px 0 9px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--muted);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-  transition:
-    color 0.12s ease,
-    background 0.12s ease;
-}
-.minimap-pill:hover {
-  color: var(--ink);
-  background: var(--surface-hover);
-}
-.minimap-pill:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-/* phones: keep the card small and clear of the zoom footer */
 @media (max-width: 560px) {
   /* The phone row is Excalidraw's own: 0.18 next docks the drawing tools to the
      bottom of the screen and the row is full at 393 px, so there is no room for
-     an overflow button in it. Laser, table, ER, minimap and lasso live in the ☰
+     an overflow button in it. Laser, table, ER and lasso live in the ☰
      menu at this width instead (see the MainMenu in App.jsx), which exists at
      every width; the desktop row and its ⋮ button are unchanged. */
   .tools-more,
@@ -1049,28 +967,6 @@ code {
   }
   .canvas .excalidraw .App-menu_top .App-menu_top__left {
     margin-left: 0;
-  }
-  .minimap-pill {
-    left: 8px;
-    bottom: 48px;
-    height: 30px;
-    font-size: 11.5px;
-  }
-  .minimap {
-    left: 8px;
-    bottom: 48px;
-    width: 148px;
-    border-radius: var(--radius);
-  }
-  .minimap-map {
-    height: 92px;
-  }
-  .minimap-foot {
-    padding: 0 7px;
-    font-size: 11px;
-  }
-  .minimap-zoom {
-    font-size: 11px;
   }
 }
 

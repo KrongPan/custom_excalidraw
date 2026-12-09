@@ -41,6 +41,36 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/* The board's minimap is Excalidraw's own: a canvas-backed .minimap card that
+   Excalidraw mounts in the footer-left, plus the footer toggle that turns it
+   off (button-minimap). The app used to draw its own card on top of it. */
+async function minimapState() {
+  return cdp.evaluate(`(() => {
+    const card = document.querySelector(".minimap");
+    const toggle = document.querySelector('[data-testid="button-minimap"]');
+    const cardRect = card ? card.getBoundingClientRect() : null;
+    const toggleRect = toggle ? toggle.getBoundingClientRect() : null;
+    const footer = document.querySelector(".layer-ui__wrapper__footer-left");
+    return {
+      card: Boolean(card),
+      cardInFooter: Boolean(card && footer && footer.contains(card)),
+      role: card ? card.getAttribute("role") : null,
+      label: card ? card.getAttribute("aria-label") : null,
+      canvas: Boolean(card && card.querySelector("canvas")),
+      rect: cardRect ? { left: Math.round(cardRect.left), top: Math.round(cardRect.top), w: Math.round(cardRect.width), h: Math.round(cardRect.height) } : null,
+      toggle: Boolean(toggle),
+      toggleChecked: toggle ? toggle.getAttribute("aria-checked") : null,
+      toggleRect: toggleRect ? { left: Math.round(toggleRect.left), bottom: Math.round(toggleRect.bottom) } : null,
+      /* the pieces only the removed custom card ever rendered */
+      appCard: Boolean(document.querySelector(".minimap-map, .minimap-foot, .minimap-pill, .minimap-fold, .minimap-zoom")),
+      stored: ["boards-minimap", "boards-minimap-fold"].filter((key) => {
+        try { return window.localStorage.getItem(key) !== null; } catch { return false; }
+      }),
+      minimapEnabled: window.__boardsApi.getAppState().minimapEnabled,
+    };
+  })()`);
+}
+
 async function freePort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -410,7 +440,7 @@ async function waitForBoardCount(min, timeout = 12000) {
   return count;
 }
 
-/* The extra tools (table, ER class, minimap, lasso) live behind one overflow button in
+/* The extra tools (table, ER class, lasso) live behind one overflow button in
    the drawing-tools row, so every test that used to click their own buttons
    opens the menu and picks the row by its Thai label. */
 async function openToolsMenu() {
@@ -505,6 +535,10 @@ async function openEditor(boardId = BOARD) {
     cdp = new CDP(ws);
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
+    /* a headless tab can be reported hidden until it is brought to the front,
+       and a hidden tab gets no animation frames: CSS transitions (the table
+       panel sliding in) would then never advance */
+    await cdp.send("Page.bringToFront").catch(() => null);
     await cdp.send("Log.enable");
     await cdp.send("Network.enable");
 
@@ -623,6 +657,40 @@ async function openEditor(boardId = BOARD) {
       JSON.stringify({ left: toolsBefore.left, width: toolsBefore.width, centred: toolsBefore.centred }),
     );
 
+    /* The app used to draw its own minimap card; the board keeps Excalidraw's,
+       which lives in the footer-left and carries the same "แผนที่ย่อ" label. */
+    const builtinMinimap = await minimapState();
+    check(
+      "the board shows Excalidraw's own minimap, not the app's old card",
+      builtinMinimap.card &&
+        builtinMinimap.cardInFooter &&
+        builtinMinimap.role === "img" &&
+        /แผนที่ย่อ/.test(builtinMinimap.label || "") &&
+        builtinMinimap.canvas &&
+        builtinMinimap.appCard === false &&
+        builtinMinimap.stored.length === 0 &&
+        builtinMinimap.minimapEnabled === true,
+      JSON.stringify(builtinMinimap),
+    );
+    /* and the footer toggle is the way Excalidraw turns it off and back on */
+    await cdp.click('[data-testid="button-minimap"]');
+    await cdp.waitFor(`!document.querySelector(".minimap")`, { label: "minimap closed from the footer", timeout: 6000 });
+    const minimapOff = await cdp.evaluate(`({
+      card: Boolean(document.querySelector(".minimap")),
+      enabled: window.__boardsApi.getAppState().minimapEnabled,
+    })`);
+    await cdp.click('[data-testid="button-minimap"]');
+    await cdp.waitFor(`!!document.querySelector(".minimap")`, { label: "minimap reopened from the footer", timeout: 6000 });
+    const minimapOn = await cdp.evaluate(`({
+      card: Boolean(document.querySelector(".minimap")),
+      enabled: window.__boardsApi.getAppState().minimapEnabled,
+    })`);
+    check(
+      "the footer toggle closes and reopens the minimap",
+      minimapOff.card === false && minimapOff.enabled === false && minimapOn.card === true && minimapOn.enabled === true,
+      JSON.stringify({ minimapOff, minimapOn }),
+    );
+
     // The row used to follow the pointer from its grip or any blank part of the
     // island. Neither exists now: a drag on the row itself must leave it alone
     // and must not write a remembered spot.
@@ -685,6 +753,29 @@ async function openEditor(boardId = BOARD) {
       "one overflow button replaces the extra tools in the row",
       boardButtons.count === 1 && boardButtons.all[0].cls.includes("tools-more") && boardButtons.all.every((b) => b.inside && b.w > 20),      JSON.stringify(boardButtons),
     );
+    /* Excalidraw ships its own ⋮ ("extra tools") at the end of the row; it must
+       not be a second one next to the app's on a desktop. */
+    const overflowButtons = await cdp.evaluate(`(() => {
+      const row = document.querySelector(".App-toolbar").getBoundingClientRect();
+      const seen = [...document.querySelectorAll(".App-toolbar .tools-more, .App-toolbar .App-toolbar__extra-tools-trigger")].map((b) => {
+        const r = b.getBoundingClientRect();
+        return {
+          kind: b.classList.contains("tools-more") ? "app" : "native",
+          display: getComputedStyle(b).display,
+          visible: getComputedStyle(b).display !== "none" && r.width > 0 && r.height > 0,
+          inside: r.left >= row.left - 1 && r.right <= row.right + 1,
+          right: Math.round(r.right),
+        };
+      });
+      return { all: seen, visible: seen.filter((b) => b.visible).length, rowRight: Math.round(row.right) };
+    })()`);
+    check(
+      "the row shows exactly one overflow button",
+      overflowButtons.visible === 1 &&
+        overflowButtons.all.some((b) => b.kind === "app" && b.visible && b.inside) &&
+        overflowButtons.all.some((b) => b.kind === "native" && !b.visible),
+      JSON.stringify(overflowButtons),
+    );
     check(
       "the overflow button matches the native tool size",
       Math.abs((tablePlacement.w ?? 0) - (tablePlacement.nativeW ?? 29)) < 1.5 &&
@@ -700,6 +791,7 @@ async function openEditor(boardId = BOARD) {
       const t = trigger.getBoundingClientRect();
       return {
         rows: [...menu.querySelectorAll(".tools-more-row")].map((b) => b.querySelector(".tools-more-label").textContent),
+        caps: [...menu.querySelectorAll(".tools-more-cap")].map((p) => p.textContent),
         role: menu.getAttribute("role"),
         expanded: trigger.getAttribute("aria-expanded"),
         inside: r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1,
@@ -708,9 +800,16 @@ async function openEditor(boardId = BOARD) {
     })()`);
     check(
       "the overflow menu lists the extra tools under its button",
-      menuBox.rows.join("|") === "เลเซอร์พอยต์|สร้างตาราง|ER diagram|ประวัติ|แผนที่ย่อ|เลือกแบบบ่วง" &&
+      menuBox.rows.slice(0, 5).join("|") === "เลเซอร์พอยต์|สร้างตาราง|ER diagram|ประวัติ|เลือกแบบบ่วง" &&
+        menuBox.rows.length === 11 &&
         menuBox.role === "menu" && menuBox.expanded === "true" && menuBox.inside && menuBox.under,
       JSON.stringify(menuBox),
+    );
+    check(
+      "the menu carries Excalidraw's own extra tools under a second group",
+      menuBox.rows.slice(5).join("|") === "แทรกรูปภาพ|กรอบ|ฝังเว็บ|วาดเป็นรูปร่าง|เทสี|Mermaid เป็น Excalidraw" &&
+        menuBox.caps.join("|") === "เครื่องมือเพิ่มเติม|เครื่องมือ Excalidraw",
+      JSON.stringify({ rows: menuBox.rows.slice(5), caps: menuBox.caps }),
     );
     await closeToolsMenu();
     check(
@@ -741,6 +840,76 @@ async function openEditor(boardId = BOARD) {
       laserOff.checked === "false" && (await cdp.evaluate(`window.__boardsApi.getAppState().activeTool.type`)) === "selection",
       JSON.stringify(laserOff),
     );
+
+    /* Excalidraw's rows have to keep behaving exactly as they did in its own
+       dropdown: each one arms that tool, and the mermaid row opens its dialog. */
+    await pickTool("กรอบ");
+    await cdp.waitFor(`window.__boardsApi.getAppState().activeTool.type === "frame"`, {
+      label: "the frame tool",
+      timeout: 4000,
+    }).catch(() => null);
+    check(
+      "the Excalidraw group arms the frame tool",
+      (await cdp.evaluate(`window.__boardsApi.getAppState().activeTool.type`)) === "frame",
+    );
+    await cdp.evaluate(`window.__boardsApi.setActiveTool({ type: "selection" })`);
+    await pickTool("เทสี");
+    await cdp.waitFor(`window.__boardsApi.getAppState().activeTool.type === "bucketfill"`, {
+      label: "the bucket fill tool",
+      timeout: 4000,
+    }).catch(() => null);
+    check(
+      "the Excalidraw group arms the bucket fill tool",
+      (await cdp.evaluate(`window.__boardsApi.getAppState().activeTool.type`)) === "bucketfill",
+    );
+    await cdp.evaluate(`window.__boardsApi.setActiveTool({ type: "selection" })`);
+    await pickTool("Mermaid เป็น Excalidraw");
+    await cdp.waitFor(`!!document.querySelector(".ttd-dialog")`, {
+      label: "the mermaid dialog",
+      timeout: 8000,
+    }).catch(() => null);
+    const mermaidDialog = await cdp.evaluate(`(() => {
+      const dlg = document.querySelector(".ttd-dialog");
+      return { open: Boolean(dlg), text: dlg ? dlg.textContent.replace(/\\s+/g, " ").slice(0, 40) : null };
+    })()`);
+    check(
+      "the mermaid row opens Excalidraw's text-to-diagram dialog",
+      mermaidDialog.open === true && /Mermaid/.test(mermaidDialog.text || ""),
+      JSON.stringify(mermaidDialog),
+    );
+    /* the dialog is Excalidraw's own: a real Escape closes it, and a click
+       would be swallowed by its backdrop */
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 53,
+    });
+    await cdp.send("Input.dispatchKeyEvent", {
+      type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 53,
+    });
+    const escClosed = await cdp
+      .waitFor(`!document.querySelector(".ttd-dialog")`, { label: "mermaid dialog closed by Escape", timeout: 3000 })
+      .then(() => true)
+      .catch(() => false);
+    /* this build has no close button inside the dialog, so if Escape did not
+       take it the same setter the row used closes it */
+    if (!escClosed) {
+      await cdp.evaluate(`window.__boardsApi.updateScene({ appState: { openDialog: null } })`);
+    }
+    await cdp.waitFor(`!document.querySelector(".ttd-dialog")`, { label: "mermaid dialog closed", timeout: 5000 }).catch(() => null);
+    const afterDialog = await cdp.evaluate(`({
+      open: Boolean(document.querySelector(".ttd-dialog")),
+      tool: window.__boardsApi.getAppState().activeTool.type,
+      menu: Boolean(document.querySelector(".tools-more-menu")),
+    })`);
+    check(
+      "closing the mermaid dialog leaves the board as it was",
+      afterDialog.open === false && afterDialog.tool === "selection",
+      JSON.stringify({ ...afterDialog, escClosed }),
+    );
+    /* opening one of Excalidraw's dialogs leaves the headless tab reported
+       hidden (no animation frames), so put it back in front before anything
+       else waits on a CSS transition */
+    await cdp.send("Page.bringToFront").catch(() => null);
+    await cdp.waitFor(`document.visibilityState === "visible"`, { label: "tab visible again", timeout: 5000 }).catch(() => null);
 
     const presenceBox = await cdp.evaluate(`(() => {
       const p = document.querySelector(".presence");
@@ -1915,6 +2084,14 @@ async function openEditor(boardId = BOARD) {
         mobileTools.top > 44 && mobileTools.overflow <= 1,
       JSON.stringify(mobileTools),
     );
+    /* Excalidraw only mounts its minimap off the phone form factor, and the app
+       no longer draws one there either */
+    const phoneMinimap = await minimapState();
+    check(
+      "the phone keeps no minimap at all",
+      phoneMinimap.card === false && phoneMinimap.appCard === false && phoneMinimap.toggle === false,
+      JSON.stringify(phoneMinimap),
+    );
     const mobilePresence = await cdp.evaluate(`(() => {
       const p = document.querySelector(".presence");
       const r = p.getBoundingClientRect();
@@ -1938,12 +2115,26 @@ async function openEditor(boardId = BOARD) {
       JSON.stringify(mobilePresence),
     );
 
+    const phoneOverflow = await cdp.evaluate(`(() => {
+      const vis = (el) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return getComputedStyle(el).display !== "none" && r.width > 0 && r.height > 0;
+      };
+      return { native: vis(document.querySelector(".App-toolbar__extra-tools-trigger")), app: vis(document.querySelector(".tools-more")) };
+    })()`);
+    check(
+      "the phone row keeps Excalidraw's single overflow button",
+      phoneOverflow.native === true && phoneOverflow.app === false,
+      JSON.stringify(phoneOverflow),
+    );
+
     /* The ⋮ row hides below 560px, so the extra tools have to live in
-       Excalidraw's ☰ menu; open it and check all six entries really are there */
+       Excalidraw's ☰ menu; open it and check every entry really is there */
     await cdp.click('[data-testid="main-menu-trigger"]');
     await cdp.waitFor(`!!document.querySelector(".main-menu")`, { label: "phone main menu", timeout: 8000 });
     const phoneMenu = await cdp.evaluate(`(() => {
-      const keys = ["laser", "table", "er", "minimap", "lasso", "history"];
+      const keys = ["laser", "table", "er", "lasso", "history"];
       const items = keys.map((key) => {
         const el = document.querySelector('[data-testid="main-menu-' + key + '"]');
         if (!el) return { key, present: false };
@@ -1961,19 +2152,19 @@ async function openEditor(boardId = BOARD) {
       phoneMenu.items.every((item) => item.present && item.visible) && phoneMenu.overflow <= 1,
       JSON.stringify(phoneMenu),
     );
-    /* the minimap is on by default, so the menu entry toggles it: whichever
-       way it starts, running the entry has to flip it */
-    const minimapBefore = (await cdp.evaluate(`!!document.querySelector(".minimap")`)) === true;
-    await cdp.click('[data-testid="main-menu-minimap"]');
-    await cdp.waitFor(`(!!document.querySelector(".minimap")) === ${!minimapBefore}`, {
-      label: "minimap toggled from the phone menu",
+    /* a tool picked from that menu has to arm itself, exactly like the row does */
+    await cdp.click('[data-testid="main-menu-laser"]');
+    await cdp.waitFor(`window.__boardsApi.getAppState().activeTool.type === "laser"`, {
+      label: "laser armed from the phone menu",
       timeout: 8000,
-    });
+    }).catch(() => null);
+    const phoneTool = await cdp.evaluate(`window.__boardsApi.getAppState().activeTool.type`);
     check(
       "a tool picked from the phone menu runs",
-      (await cdp.evaluate(`!!document.querySelector(".minimap")`)) === !minimapBefore,
-      `before=${minimapBefore}`,
+      phoneTool === "laser",
+      `activeTool=${phoneTool}`,
     );
+    await cdp.evaluate(`window.__boardsApi.setActiveTool({ type: "selection" })`);
     check(
       "mobile back button stays in the top-left corner",
       mobileTools.backLeft <= 10 && mobileTools.backTop <= 10,

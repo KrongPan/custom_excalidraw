@@ -368,7 +368,7 @@ async function waitForServer(base, timeout = 15000) {
     /* A phone cannot see the ⋮ row at all (it hides at 560px), so every extra
        tool lives in Excalidraw's ☰ menu instead. Open it at 393 and check the
        six entries are really there, then run one and close it again. */
-    const PHONE_TOOLS = ["laser", "table", "er", "minimap", "lasso", "history"];
+    const PHONE_TOOLS = ["laser", "table", "er", "lasso", "history"];
     await cdp.evaluate(`document.querySelector('[data-testid="main-menu-trigger"]')?.click()`);
     await cdp.waitFor(`!!document.querySelector(".main-menu")`, { label: "phone main menu", timeout: 5000 });
     const menu = await cdp.evaluate(`(() => {
