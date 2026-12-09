@@ -1,7 +1,12 @@
 # generated catalog (rebuild with: node gallery/build.mjs)
-gallery/site/
+# keep the mount point itself in git: a fresh clone then has a directory owned
+# by the host user, so the container (see DOCKER_UID/DOCKER_GID) can write it;
+# everything inside stays ignored
+gallery/site/*
+!gallery/site/.gitkeep
 # board folders (scene + meta + history) — the server's whole data dir
-gallery/scenes/
+gallery/scenes/*
+!gallery/scenes/.gitkeep
 # scratch space for one-off renders and bundle dumps
 .cache/
 
