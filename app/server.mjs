@@ -2933,8 +2933,14 @@ async function apiPut(res, req, id) {
   if (scene?.type !== "excalidraw" || !Array.isArray(scene.elements)) {
     return fail(res, 400, 'expected a scene object with type "excalidraw" and an elements array');
   }
-  const sentEpoch = Number(req.headers["x-board-epoch"]);
-  const epoch = Number.isSafeInteger(sentEpoch) && sentEpoch >= 0 ? sentEpoch : 0;
+  // An old client (or a test) may not know about epochs at all. A missing
+  // header means "unknown", not generation 0: treating it as 0 would answer
+  // 409 to every write made after a restore. Its scene still merges by
+  // element version, so leaving it out of the stale check is safe.
+  const headerEpoch = req.headers["x-board-epoch"];
+  const sentEpoch = Number(headerEpoch);
+  const epoch =
+    headerEpoch !== undefined && Number.isSafeInteger(sentEpoch) && sentEpoch >= 0 ? sentEpoch : null;
 
   // a tab left open on a board that somebody deleted must not bring it back:
   // only POST /api/boards creates a board, a PUT writes an existing one. The
@@ -2948,7 +2954,7 @@ async function apiPut(res, req, id) {
     // elements would leave zombies. Every later save merges normally.
     const migrated = await migrateLegacy(id);
     const state = await loadBoardState(id);
-    if (epoch < state.epoch) return { stale: true, scene: state.scene, epoch: state.epoch };
+    if (epoch !== null && epoch < state.epoch) return { stale: true, scene: state.scene, epoch: state.epoch };
     if (
       migrated &&
       state.scene.elements.length &&
@@ -2959,7 +2965,7 @@ async function apiPut(res, req, id) {
     }
     const { merged } = await acceptScene(id, scene);
     await saveScene(id, merged.scene, actorOfRequest(req));
-    return { scene: merged.scene };
+    return { scene: merged.scene, epoch: state.epoch };
   });
   if (outcome.missing) return fail(res, 404, `board not found: ${id}`);
   if (outcome.stale) {
@@ -2975,6 +2981,7 @@ async function apiPut(res, req, id) {
     elements: outcome.scene.elements.length,
     savedAt: Date.now(),
     scene: outcome.scene,
+    epoch: outcome.epoch,
   });
 }
 

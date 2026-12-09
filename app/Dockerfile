@@ -44,8 +44,10 @@ ENV NODE_ENV=production \
     BUILD_DATE=${BUILD_DATE}
 
 WORKDIR /srv
-# same pair as the build stage: server.mjs imports ./identity.mjs
+# same pair as the build stage: server.mjs imports ./identity.mjs and the
+# shared scene merge module it uses for every live save
 COPY app/server.mjs app/identity.mjs ./
+COPY app/src/sceneMerge.js ./src/sceneMerge.js
 COPY --from=build /app/dist ./dist
 # the websocket server needs `ws`; it ships without dependencies of its own, so
 # copying the one folder keeps the runtime image from carrying the whole tree
