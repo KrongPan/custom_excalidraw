@@ -72,8 +72,10 @@ http://localhost:5001          # catalog + ตัวแก้ไข อยู่
 ## เริ่มใช้งาน
 
 ```bash
-git clone <repo-url> custom_excalidraw
+git clone https://github.com/KrongPan/custom_excalidraw.git custom_excalidraw
 cd custom_excalidraw
+# Linux: ตั้ง uid/gid ให้ตรงกับคุณ เพื่อให้ container เขียน gallery/scenes กับ gallery/site ได้ (หรือใส่สองค่านี้ใน .env)
+export DOCKER_UID=$(id -u) DOCKER_GID=$(id -g)
 docker compose up -d --build     # ครั้งแรก (หรือหลังแก้โค้ด) เท่านั้น
 open http://localhost:5001
 ```
@@ -386,7 +388,6 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 | `TZ` | `Asia/Bangkok` | เขตเวลาที่ใช้แบ่ง "วัน" ของ daily snapshot (ตาม environment ของ container) |
 | `BUILD_COMMIT` | `dev` | commit ของ build ที่ตอบอยู่ — ส่งเข้ามาตอน `docker compose build` และอ่านได้ที่ `/api/health` |
 | `BUILD_DATE` | `dev` | วันที่ build ในรูปแบบเดียวกัน, โผล่ที่ `/api/health` |
-| `MAX_BODY` | `32MB` | เพดาน payload ตอน PUT และข้อความ WebSocket |
 | `HEARTBEAT_MS` | `30000` | ช่วง ping ตรวจ socket ที่ตายแล้ว |
 | `GALLERY_BUILD` | `/srv/tools/build.mjs` | สคริปต์ที่เซิร์ฟเวอร์เรียกหลังกระดานเปลี่ยน (`--no-render`); ไม่ตั้ง = ไม่ refresh เอง |
 | `SKIP_MIGRATE` | `0` | `1` = ไม่ migrate กระดานรุ่นแบนตอน start |
@@ -399,6 +400,9 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 | `AUTH_HEADER_EMAIL` | `x-user-email` | header ของอีเมล |
 | `AUTH_HEADER_ROLES` | `x-user-roles` | header ของสิทธิ์ คั่นด้วย comma |
 | `ROOM_ADMIN_ROLE` | `boards-admin` | ชื่อ role ที่ถือว่าเป็นผู้ดูแลทุกห้อง (เห็น/จัดการได้หมด) |
+
+> `MAX_BODY` ไม่ใช่ env — เพดาน payload ตอน PUT และข้อความ WebSocket ตรึงไว้ที่ 32MB
+> ใน `app/server.mjs` (`const MAX_BODY = 32 * 1024 * 1024;`)
 
 ---
 
