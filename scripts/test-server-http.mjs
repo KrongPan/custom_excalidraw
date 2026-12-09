@@ -22,7 +22,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import http from "node:http";
-import { createServer } from "node:net";
+import { connect as netConnect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -144,6 +144,40 @@ async function apiJson(pathname, init) {
   const response = await fetch(`${base}${pathname}`, init);
   const text = await response.text();
   return { status: response.status, body: text ? JSON.parse(text) : null };
+}
+
+/* A websocket handshake straight down the socket: no `ws` dependency, and the
+ * status line is visible even for a refused upgrade. */
+function wsHandshake(pathname) {
+  return new Promise((ok, no) => {
+    const socket = netConnect({ host: "127.0.0.1", port });
+    let data = "";
+    socket.setTimeout(3000, () => {
+      socket.destroy();
+      no(new Error(`handshake for ${pathname} timed out`));
+    });
+    socket.on("connect", () => {
+      socket.write(
+        `GET ${pathname} HTTP/1.1\r\n` +
+          `Host: 127.0.0.1:${port}\r\n` +
+          "Upgrade: websocket\r\n" +
+          "Connection: Upgrade\r\n" +
+          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+          "Sec-WebSocket-Version: 13\r\n\r\n",
+      );
+    });
+    socket.on("data", (chunk) => {
+      data += chunk.toString("latin1");
+      if (data.includes("\r\n")) {
+        socket.destroy();
+        ok(data.split("\r\n")[0]);
+      }
+    });
+    socket.on("error", no);
+    socket.on("close", () => {
+      if (!data) no(new Error(`handshake for ${pathname} closed without a response`));
+    });
+  });
 }
 
 let up = false;
@@ -379,7 +413,33 @@ try {
     assert.equal(health.body.dataDir, dataDir);
   });
 
+  /* ---------------------------------------------------------- malformed URLs */
+
+  process.stdout.write("\nmalformed URLs\n");
+
+  await step("GET /%zz answers 400 and the server keeps serving", async () => {
+    const response = await raw("/%zz");
+    assert.equal(response.status, 400);
+    assert.match(response.body.toString(), /malformed URL/);
+    const health = await apiJson("/api/health");
+    assert.equal(health.status, 200, "the process must survive a malformed target");
+  });
+
+  await step("GET /api/boards/%zz answers 400 too", async () => {
+    const response = await raw("/api/boards/%zz");
+    assert.equal(response.status, 400);
+    assert.equal((await apiJson("/api/health")).status, 200);
+  });
+
+  await step("a malformed websocket board id answers 400, not a crash", async () => {
+    const status = await wsHandshake("/ws/board/%E0%A4");
+    assert.match(status, /^HTTP\/1\.1 400 /);
+    assert.equal((await apiJson("/api/health")).status, 200);
+    assert.doesNotMatch(logs.join(""), /unhandled rejection/);
+  });
+
   /* --------------------------------------------------------------- e2e guard */
+
 
   process.stdout.write("\ne2e guard\n");
 

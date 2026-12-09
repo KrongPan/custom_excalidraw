@@ -107,6 +107,22 @@ const COMPRESS_CACHE_MAX = 64 * 1024 * 1024;
 const BUILD = { commit: process.env.BUILD_COMMIT || "dev", date: process.env.BUILD_DATE || "dev" };
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
+
+/*
+ * A bad request must never take every board down with it. Node's default for a
+ * rejected promise is to exit, and the request path below is async: one
+ * malformed URL used to kill the process. A rejection is logged and the server
+ * keeps serving; an exception that escapes the event loop entirely is still
+ * fatal, but at least it is visible before the exit.
+ */
+process.on("unhandledRejection", (reason) => {
+  log("unhandled rejection", reason?.stack || reason?.message || reason);
+});
+process.on("uncaughtException", (error) => {
+  log("uncaught exception", error?.stack || error?.message || error);
+  process.exit(1);
+});
+
 const formatBytes = (n) =>
   n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1024 * 1024)).toFixed(1)} MB`;
 
@@ -3172,7 +3188,12 @@ live.on("connection", (ws, request, id) => {
     if (message.type === "update") {
       const scene = message.scene;
       if (scene?.type !== "excalidraw" || !Array.isArray(scene.elements)) return;
-      queuePersist(id, scene, (ok) => send({ type: ok ? "saved" : "save-failed", at: Date.now() }), ws.actor);
+      // Echo the save the client is acknowledging, when it sent one. An older
+      // tab omits it and keeps the old fire-and-forget behaviour; a newer tab
+      // uses it to settle only the write it actually sent, so an edit queued
+      // while this one was in flight is not mistaken for saved.
+      const saveId = Number.isSafeInteger(message.saveId) ? message.saveId : undefined;
+      queuePersist(id, scene, (ok) => send({ type: ok ? "saved" : "save-failed", saveId, at: Date.now() }), ws.actor);
       broadcast(id, { type: "update", from: ws.peerId, scene }, ws);
       return;
     }
@@ -3249,17 +3270,22 @@ const isBoardContent = (path) =>
   path === "/new/" ||
   BOARD_CONTENT_RE.test(path);
 
-const server = createServer(async (req, res) => {
-  const url = new URL(req.url, "http://localhost");
-  const path = decodeURIComponent(url.pathname);
+async function handleRequest(req, res) {
   const method = req.method || "GET";
-
-  // one resolution per request: every writer below reads req.user, and the
-  // websocket upgrade resolves the same way on the same connection
-  const user = identity.resolveUser(req);
-  req.user = user;
+  let path = req.url || "/";
 
   try {
+    // Node hands us a request target, not a URL; parsing and percent-decoding
+    // it happen inside this guard because a stranger controls both. `GET /%zz`
+    // used to throw here, before any handler, and take the process down.
+    const url = new URL(req.url || "/", "http://localhost");
+    path = decodeURIComponent(url.pathname);
+
+    // one resolution per request: every writer below reads req.user, and the
+    // websocket upgrade resolves the same way on the same connection
+    const user = identity.resolveUser(req);
+    req.user = user;
+
     if (path === "/api/health") return json(res, 200, { ok: true, commit: BUILD.commit, date: BUILD.date, dataDir: DATA_DIR });
 
     // These two answer even with AUTH_REQUIRED on: a signed-out tab has to be
@@ -3441,7 +3467,9 @@ const server = createServer(async (req, res) => {
     const shell = join(APP_DIR, "index.html");
     const boardRoute = path.match(/^\/b\/([^/]+)\/?$/);
     if (boardRoute) {
-      const id = decodeURIComponent(boardRoute[1]);
+      // `path` is already percent-decoded once, above: decoding it again would
+      // turn a literal `%25` inside an id into a second escape (or throw)
+      const id = boardRoute[1];
       // whether the shell answers 200 or 404 is itself an answer about the
       // board, so it goes through the same membership check as the API
       const known = ID_RE.test(id) && (await canSeeBoard(req.user, id));
@@ -3459,14 +3487,34 @@ const server = createServer(async (req, res) => {
     }
     return send(res, 404, notFoundPage(path), { "Content-Type": "text/html; charset=utf-8" });
   } catch (error) {
-    const status = error?.status || 500;
-    log("error", method, path, error?.message);
-    if (!res.headersSent) fail(res, status, error?.message || "internal error");
+    // A URIError here is a malformed target, not our bug: answer 400 instead
+    // of turning it into a 500 (and never let it escape as a rejection).
+    const malformed = error instanceof URIError || error?.code === "ERR_INVALID_URL";
+    const status = malformed ? 400 : error?.status || 500;
+    log(malformed ? "bad request url" : "error", method, path, error?.message);
+    if (!res.headersSent) fail(res, status, malformed ? "malformed URL" : error?.message || "internal error");
     else res.end();
   }
+}
+
+/*
+ * createServer does not await an async listener: a rejection it returns is an
+ * unhandled rejection, which Node turns into a process exit. Hand the work to
+ * a promise whose rejection is always answered here instead.
+ */
+const server = createServer((req, res) => {
+  handleRequest(req, res).catch((error) => {
+    log("request handler crashed", req.method, req.url, error?.stack || error?.message);
+    try {
+      if (!res.headersSent) fail(res, 500, "internal error");
+      else res.end();
+    } catch {
+      /* the socket is already gone */
+    }
+  });
 });
 
-server.on("upgrade", async (request, socket, head) => {
+async function handleUpgrade(request, socket, head) {
   // the same rule as the API, checked before the board id: a tab that cannot
   // identify itself has no business joining a live room either
   request.user = identity.resolveUser(request);
@@ -3491,6 +3539,9 @@ server.on("upgrade", async (request, socket, head) => {
     id = null;
   }
   if (!id || !ID_RE.test(id)) {
+    // answer the handshake instead of dropping it silently: a malformed path is
+    // the caller's mistake, and a 400 is far easier to see in a log than a reset
+    socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     socket.destroy();
     return;
   }
@@ -3508,6 +3559,24 @@ server.on("upgrade", async (request, socket, head) => {
     return;
   }
   live.handleUpgrade(request, socket, head, (ws) => live.emit("connection", ws, request, id));
+}
+
+/*
+ * Same guard as the request path: an upgrade listener that returns a rejected
+ * promise would otherwise crash the process. Answer the handshake and close.
+ */
+server.on("upgrade", (request, socket, head) => {
+  handleUpgrade(request, socket, head).catch((error) => {
+    log("upgrade handler crashed", request.url, error?.stack || error?.message);
+    try {
+      if (!socket.destroyed) {
+        socket.write("HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        socket.destroy();
+      }
+    } catch {
+      /* the socket is already gone */
+    }
+  });
 });
 
 /* ----------------------------------------------------- build-time precompress */

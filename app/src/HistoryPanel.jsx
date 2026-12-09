@@ -108,7 +108,7 @@ function IconArrow() {
  * The parent owns the restore request (it applies the scene to the canvas), so
  * this component only reports the chosen version through onRestore.
  */
-export default function HistoryPanel({ open, boardId, onClose, onRestore, onRestoreStart }) {
+export default function HistoryPanel({ open, boardId, onClose, onRestore, onRestoreStart, onRestoreFailed }) {
   const [list, setList] = useState({ phase: "idle", error: null, changes: [], daily: [], every: 0, days: 0 });
   const [selected, setSelected] = useState(null);
   const [preview, setPreview] = useState({ phase: "idle", svg: null, count: 0, error: null });
@@ -293,6 +293,9 @@ export default function HistoryPanel({ open, boardId, onClose, onRestore, onRest
       setSelected(null);
       await load();
     } catch (error) {
+      // the editor got the same failure: it must hand back the save the attempt
+      // dropped instead of leaving its pill stuck on "saving"
+      onRestoreFailed?.();
       setConfirming(false);
       setNotice({ kind: "bad", text: error.message || "กู้คืนไม่สำเร็จ" });
     } finally {
