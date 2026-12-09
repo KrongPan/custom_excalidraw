@@ -18,7 +18,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -55,6 +55,19 @@ function listen(server) {
 }
 
 async function portFree(port) {
+  // On macOS a wildcard listener does not stop a bind to 127.0.0.1, so a
+  // successful bind is not proof the port is free: ask it with a connection.
+  const taken = await new Promise((ok) => {
+    const socket = connect({ host: "127.0.0.1", port });
+    const done = (value) => {
+      socket.destroy();
+      ok(value);
+    };
+    socket.setTimeout(250, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+  if (taken) return false;
   const probe = createServer();
   try {
     await new Promise((ok, no) => {
