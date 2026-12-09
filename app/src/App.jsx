@@ -42,6 +42,17 @@ import {
   splitGridCell,
 } from "./table.js";
 import { applyCardinalityToElements, connectGrids, describeRelation, syncRelations } from "./relations.js";
+import {
+  ackSave,
+  createSaveBook,
+  failSave,
+  isSaveInFlight,
+  isSaving,
+  markSaveSent,
+  resetSaveBook,
+  restoreAfterFailure,
+  snapshotForRestore,
+} from "./saveQueue.js";
 
 const SAVE_DELAY = 900; // http fallback (no websocket)
 const LIVE_DELAY = 300; // websocket push while several people edit
@@ -350,7 +361,15 @@ function readRoomParam() {
 
 function readBoardId() {
   const match = window.location.pathname.match(/^\/b\/([^/]+)\/?$/);
-  return match ? decodeURIComponent(match[1]) : null;
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    // a hand-edited or truncated link (`/b/%E0%A4`) is not a board id: let the
+    // boot path show its "cannot open board" page instead of throwing here,
+    // outside every error boundary
+    return null;
+  }
 }
 
 function guestName() {
@@ -576,9 +595,10 @@ export default function App() {
   const sidRef = useRef("");
   if (!sidRef.current) sidRef.current = tabSid();
   const meRef = useRef(null);
-  const pendingRef = useRef(null);
-  const lastSavedRef = useRef(null);
-  const lastSentRef = useRef(null);
+  // pending / saved / in-flight save bodies and the ids their acks carry
+  const saveRef = useRef(createSaveBook());
+  // the save state a history restore found, restored if the restore fails
+  const restoreSnapshotRef = useRef(null);
   // The scene the canvas held right before a restore: the onChange Excalidraw
   // fires when updateScene commits still carries it, and saving that echo would
   // write the replaced board back over the restore.
@@ -637,7 +657,12 @@ export default function App() {
         return;
       }
 
-      if (!boardId) throw new Error("ไม่มีรหัสกระดานใน URL");
+      if (!boardId) {
+        // a /b/ path that cannot be decoded is an invalid link, not a missing id
+        throw new Error(
+          /^\/b\//.test(window.location.pathname) ? "ลิงก์กระดานไม่ถูกต้อง" : "ไม่มีรหัสกระดานใน URL",
+        );
+      }
 
       // scene + sidecar together; a missing/broken sidecar must never block the
       // editor, so the meta request resolves to null instead of rejecting
@@ -654,7 +679,7 @@ export default function App() {
       const loadedRoom = typeof meta?.roomId === "string" && ROOM_ID_RE.test(meta.roomId) ? meta.roomId : "";
       setRoomId(loadedRoom);
       armedAtRef.current = Date.now() + ARM_DELAY;
-      lastSavedRef.current = payloadFor(data.elements || [], data.appState || {}, data.files || {});
+      saveRef.current.lastSaved = payloadFor(data.elements || [], data.appState || {}, data.files || {});
       setSaveState({ kind: "saved", at: Date.now() });
       setTitle(loadedTitle);
       // a board that stored a theme keeps it; one that never did follows the
@@ -910,7 +935,8 @@ export default function App() {
   /* ---------------------------------------------------------------- saving */
 
   const saveOverHttp = useCallback(async () => {
-    const body = pendingRef.current;
+    const book = saveRef.current;
+    const body = book.pending;
     if (!body || !boardId || goneRef.current) return;
     try {
       const res = await fetch(`/api/boards/${encodeURIComponent(boardId)}`, {
@@ -920,9 +946,13 @@ export default function App() {
         signal: AbortSignal.timeout(FETCH_TIMEOUT),
       });
       if (!res.ok) throw new Error(await res.text());
-      lastSavedRef.current = body;
-      if (pendingRef.current === body) pendingRef.current = null;
-      setSaveState({ kind: "saved", at: Date.now() });
+      book.lastSaved = body;
+      // only the save this request carried is settled; an edit queued while it
+      // was in flight is still owed and must leave the pill on "saving"
+      if (book.pending === body) book.pending = null;
+      setSaveState((state) =>
+        isSaving(book) ? (state.kind === "saving" ? state : { kind: "saving", at: state.at }) : { kind: "saved", at: Date.now() },
+      );
     } catch (error) {
       console.error("[save]", error);
       setSaveState({ kind: "error", at: Date.now() });
@@ -930,15 +960,18 @@ export default function App() {
   }, [boardId, actorHeaders]);
 
   const flush = useCallback(() => {
+    const book = saveRef.current;
     const ws = wsRef.current;
-    const body = pendingRef.current;
+    const body = book.pending;
     if (!body || goneRef.current) return;
+    // this exact body already left the tab: its ack is the one that settles it
+    if (isSaveInFlight(book, body)) return;
     // A restore replaces the board as a whole: whatever timer was armed with the
     // board it replaced must not write that board back over it.
     if (staleSceneRef.current && Date.now() < staleUntilRef.current) {
       try {
         if (sceneKey(JSON.parse(body).elements) === staleSceneRef.current) {
-          pendingRef.current = null;
+          book.pending = null;
           return;
         }
       } catch {
@@ -946,9 +979,15 @@ export default function App() {
       }
     }
     if (ws && ws.readyState === 1) {
-      lastSentRef.current = body;
-      ws.send(JSON.stringify({ type: "update", scene: JSON.parse(body) }));
-      return;
+      const saveId = markSaveSent(book, body);
+      try {
+        ws.send(JSON.stringify({ type: "update", saveId, scene: JSON.parse(body) }));
+        return;
+      } catch {
+        // the socket died between the check and the send: this save is not in
+        // flight after all, and the HTTP path owns it now
+        failSave(book, saveId);
+      }
     }
     void saveOverHttp();
   }, [saveOverHttp]);
@@ -962,31 +1001,42 @@ export default function App() {
       // the toggle settled) is stamped with the choice this tab is showing, so a
       // board can only ever be saved in the theme its reader picked
       const body = payloadFor(elements, { ...appState, theme: themeRef.current }, files);
+      const book = saveRef.current;
       if (staleSceneRef.current && Date.now() < staleUntilRef.current && sceneKey(elements) === staleSceneRef.current) {
-        pendingRef.current = null;
+        book.pending = null;
         return;
       }
       // Excalidraw fires onChange for cursor and selection movement too; without
       // this an identical body would re-arm the debounce forever and the save
       // would never actually happen.
-      if (body === pendingRef.current) return;
-      if (body === lastSavedRef.current || body === lastSentRef.current) {
-        if (body === lastSavedRef.current) {
-          pendingRef.current = null;
-          // an undone edit can land back on exactly what is on disk
-          setSaveState((state) => (state.kind === "saving" ? { kind: "saved", at: state.at || Date.now() } : state));
-        }
+      if (body === book.pending) return;
+      if (body === book.lastSaved) {
+        book.pending = null;
+        // an undone edit can land back on exactly what is on disk
+        setSaveState((state) => (state.kind === "saving" ? { kind: "saved", at: state.at || Date.now() } : state));
+        return;
+      }
+      if (isSaveInFlight(book, body)) {
+        // an edit that came back to a body already on the wire is covered by
+        // that save: replace whatever newer body was pending, or it would be
+        // written even though the canvas no longer shows it
+        book.pending = body;
+        window.clearTimeout(timerRef.current);
         return;
       }
       // Same picture, only books bumped: writing it would push the peer to bump
       // theirs and the two boards would trade the file forever.
-      if (lastSavedRef.current && stableOf(body) === stableOf(lastSavedRef.current)) {
-        pendingRef.current = null;
-        lastSavedRef.current = body;
+      if (book.lastSaved && stableOf(body) === stableOf(book.lastSaved)) {
+        book.pending = null;
+        book.lastSaved = body;
+        // an ack still in flight carries the same picture and would only undo
+        // this adoption; forget it together with the rest of the queue
+        book.inFlight.clear();
+        book.lastSent = null;
         setSaveState((state) => (state.kind === "saved" ? state : { kind: "saved", at: state.at || Date.now() }));
         return;
       }
-      pendingRef.current = body;
+      book.pending = body;
       setSaveState((state) => (state.kind === "saving" ? state : { kind: "saving", at: state.at }));
       window.clearTimeout(timerRef.current);
       const ws = wsRef.current;
@@ -1031,11 +1081,14 @@ export default function App() {
 
   /** A failed save leaves the pill clickable: send the current scene again. */
   // Nothing can be in flight here, so a pill stuck on "saving" would be wrong:
-  // that happens when a dropped queue entry takes its timer with it.
+  // that happens when a dropped queue entry takes its timer with it. `lastSent`
+  // and the in-flight map are cleared by every ack, so this can finally fire
+  // after the first save too (they used to stay set for the life of the tab).
   useEffect(() => {
     if (saveState.kind !== "saving") return undefined;
+    const book = saveRef.current;
     const timer = window.setTimeout(() => {
-      if (!pendingRef.current && !lastSentRef.current) {
+      if (!isSaving(book)) {
         setSaveState((state) => (state.kind === "saving" ? { kind: "saved", at: state.at || Date.now() } : state));
       }
     }, 4000);
@@ -1046,8 +1099,10 @@ export default function App() {
     if (saveState.kind === "saving") return;
     const api = apiRef.current;
     if (!api || goneRef.current) return;
-    lastSentRef.current = null;
-    pendingRef.current = null;
+    const book = saveRef.current;
+    book.inFlight.clear();
+    book.lastSent = null;
+    book.pending = null;
     queueSave(api.getSceneElements(), api.getAppState(), api.getFiles());
   }, [queueSave, saveState.kind]);
 
@@ -1067,9 +1122,40 @@ export default function App() {
   const beginRestore = useCallback(() => {
     const api = apiRef.current;
     if (!api) return;
+    // a restore that never lands must give back exactly this: the save it found
+    // owed, and the guard of any restore that was already in progress
+    restoreSnapshotRef.current = {
+      save: snapshotForRestore(saveRef.current),
+      staleScene: staleSceneRef.current,
+      staleUntil: staleUntilRef.current,
+    };
     staleSceneRef.current = sceneKey(api.getSceneElementsIncludingDeleted?.() ?? api.getSceneElements());
     staleUntilRef.current = Date.now() + 3000;
   }, []);
+
+  /* The restore request failed, so the board on disk was never replaced. Put
+     back the save its staleness guard made the editor drop, drop the guard
+     itself, and show the error instead of a pill stuck on "saving" forever. */
+  const restoreFailed = useCallback(() => {
+    const snapshot = restoreSnapshotRef.current;
+    // no attempt is open: a later failure (reloading the history list) must not
+    // roll back a restore that already landed
+    if (!snapshot) return;
+    restoreSnapshotRef.current = null;
+    staleSceneRef.current = snapshot?.staleScene ?? null;
+    staleUntilRef.current = snapshot?.staleUntil ?? 0;
+    const book = saveRef.current;
+    const result = restoreAfterFailure(book, snapshot?.save);
+    window.clearTimeout(timerRef.current);
+    if (result.pending) {
+      // the restored pending save is owed again; send it like any other edit
+      timerRef.current = window.setTimeout(flush, LIVE_DELAY);
+    }
+    setSaveState((state) =>
+      result.stillSaving ? { kind: "saving", at: state.at || Date.now() } : { kind: "error", at: Date.now() },
+    );
+    setToast({ text: "กู้คืนไม่สำเร็จ", at: Date.now() });
+  }, [flush]);
 
   /* The server already wrote the restored scene, so the canvas adopts it and
      treats it as saved: queueing a write here would race the restored version
@@ -1078,12 +1164,14 @@ export default function App() {
     (restored) => {
       window.clearTimeout(timerRef.current);
       timerRef.current = 0;
-      pendingRef.current = null;
-      lastSentRef.current = null;
       remoteRef.current = null;
       const api = apiRef.current;
       const elements = Array.isArray(restored?.elements) ? restored.elements : [];
-      if (!api || goneRef.current) return;
+      if (!api || goneRef.current) {
+        restoreSnapshotRef.current = null;
+        resetSaveBook(saveRef.current);
+        return;
+      }
       const incomingFiles = restored?.files && typeof restored.files === "object" ? restored.files : {};
       const knownFiles = api.getFiles() || {};
       const missingFiles = Object.values(incomingFiles).filter(
@@ -1107,9 +1195,8 @@ export default function App() {
       api.updateScene({ elements, captureUpdate: "NEVER" });
       const body = payloadFor(api.getSceneElements(), api.getAppState(), api.getFiles());
       window.clearTimeout(timerRef.current);
-      pendingRef.current = null;
-      lastSavedRef.current = body;
-      lastSentRef.current = body;
+      resetSaveBook(saveRef.current, body);
+      restoreSnapshotRef.current = null;
       setSaveState({ kind: "saved", at: Date.now() });
       setToast({ text: "กู้คืนแล้ว", at: Date.now() });
     },
@@ -1260,7 +1347,7 @@ export default function App() {
         // already holds: identical body, nothing to write, and the pill must not
         // pretend otherwise.
         const early = payloadFor(elements, appState, files);
-        if (early === lastSavedRef.current || early === lastSentRef.current) return;
+        if (early === saveRef.current.lastSaved || isSaveInFlight(saveRef.current, early)) return;
         // An edit can also land before the board is armed. Dropping it left the
         // canvas changed while the pill said "saved"; keep the newest and replay
         // it once arming is done.
@@ -1513,9 +1600,8 @@ export default function App() {
       api.updateScene({ elements: remote.elements || [] });
       const restoredBody = payloadFor(api.getSceneElements(), api.getAppState(), api.getFiles());
       window.clearTimeout(timerRef.current);
-      pendingRef.current = null;
-      lastSavedRef.current = restoredBody;
-      lastSentRef.current = restoredBody;
+      resetSaveBook(saveRef.current, restoredBody);
+      restoreSnapshotRef.current = null;
       setSaveState((state) => (state.kind === "saving" ? { kind: "saved", at: Date.now() } : state));
       return;
     }
@@ -1526,26 +1612,26 @@ export default function App() {
 
     const full = api.getSceneElements();
     const body = payloadFor(full, api.getAppState(), api.getFiles());
+    const book = saveRef.current;
     window.clearTimeout(timerRef.current);
-    pendingRef.current = null;
+    book.pending = null;
     // a queued write was just dropped; if what we now hold is what the file says,
     // say so instead of leaving the pill claiming a save that will never happen
-    if (body === lastSavedRef.current || (lastSavedRef.current && stableOf(body) === stableOf(lastSavedRef.current))) {
+    if (body === book.lastSaved || (book.lastSaved && stableOf(body) === stableOf(book.lastSaved))) {
       setSaveState((state) => (state.kind === "saving" ? { kind: "saved", at: Date.now() } : state));
     }
 
     if (merged.extra) {
       // the file on disk is the sender's scene, which lacks what we drew while
       // their update was in flight: publish ours on top of it
-      lastSavedRef.current = payloadFor(remote.elements || [], api.getAppState(), api.getFiles());
-      lastSentRef.current = null;
+      book.lastSaved = payloadFor(remote.elements || [], api.getAppState(), api.getFiles());
+      book.lastSent = null;
       queueSave(full, api.getAppState(), api.getFiles());
     } else {
       // nothing of ours is missing over there; treat the applied scene as saved
       // instead of bouncing it back. Excalidraw normalises elements as it
       // applies them, so both sides would otherwise look dirty forever.
-      lastSavedRef.current = body;
-      lastSentRef.current = body;
+      book.lastSaved = body;
       // the queued save was dropped just above: the pill must not stay "saving"
       setSaveState((state) => (state.kind === "saving" ? { kind: "saved", at: Date.now() } : state));
     }
@@ -1636,19 +1722,31 @@ export default function App() {
         } else if (message.type === "update") {
           applyRemote(message.scene, { restore: Boolean(message.restore) });
         } else if (message.type === "saved") {
-          if (lastSentRef.current) lastSavedRef.current = lastSentRef.current;
-          pendingRef.current = null;
-          setSaveState({ kind: "saved", at: Date.now() });
+          // settle exactly the save this acknowledges: an edit queued while it
+          // was in flight is still owed and must go out now, not be reported saved
+          const result = ackSave(saveRef.current, Number.isSafeInteger(message.saveId) ? message.saveId : null);
+          if (!result.settled) return;
+          window.clearTimeout(timerRef.current);
+          if (result.pending) {
+            if (document.visibilityState === "hidden") void flush();
+            else timerRef.current = window.setTimeout(flush, LIVE_DELAY);
+          }
+          setSaveState((state) =>
+            result.pending || result.stillSaving
+              ? { kind: "saving", at: state.at || Date.now() }
+              : { kind: "saved", at: Date.now() },
+          );
         } else if (message.type === "save-failed") {
           // keep nothing "in flight" so the retry can send the same scene again
-          lastSentRef.current = null;
+          failSave(saveRef.current, Number.isSafeInteger(message.saveId) ? message.saveId : null);
+          window.clearTimeout(timerRef.current);
           setSaveState({ kind: "error", at: Date.now() });
         } else if (message.type === "deleted") {
           // do not let a pending flush PUT the file straight back
           goneRef.current = true;
           window.clearTimeout(timerRef.current);
           window.clearTimeout(remoteTimerRef.current);
-          pendingRef.current = null;
+          resetSaveBook(saveRef.current);
           setFatal("กระดานนี้ถูกลบไปแล้ว");
         } else if (message.type === "meta") {
           // someone else renamed the board: the tab title follows it
@@ -1666,7 +1764,7 @@ export default function App() {
         collabRef.current.clear();
         flushCollaborators();
         // whatever the socket did not confirm still has to reach the server
-        if (pendingRef.current) void saveOverHttp();
+        if (saveRef.current.pending) void saveOverHttp();
         // 4001 = another page carrying this tab's session id took the slot over
         // (a reload whose old page was still alive); reconnecting would fight it
         if (event?.code === 4001) return;
@@ -3026,6 +3124,7 @@ export default function App() {
         onClose={() => setHistoryOpen(false)}
         onRestore={applyRestored}
         onRestoreStart={beginRestore}
+        onRestoreFailed={restoreFailed}
       />
 
       {toast ? (
