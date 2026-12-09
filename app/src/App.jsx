@@ -867,6 +867,69 @@ export default function App() {
     };
   }, [phase]);
 
+  /* The minimap hangs off the bottom-left corner, right above whatever chrome
+     Excalidraw docks there, and that chrome is not the same shape at every
+     width: the desktop footer is a 33 px zoom/undo row, while a phone gets
+     Excalidraw's own full-width bottom bar (about 91 px, shape actions
+     included). No single offset can clear both, so read the real top edge of
+     whichever one is docked and publish the distance as --minimap-bottom. */
+  useEffect(() => {
+    if (phase !== "ready") return undefined;
+    const CHROME = ".layer-ui__wrapper__footer, .App-bottom-bar";
+    const CLEARANCE = 9;
+    const startedAt = performance.now();
+    const watched = new Set();
+    let frame = 0;
+    let timer = 0;
+    let stopped = false;
+
+    /* Finish 9 px above the highest docked row of the bottom chrome. */
+    const sync = () => {
+      frame = 0;
+      const host = canvasRef.current;
+      if (!host) return;
+      const tops = [...host.querySelectorAll(CHROME)]
+        .map((el) => el.getBoundingClientRect())
+        .filter((rect) => rect.width > 0 && rect.height > 0)
+        .map((rect) => rect.top);
+      if (!tops.length) return;
+      // floor, so a fractional footer edge can only add breathing room
+      const offset = Math.floor(host.getBoundingClientRect().bottom - Math.min(...tops) + CLEARANCE);
+      host.style.setProperty("--minimap-bottom", `${Math.max(offset, 0)}px`);
+    };
+    let observer = null;
+    const watch = () => {
+      if (!canvasRef.current || !observer) return;
+      for (const el of canvasRef.current.querySelectorAll(CHROME)) {
+        if (watched.has(el)) continue;
+        watched.add(el);
+        observer.observe(el);
+      }
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(() => { watch(); sync(); });
+    };
+    observer = new ResizeObserver(schedule);
+    /* Excalidraw finishes its own mobile layout a beat after the first render,
+       and crossing the breakpoint swaps the footer for the bottom bar, so look
+       again for a moment instead of trusting the first query. */
+    const look = () => {
+      watch();
+      sync();
+      if (!stopped && performance.now() - startedAt < 6000) timer = window.setTimeout(look, 250);
+    };
+    look();
+    window.addEventListener("resize", schedule);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+      canvasRef.current?.style.removeProperty("--minimap-bottom");
+    };
+  }, [phase, phone]);
+
   /* The avatar stack lives in Excalidraw's own top-right menu row, immediately
      left of the Library button. That row is unmounted on phones, so the stack
      falls back to the pinned corner pill there. */

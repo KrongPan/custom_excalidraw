@@ -929,11 +929,14 @@ code {
 }
 
 /* Minimap: a live miniature of the board, in the bottom-left corner above the
-   zoom footer. It mirrors the .panel surface so it reads as board chrome. */
+   bottom chrome (the zoom footer, or Excalidraw's phone bottom bar). It mirrors
+   the .panel surface so it reads as board chrome. */
 .minimap {
   position: absolute;
   left: 14px;
-  bottom: 54px;
+  /* measured from Excalidraw's own bottom chrome in App.jsx: 54 px above the
+     desktop zoom footer, higher when a phone docks its bottom bar */
+  bottom: var(--minimap-bottom, 54px);
   width: 214px;
   z-index: 5;
   border: 1px solid var(--line);
@@ -1003,7 +1006,7 @@ code {
 .minimap-pill {
   position: absolute;
   left: 14px;
-  bottom: 54px;
+  bottom: var(--minimap-bottom, 54px);
   z-index: 45;
   display: inline-flex;
   align-items: center;
@@ -1030,7 +1033,8 @@ code {
   outline-offset: 2px;
 }
 
-/* phones: keep the card small and clear of the zoom footer */
+/* phones: keep the card small; its bottom offset comes from Excalidraw's
+   mobile bottom bar (see --minimap-bottom) */
 @media (max-width: 560px) {
   /* The phone row is Excalidraw's own: 0.18 next docks the drawing tools to the
      bottom of the screen and the row is full at 393 px, so there is no room for
@@ -1052,13 +1056,11 @@ code {
   }
   .minimap-pill {
     left: 8px;
-    bottom: 48px;
     height: 30px;
     font-size: 11.5px;
   }
   .minimap {
     left: 8px;
-    bottom: 48px;
     width: 148px;
     border-radius: var(--radius);
   }

@@ -41,6 +41,31 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/* The minimap hangs over the bottom-left corner, and the chrome Excalidraw
+   docks there changes with the width: a zoom/undo footer on desktop, a
+   full-width bottom bar on a phone. Either way its top edge has to stay below
+   the minimap card (the card reads that edge as --minimap-bottom). */
+async function minimapClearance() {
+  return cdp.evaluate(`(() => {
+    const card = document.querySelector(".minimap, .minimap-pill");
+    const chrome = [".layer-ui__wrapper__footer", ".App-bottom-bar"]
+      .map((selector) => document.querySelector(selector))
+      .filter((el) => el && el.getBoundingClientRect().height > 0);
+    if (!card || !chrome.length) return { card: Boolean(card), chrome: chrome.length };
+    const c = card.getBoundingClientRect();
+    const top = Math.min(...chrome.map((el) => el.getBoundingClientRect().top));
+    const host = document.querySelector(".canvas");
+    return {
+      card: true,
+      chrome: chrome.length,
+      bottom: +c.bottom.toFixed(1),
+      top: +top.toFixed(1),
+      gap: +(top - c.bottom).toFixed(1),
+      offset: host ? getComputedStyle(host).getPropertyValue("--minimap-bottom").trim() : "",
+    };
+  })()`);
+}
+
 async function freePort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -621,6 +646,13 @@ async function openEditor(boardId = BOARD) {
       "the tool row sits centred above the canvas",
       toolsBefore.centred !== null && Math.abs(toolsBefore.centred) <= 2,
       JSON.stringify({ left: toolsBefore.left, width: toolsBefore.width, centred: toolsBefore.centred }),
+    );
+
+    const desktopMinimap = await minimapClearance();
+    check(
+      "the minimap clears the zoom/undo footer",
+      desktopMinimap.card && desktopMinimap.gap >= 4,
+      JSON.stringify(desktopMinimap),
     );
 
     // The row used to follow the pointer from its grip or any blank part of the
@@ -1914,6 +1946,12 @@ async function openEditor(boardId = BOARD) {
         mobileTools.bottom <= mobileTools.vh + 1 && mobileTools.bottom >= mobileTools.vh - 90 &&
         mobileTools.top > 44 && mobileTools.overflow <= 1,
       JSON.stringify(mobileTools),
+    );
+    const phoneMinimap = await minimapClearance();
+    check(
+      "the minimap clears the phone bottom bar",
+      phoneMinimap.card && phoneMinimap.gap >= 4,
+      JSON.stringify(phoneMinimap),
     );
     const mobilePresence = await cdp.evaluate(`(() => {
       const p = document.querySelector(".presence");
