@@ -8,6 +8,7 @@ import { LANG_CODE } from "./i18n.js";
 import TableBuilder from "./TableBuilder.jsx";
 import ErBuilder from "./ErBuilder.jsx";
 import HistoryPanel from "./HistoryPanel.jsx";
+import { VOLATILE_KEYS, fresher, mergeElements } from "./sceneMerge.js";
 import {
   buildClass,
   classRowAt,
@@ -243,7 +244,6 @@ function avatarInk(hex) {
  * rewrites them — including when it merely applies what a peer sent — so two
  * boards can look identical yet keep writing each other's bytes forever.
  */
-const VOLATILE_KEYS = ["version", "versionNonce", "updated"];
 let stableCache = { body: "", stable: "" };
 function stableOf(body) {
   if (!body) return "";
@@ -289,52 +289,6 @@ function payloadFor(elements, appState, files) {
     appState: picked,
     files: files || {},
   });
-}
-
-/**
- * Is `a` a newer revision of the same element than `b`?
- * Excalidraw bumps `version` on every edit and `versionNonce` breaks ties.
- */
-function fresher(a, b) {
-  const av = a?.version ?? 0;
-  const bv = b?.version ?? 0;
-  if (av !== bv) return av > bv;
-  return ((a?.versionNonce ?? 0) >>> 0) > ((b?.versionNonce ?? 0) >>> 0);
-}
-
-/**
- * Merge two versions of the same board, element by element, so simultaneous
- * edits do not cancel each other out. Returns the merged list plus whether the
- * incoming scene actually changed anything.
- *
- * The local order is kept as the drawing order: reordering on every remote
- * update made both sides look different from each other and they would bounce
- * the same scene back and forth forever.
- */
-function mergeElements(local, remote) {
-  const byId = new Map(local.map((el) => [el.id, el]));
-  const remoteIds = new Set(remote.map((el) => el.id));
-  let changed = false;
-
-  for (const el of remote) {
-    const mine = byId.get(el.id);
-    if (!mine || fresher(el, mine)) {
-      byId.set(el.id, el);
-      changed = true;
-    }
-  }
-
-  // do we hold anything the sender does not? then our copy has to be published,
-  // otherwise the next reload loses it
-  const extra = local.some((el) => !remoteIds.has(el.id));
-  if (!changed) return { elements: local, changed: false, extra };
-
-  const merged = local.map((el) => byId.get(el.id));
-  const placed = new Set(merged.map((el) => el.id));
-  for (const el of remote) {
-    if (!placed.has(el.id)) merged.push(byId.get(el.id));
-  }
-  return { elements: merged, changed: true, extra };
 }
 
 /* The catalogue's room palette, by name: the badge next to the back button uses
@@ -597,6 +551,12 @@ export default function App() {
   const meRef = useRef(null);
   // pending / saved / in-flight save bodies and the ids their acks carry
   const saveRef = useRef(createSaveBook());
+  // the board generation this tab has seen; a restore bumps it so saves and
+  // frames composed before it can be refused instead of undoing the restore
+  const boardEpochRef = useRef(0);
+  // applyRemote is defined after the HTTP save path; this lets that path adopt
+  // the authoritative scene the server sends back without a circular dependency
+  const applyRemoteRef = useRef(null);
   // the save state a history restore found, restored if the restore fails
   const restoreSnapshotRef = useRef(null);
   // The scene the canvas held right before a restore: the onChange Excalidraw
@@ -941,12 +901,51 @@ export default function App() {
     try {
       const res = await fetch(`/api/boards/${encodeURIComponent(boardId)}`, {
         method: "PUT",
-        headers: { "content-type": "application/json", ...actorHeaders() },
+        headers: {
+          "content-type": "application/json",
+          "x-board-epoch": String(boardEpochRef.current),
+          ...actorHeaders(),
+        },
         body,
         signal: AbortSignal.timeout(FETCH_TIMEOUT),
       });
+      if (res.status === 409) {
+        // a history restore happened while this save was on the wire: the
+        // server refused it, and this tab adopts the board that replaced ours
+        let payload = null;
+        try {
+          payload = await res.json();
+        } catch {
+          /* no body: the next GET still shows the restored board */
+        }
+        if (Number.isSafeInteger(payload?.epoch)) boardEpochRef.current = payload.epoch;
+        if (payload?.scene?.elements) applyRemoteRef.current?.(payload.scene, { restore: true });
+        else setSaveState({ kind: "error", at: Date.now() });
+        return;
+      }
+      if (res.status === 404 || res.status === 410) {
+        // somebody deleted the board while this tab was saving: do not keep
+        // retrying a PUT that the server will refuse every time
+        goneRef.current = true;
+        resetSaveBook(saveRef.current);
+        setFatal("กระดานนี้ถูกลบไปแล้ว");
+        return;
+      }
       if (!res.ok) throw new Error(await res.text());
-      book.lastSaved = body;
+      // the server merges element-by-element, so its scene may contain newer
+      // elements this tab did not have; adopt them rather than staying stale
+      let saved = null;
+      try {
+        saved = await res.json();
+      } catch {
+        /* an older server answered without a body */
+      }
+      if (saved?.scene?.elements) {
+        if (Number.isSafeInteger(saved.epoch)) boardEpochRef.current = saved.epoch;
+        applyRemoteRef.current?.(saved.scene);
+      } else {
+        book.lastSaved = body;
+      }
       // only the save this request carried is settled; an edit queued while it
       // was in flight is still owed and must leave the pill on "saving"
       if (book.pending === body) book.pending = null;
@@ -981,7 +980,9 @@ export default function App() {
     if (ws && ws.readyState === 1) {
       const saveId = markSaveSent(book, body);
       try {
-        ws.send(JSON.stringify({ type: "update", saveId, scene: JSON.parse(body) }));
+        ws.send(
+          JSON.stringify({ type: "update", saveId, epoch: boardEpochRef.current, scene: JSON.parse(body) }),
+        );
         return;
       } catch {
         // the socket died between the check and the send: this save is not in
@@ -1593,6 +1594,27 @@ export default function App() {
       }
     }
 
+    // A patch carries only elements this tab was missing. It is added to the
+    // canvas without touching the save queue: the write it corrects has
+    // already settled, and a newer local edit may still be pending.
+    if (options.patch) {
+      const book = saveRef.current;
+      const wasSaving = isSaving(book);
+      const local = api.getSceneElements();
+      const merged = mergeElements(local, remote.elements || []);
+      if (merged.changed) api.updateScene({ elements: merged.elements });
+      const full = api.getSceneElements();
+      // no local edit was owed when this correction arrived: adopt Excalidraw's
+      // normalised version as saved, and drop the echo its onChange just queued
+      if (!wasSaving) {
+        window.clearTimeout(timerRef.current);
+        book.pending = null;
+        book.lastSaved = payloadFor(full, api.getAppState(), api.getFiles());
+        setSaveState({ kind: "saved", at: Date.now() });
+      }
+      return;
+    }
+
     // A restore is authoritative: the version it installed is the whole board,
     // so local elements it does not contain must be dropped instead of being
     // merged back (the merge below would treat them as this tab's own work).
@@ -1636,6 +1658,10 @@ export default function App() {
       setSaveState((state) => (state.kind === "saving" ? { kind: "saved", at: Date.now() } : state));
     }
   }, [forgetResizeDrag, queueSave]);
+
+  useEffect(() => {
+    applyRemoteRef.current = applyRemote;
+  }, [applyRemote]);
 
   useEffect(() => {
     // the socket introduces this tab by name, so it waits the one local request
@@ -1693,6 +1719,7 @@ export default function App() {
           return;
         }
         if (message.type === "welcome") {
+          if (Number.isSafeInteger(message.epoch)) boardEpochRef.current = message.epoch;
           meRef.current = message.you;
         } else if (message.type === "presence") {
           const list = Array.isArray(message.peers) ? message.peers : [];
@@ -1720,7 +1747,8 @@ export default function App() {
           });
           flushCollaborators();
         } else if (message.type === "update") {
-          applyRemote(message.scene, { restore: Boolean(message.restore) });
+          if (Number.isSafeInteger(message.epoch)) boardEpochRef.current = message.epoch;
+          applyRemote(message.scene, { restore: Boolean(message.restore), patch: Boolean(message.patch) });
         } else if (message.type === "saved") {
           // settle exactly the save this acknowledges: an edit queued while it
           // was in flight is still owed and must go out now, not be reported saved

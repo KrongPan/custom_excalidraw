@@ -470,9 +470,17 @@ await step("a save still in a socket's debounce is written before the restore", 
     const contents = await Promise.all(
       list.changes.map((entry) => readSnapshot(a.base, id, "changes", entry.name)),
     );
+    // Saves merge element-by-element, so the snapshot written before a restore
+    // is the union of the debounced save and the board it landed on, not the
+    // sender's whole scene. What matters is that no element was lost.
+    const queuedIds = idsOf(queued);
+    const beforeIds = idsOf(BEFORE);
     assert.ok(
-      contents.some((scene) => JSON.stringify(scene) === JSON.stringify(queued)),
-      "the scene the queued save carried was not kept in changes",
+      contents.some((scene) => {
+        const ids = new Set(idsOf(scene));
+        return queuedIds.every((elementId) => ids.has(elementId)) && beforeIds.every((elementId) => ids.has(elementId));
+      }),
+      "the pre-restore scene did not keep both the queued save and the board it landed on",
     );
   } finally {
     client.ws.close();

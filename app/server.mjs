@@ -39,13 +39,14 @@ import { createServer } from "node:http";
 import { createReadStream, existsSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { copyFile, mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { brotliCompress, constants as zlib, gzip, gunzip } from "node:zlib";
 import { WebSocketServer } from "ws";
 import { createIdentity, decodeHeaderValue, isAnonymous } from "./identity.mjs";
+import { mergeScene } from "./src/sceneMerge.js";
 
 const PORT = Number(process.env.PORT || 5002);
 const DATA_DIR = resolve(process.env.DATA_DIR || "./gallery/scenes");
@@ -1005,8 +1006,33 @@ async function sweepAllSceneTemps(now = Date.now()) {
 
 async function writeAtomic(path, contents) {
   const tmp = `${path}.tmp-${process.pid}-${Date.now().toString(36)}`;
-  await writeFile(tmp, contents);
-  await rename(tmp, path);
+  // fsync the file before the rename: rename is atomic, but without this a
+  // power loss can leave the new name pointing at unwritten (empty) blocks.
+  const handle = await open(tmp, "w");
+  try {
+    await handle.writeFile(contents);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  try {
+    await rename(tmp, path);
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
+  }
+  // the directory entry is a second thing to make durable; not every platform
+  // lets you open a directory, so this is best effort and never fails a save.
+  try {
+    const dir = await open(dirname(path), "r");
+    try {
+      await dir.sync();
+    } finally {
+      await dir.close();
+    }
+  } catch {
+    /* platform without directory fsync */
+  }
 }
 
 /** Write a board: keep the old copy in history, then atomically replace the file. */
@@ -2799,6 +2825,9 @@ async function apiCreate(res, req) {
   if (!target.room && !AUTH_OFF) return fail(res, 400, 'expected "roomId" of a room you are in');
   const id = await uniqueId(wanted || `board-${new Date().toISOString().slice(0, 16).replace(/[:T-]/g, "")}`);
   const scene = emptyScene();
+  clearDeleted(id);
+  boardScenes.delete(id);
+  boardEpochs.delete(id);
   await mkdir(boardDir(id), { recursive: true });
   await writeAtomic(scenePath(id), `${JSON.stringify(scene, null, 2)}\n`);
   // the room is written before the actor: stampMetaActor merges into the sidecar
@@ -2831,6 +2860,64 @@ async function apiGet(res, req, id) {
   res.end(raw);
 }
 
+/*
+ * The authoritative scene of a live board, in memory. A save is a whole scene,
+ * but only one element may have changed: keeping the last merged scene here
+ * lets every later WS frame and HTTP PUT merge against something newer than
+ * the debounced file, so a stale sender cannot remove or revert newer elements.
+ */
+const boardScenes = new Map(); // boardId -> { scene, epoch }
+const boardEpochs = new Map(); // boardId -> restore generation, survives the cache
+const deletedBoards = new Map(); // boardId -> deletion time (short-lived tombstone)
+const DELETED_TTL_MS = 60_000;
+
+function deletedRecently(id) {
+  const at = deletedBoards.get(id);
+  if (!at) return false;
+  if (Date.now() - at < DELETED_TTL_MS) return true;
+  deletedBoards.delete(id);
+  return false;
+}
+
+function markDeleted(id) {
+  deletedBoards.set(id, Date.now());
+  boardScenes.delete(id);
+  boardEpochs.delete(id);
+}
+
+function clearDeleted(id) {
+  deletedBoards.delete(id);
+}
+
+async function loadBoardState(id) {
+  const cached = boardScenes.get(id);
+  if (cached) return cached;
+  let scene = null;
+  try {
+    const file = await sceneFile(id);
+    if (file) scene = JSON.parse(await readFile(file, "utf8"));
+  } catch {
+    scene = null;
+  }
+  if (scene?.type !== "excalidraw" || !Array.isArray(scene.elements)) scene = emptyScene();
+  const state = { scene, epoch: boardEpochs.get(id) || 0 };
+  boardScenes.set(id, state);
+  return state;
+}
+
+function boardEpochOf(id) {
+  return boardEpochs.get(id) || 0;
+}
+
+/** Merge and remember an incoming scene; caller holds the board lock. */
+async function acceptScene(id, incoming) {
+  const state = await loadBoardState(id);
+  const merged = mergeScene(state.scene, incoming);
+  state.scene = merged.scene;
+  boardScenes.set(id, state);
+  return { state, merged };
+}
+
 async function apiPut(res, req, id) {
   // the gate runs before the body is read: a stranger's multi-megabyte scene
   // must not even be parsed
@@ -2846,12 +2933,56 @@ async function apiPut(res, req, id) {
   if (scene?.type !== "excalidraw" || !Array.isArray(scene.elements)) {
     return fail(res, 400, 'expected a scene object with type "excalidraw" and an elements array');
   }
+  // An old client (or a test) may not know about epochs at all. A missing
+  // header means "unknown", not generation 0: treating it as 0 would answer
+  // 409 to every write made after a restore. Its scene still merges by
+  // element version, so leaving it out of the stale check is safe.
+  const headerEpoch = req.headers["x-board-epoch"];
+  const sentEpoch = Number(headerEpoch);
+  const epoch =
+    headerEpoch !== undefined && Number.isSafeInteger(sentEpoch) && sentEpoch >= 0 ? sentEpoch : null;
+
   // a tab left open on a board that somebody deleted must not bring it back:
-  // only POST /api/boards creates a board, a PUT writes an existing one
-  if (!(await boardExists(id))) return fail(res, 404, `board not found: ${id}`);
-  await withBoardLock(id, () => saveScene(id, scene, actorOfRequest(req)));
+  // only POST /api/boards creates a board, a PUT writes an existing one. The
+  // check runs under the lock too, so a PUT already waiting behind a delete
+  // cannot recreate the folder it was about to write.
+  const outcome = await withBoardLock(id, async () => {
+    if (deletedRecently(id) || !(await boardExists(id))) return { missing: true };
+    // A flat pre-folder scene carries no tombstones: the first save after the
+    // move is the one write allowed to replace it wholesale. Disjoint ids mean
+    // the client is replacing the old scene, not editing it, so keeping the old
+    // elements would leave zombies. Every later save merges normally.
+    const migrated = await migrateLegacy(id);
+    const state = await loadBoardState(id);
+    if (epoch !== null && epoch < state.epoch) return { stale: true, scene: state.scene, epoch: state.epoch };
+    if (
+      migrated &&
+      state.scene.elements.length &&
+      scene.elements.length &&
+      !scene.elements.some((el) => state.scene.elements.some((cur) => cur.id === el.id))
+    ) {
+      state.scene = { ...state.scene, elements: [] };
+    }
+    const { merged } = await acceptScene(id, scene);
+    await saveScene(id, merged.scene, actorOfRequest(req));
+    return { scene: merged.scene, epoch: state.epoch };
+  });
+  if (outcome.missing) return fail(res, 404, `board not found: ${id}`);
+  if (outcome.stale) {
+    return json(res, 409, {
+      error: "board was restored by a newer client; reload the scene",
+      epoch: outcome.epoch,
+      scene: outcome.scene,
+    });
+  }
   scheduleGalleryRebuild();
-  json(res, 200, { id, elements: scene.elements.length, savedAt: Date.now() });
+  json(res, 200, {
+    id,
+    elements: outcome.scene.elements.length,
+    savedAt: Date.now(),
+    scene: outcome.scene,
+    epoch: outcome.epoch,
+  });
 }
 
 async function apiDelete(res, req, id) {
@@ -2863,15 +2994,22 @@ async function apiDelete(res, req, id) {
   if (access.room && roomRole(access.room, req.user) !== "owner") {
     return fail(res, 403, "only a room owner can delete a board");
   }
+  // the marker goes down before the lock: a save already waiting for the lock
+  // re-checks it and fails instead of recreating the folder after the rm
+  markDeleted(id);
   countCache.delete(id);
-  // the folder owns the scene, its sidecar and its snapshots: deleting the
-  // board means deleting the folder, not just the file it happens to live in
-  await rm(boardDir(id), { recursive: true, force: true });
-  // legacy leftovers of a board that was never migrated
-  await unlink(legacyScenePath(id)).catch(() => {});
-  await unlink(legacyMetaPath(id)).catch(() => {});
-  await rm(legacyHistoryDir(id), { recursive: true, force: true }).catch(() => {});
-  await rmdir(join(DATA_DIR, ".history")).catch(() => {}); // only when empty
+  await withBoardLock(id, async () => {
+    dropQueuedPersist(id);
+    // the folder owns the scene, its sidecar and its snapshots: deleting the
+    // board means deleting the folder, not just the file it happens to live in
+    await rm(boardDir(id), { recursive: true, force: true });
+    // legacy leftovers of a board that was never migrated
+    await unlink(legacyScenePath(id)).catch(() => {});
+    await unlink(legacyMetaPath(id)).catch(() => {});
+    await rm(legacyHistoryDir(id), { recursive: true, force: true }).catch(() => {});
+    await rmdir(join(DATA_DIR, ".history")).catch(() => {}); // only when empty
+    boardScenes.delete(id);
+  });
   const peers = rooms.get(id);
   if (peers) {
     for (const socket of peers) {
@@ -3000,18 +3138,28 @@ async function apiHistoryRestore(res, req, id) {
     if (keepTheme) restored.appState.theme = keepTheme;
     else delete restored.appState.theme;
     scene = restored;
-    await withBoardLock(id, async () => {
+    const epoch = await withBoardLock(id, async () => {
+      if (deletedRecently(id) || !(await boardExists(id))) return null;
+      // a frame that slipped in between the flush and this lock is older than
+      // the snapshot being installed: drop it instead of writing it afterwards
+      dropQueuedPersist(id);
       await snapshotNow(id, actor);
+      // restores are intentional overwrites: every later frame from a tab that
+      // has not seen this epoch is refused instead of reverting the board
+      const next = boardEpochOf(id) + 1;
+      boardEpochs.set(id, next);
       await saveScene(id, scene, actor);
+      boardScenes.set(id, { scene, epoch: next });
+      return next;
     });
+    if (epoch === null) return fail(res, 404, `board not found: ${id}`);
+    // the frame a live edit produces, minus a sender: every tab applies it the
+    // usual way. `restore` marks it as authoritative (replace, do not merge back).
+    broadcast(id, { type: "update", scene, restore: true, epoch });
   } catch (error) {
     log("history restore failed", id, name, error?.message);
     return fail(res, 500, `could not restore history snapshot: ${name}`);
   }
-
-  // the frame a live edit produces, minus a sender: every tab applies it the
-  // usual way. `restore` marks it as authoritative (replace, do not merge back).
-  broadcast(id, { type: "update", scene, restore: true });
   scheduleGalleryRebuild();
   log("history restore", id, tier, name, `${scene.elements.length} element(s)`);
   json(res, 200, scene);
@@ -3071,35 +3219,56 @@ const presenceOf = (id) => ({
 const announce = (id) => broadcast(id, presenceOf(id));
 
 /** Debounced write: a burst of dragging becomes one snapshot on disk. */
-function queuePersist(id, scene, done, actor = null) {
+function queuePersist(id, scene, done, actor = null, epoch = boardEpochOf(id)) {
   let entry = saveQueue.get(id);
-  if (!entry) saveQueue.set(id, (entry = { scene: null, actor: null, timer: 0, waiters: [] }));
+  if (!entry) saveQueue.set(id, (entry = { scene: null, actor: null, epoch: 0, timer: 0, waiters: [] }));
   entry.scene = scene;
   entry.actor = actor;
+  entry.epoch = Math.max(entry.epoch || 0, epoch);
   entry.waiters.push(done);
   if (entry.timer) return;
   entry.timer = setTimeout(async () => {
     entry.timer = 0;
     const payload = entry.scene;
     const writer = entry.actor;
+    const atEpoch = entry.epoch;
     const waiters = entry.waiters.splice(0);
     entry.scene = null;
     entry.actor = null;
     if (!payload) return;
     try {
-      // deleting a board closes its room, but a frame already in flight would
-      // otherwise recreate the folder on disk
-      if (!(await boardExists(id))) {
-        for (const w of waiters) w(false);
-        return;
-      }
-      await withBoardLock(id, () => saveScene(id, payload, writer));
-      for (const w of waiters) w(true);
+      const written = await withBoardLock(id, async () => {
+        // deleting a board closes its room, but a frame already in flight would
+        // otherwise recreate the folder on disk
+        if (deletedRecently(id) || !(await boardExists(id))) return false;
+        // a restore bumped the epoch after this frame was accepted: it is older
+        // than the board now on disk and must not overwrite it
+        if (atEpoch < boardEpochOf(id)) return false;
+        // merge against the current authority once more: an HTTP PUT may have
+        // written a newer scene while this frame was sitting in the debounce
+        const { merged } = await acceptScene(id, payload);
+        await saveScene(id, merged.scene, writer);
+        return merged.scene;
+      });
+      for (const w of waiters) w(Boolean(written), written);
     } catch (error) {
       log("ws save failed", id, error?.message);
       for (const w of waiters) w(false);
     }
   }, 350);
+}
+
+/** Forget a queued write without writing it; its sender is told it failed. */
+function dropQueuedPersist(id) {
+  const entry = saveQueue.get(id);
+  if (!entry) return;
+  if (entry.timer) clearTimeout(entry.timer);
+  const waiters = entry.waiters.splice(0);
+  entry.timer = 0;
+  entry.scene = null;
+  entry.actor = null;
+  saveQueue.delete(id);
+  for (const w of waiters) w(false);
 }
 
 /**
@@ -3113,6 +3282,7 @@ async function flushQueuedPersist(id) {
   if (!entry || !entry.scene) return;
   const payload = entry.scene;
   const writer = entry.actor;
+  const atEpoch = entry.epoch;
   const waiters = entry.waiters.splice(0);
   entry.scene = null;
   entry.actor = null;
@@ -3120,8 +3290,14 @@ async function flushQueuedPersist(id) {
   entry.timer = 0;
   saveQueue.delete(id);
   try {
-    await withBoardLock(id, () => saveScene(id, payload, writer));
-    for (const w of waiters) w(true);
+    const written = await withBoardLock(id, async () => {
+      if (deletedRecently(id) || !(await boardExists(id))) return false;
+      if (atEpoch < boardEpochOf(id)) return false;
+      const { merged } = await acceptScene(id, payload);
+      await saveScene(id, merged.scene, writer);
+      return merged.scene;
+    });
+    for (const w of waiters) w(Boolean(written), written);
   } catch (error) {
     log("ws save failed", id, error?.message);
     for (const w of waiters) w(false);
@@ -3172,10 +3348,17 @@ live.on("connection", (ws, request, id) => {
   room.add(ws);
 
   const send = (message) => ws.readyState === 1 && ws.send(JSON.stringify(message));
-  send({ type: "welcome", board: id, you: { id: ws.peerId, name: ws.peerName, color: ws.peerColor } });
+  send({
+    type: "welcome",
+    board: id,
+    // the generation of the board this socket starts from; every send carries
+    // it back so a frame from before a history restore can be recognised
+    epoch: boardEpochOf(id),
+    you: { id: ws.peerId, name: ws.peerName, color: ws.peerColor },
+  });
   announce(id);
 
-  ws.on("message", (raw) => {
+  ws.on("message", async (raw) => {
     if (raw.length > MAX_BODY) return;
     let message;
     try {
@@ -3193,8 +3376,68 @@ live.on("connection", (ws, request, id) => {
       // uses it to settle only the write it actually sent, so an edit queued
       // while this one was in flight is not mistaken for saved.
       const saveId = Number.isSafeInteger(message.saveId) ? message.saveId : undefined;
-      queuePersist(id, scene, (ok) => send({ type: ok ? "saved" : "save-failed", saveId, at: Date.now() }), ws.actor);
-      broadcast(id, { type: "update", from: ws.peerId, scene }, ws);
+      const ack = (ok) => send({ type: ok ? "saved" : "save-failed", saveId, at: Date.now() });
+      const sentEpoch = Number(message.epoch);
+      const atEpoch = Number.isSafeInteger(sentEpoch) && sentEpoch >= 0 ? sentEpoch : 0;
+      let result;
+      try {
+        result = await withBoardLock(id, async () => {
+          // a frame for a board that was deleted must not recreate it
+          if (deletedRecently(id) || !(await boardExists(id))) return { gone: true };
+          const state = await loadBoardState(id);
+          if (atEpoch < state.epoch) {
+            // sent before the restore that is on the board now: replace the
+            // stale tab instead of letting its older full scene win
+            return { stale: true, scene: state.scene, epoch: state.epoch };
+          }
+          const { merged } = await acceptScene(id, scene);
+          const missing = new Set((merged.extraElements || []).map((el) => el.id));
+          queuePersist(
+            id,
+            merged.scene,
+            (ok, writtenScene) => {
+              ack(ok);
+              if (!ok || !missing.size || !writtenScene) return;
+              // the sender's scene did not contain these elements (it was
+              // stale); send them back after its save settles so the sender
+              // learns them without being told its unsent edit is already saved
+              const elements = writtenScene.elements.filter((el) => missing.has(el.id));
+              if (elements.length) {
+                send({
+                  type: "update",
+                  scene: { type: "excalidraw", version: writtenScene.version, elements },
+                  epoch: state.epoch,
+                  patch: true,
+                });
+              }
+            },
+            ws.actor,
+            state.epoch,
+          );
+          return { scene: merged.scene, epoch: state.epoch };
+        });
+      } catch (error) {
+        log("ws update failed", id, error?.message);
+        send({ type: "save-failed", saveId, at: Date.now() });
+        return;
+      }
+      if (result.gone) {
+        send({ type: "deleted", board: id });
+        try {
+          ws.close(4004, "board deleted");
+        } catch {
+          /* already gone */
+        }
+        return;
+      }
+      if (result.stale) {
+        send({ type: "update", scene: result.scene, restore: true, epoch: result.epoch });
+        return;
+      }
+      // the merged scene goes to the other tabs; the sender already has its
+      // own edit and is sent only the ids it was missing, after its save ack.
+      // Broadcasting back to the sender would clear its pending edit early.
+      broadcast(id, { type: "update", from: ws.peerId, scene: result.scene, epoch: result.epoch }, ws);
       return;
     }
 
