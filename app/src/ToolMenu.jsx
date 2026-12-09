@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 
 /* Extra tools live behind one overflow button, the way excalidraw.com keeps
    Frame, Web Embed, Laser and the generators in its "More tools" menu. The row
-   then shows only the drawing tools; table, minimap and lasso are one click in.
+   then shows only the drawing tools; table, ER and lasso are one click in.
 
    The trigger is portalled into the native tools row (so it inherits the row's
    layout), while the menu itself is portalled to <body> and positioned in

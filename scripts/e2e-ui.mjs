@@ -41,27 +41,32 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/* The minimap hangs over the bottom-left corner, and the chrome Excalidraw
-   docks there changes with the width: a zoom/undo footer on desktop, a
-   full-width bottom bar on a phone. Either way its top edge has to stay below
-   the minimap card (the card reads that edge as --minimap-bottom). */
-async function minimapClearance() {
+/* The board's minimap is Excalidraw's own: a canvas-backed .minimap card that
+   Excalidraw mounts in the footer-left, plus the footer toggle that turns it
+   off (button-minimap). The app used to draw its own card on top of it. */
+async function minimapState() {
   return cdp.evaluate(`(() => {
-    const card = document.querySelector(".minimap, .minimap-pill");
-    const chrome = [".layer-ui__wrapper__footer", ".App-bottom-bar"]
-      .map((selector) => document.querySelector(selector))
-      .filter((el) => el && el.getBoundingClientRect().height > 0);
-    if (!card || !chrome.length) return { card: Boolean(card), chrome: chrome.length };
-    const c = card.getBoundingClientRect();
-    const top = Math.min(...chrome.map((el) => el.getBoundingClientRect().top));
-    const host = document.querySelector(".canvas");
+    const card = document.querySelector(".minimap");
+    const toggle = document.querySelector('[data-testid="button-minimap"]');
+    const cardRect = card ? card.getBoundingClientRect() : null;
+    const toggleRect = toggle ? toggle.getBoundingClientRect() : null;
+    const footer = document.querySelector(".layer-ui__wrapper__footer-left");
     return {
-      card: true,
-      chrome: chrome.length,
-      bottom: +c.bottom.toFixed(1),
-      top: +top.toFixed(1),
-      gap: +(top - c.bottom).toFixed(1),
-      offset: host ? getComputedStyle(host).getPropertyValue("--minimap-bottom").trim() : "",
+      card: Boolean(card),
+      cardInFooter: Boolean(card && footer && footer.contains(card)),
+      role: card ? card.getAttribute("role") : null,
+      label: card ? card.getAttribute("aria-label") : null,
+      canvas: Boolean(card && card.querySelector("canvas")),
+      rect: cardRect ? { left: Math.round(cardRect.left), top: Math.round(cardRect.top), w: Math.round(cardRect.width), h: Math.round(cardRect.height) } : null,
+      toggle: Boolean(toggle),
+      toggleChecked: toggle ? toggle.getAttribute("aria-checked") : null,
+      toggleRect: toggleRect ? { left: Math.round(toggleRect.left), bottom: Math.round(toggleRect.bottom) } : null,
+      /* the pieces only the removed custom card ever rendered */
+      appCard: Boolean(document.querySelector(".minimap-map, .minimap-foot, .minimap-pill, .minimap-fold, .minimap-zoom")),
+      stored: ["boards-minimap", "boards-minimap-fold"].filter((key) => {
+        try { return window.localStorage.getItem(key) !== null; } catch { return false; }
+      }),
+      minimapEnabled: window.__boardsApi.getAppState().minimapEnabled,
     };
   })()`);
 }
@@ -435,7 +440,7 @@ async function waitForBoardCount(min, timeout = 12000) {
   return count;
 }
 
-/* The extra tools (table, ER class, minimap, lasso) live behind one overflow button in
+/* The extra tools (table, ER class, lasso) live behind one overflow button in
    the drawing-tools row, so every test that used to click their own buttons
    opens the menu and picks the row by its Thai label. */
 async function openToolsMenu() {
@@ -652,11 +657,38 @@ async function openEditor(boardId = BOARD) {
       JSON.stringify({ left: toolsBefore.left, width: toolsBefore.width, centred: toolsBefore.centred }),
     );
 
-    const desktopMinimap = await minimapClearance();
+    /* The app used to draw its own minimap card; the board keeps Excalidraw's,
+       which lives in the footer-left and carries the same "แผนที่ย่อ" label. */
+    const builtinMinimap = await minimapState();
     check(
-      "the minimap clears the zoom/undo footer",
-      desktopMinimap.card && desktopMinimap.gap >= 4,
-      JSON.stringify(desktopMinimap),
+      "the board shows Excalidraw's own minimap, not the app's old card",
+      builtinMinimap.card &&
+        builtinMinimap.cardInFooter &&
+        builtinMinimap.role === "img" &&
+        /แผนที่ย่อ/.test(builtinMinimap.label || "") &&
+        builtinMinimap.canvas &&
+        builtinMinimap.appCard === false &&
+        builtinMinimap.stored.length === 0 &&
+        builtinMinimap.minimapEnabled === true,
+      JSON.stringify(builtinMinimap),
+    );
+    /* and the footer toggle is the way Excalidraw turns it off and back on */
+    await cdp.click('[data-testid="button-minimap"]');
+    await cdp.waitFor(`!document.querySelector(".minimap")`, { label: "minimap closed from the footer", timeout: 6000 });
+    const minimapOff = await cdp.evaluate(`({
+      card: Boolean(document.querySelector(".minimap")),
+      enabled: window.__boardsApi.getAppState().minimapEnabled,
+    })`);
+    await cdp.click('[data-testid="button-minimap"]');
+    await cdp.waitFor(`!!document.querySelector(".minimap")`, { label: "minimap reopened from the footer", timeout: 6000 });
+    const minimapOn = await cdp.evaluate(`({
+      card: Boolean(document.querySelector(".minimap")),
+      enabled: window.__boardsApi.getAppState().minimapEnabled,
+    })`);
+    check(
+      "the footer toggle closes and reopens the minimap",
+      minimapOff.card === false && minimapOff.enabled === false && minimapOn.card === true && minimapOn.enabled === true,
+      JSON.stringify({ minimapOff, minimapOn }),
     );
 
     // The row used to follow the pointer from its grip or any blank part of the
@@ -768,15 +800,16 @@ async function openEditor(boardId = BOARD) {
     })()`);
     check(
       "the overflow menu lists the extra tools under its button",
-      menuBox.rows.slice(0, 6).join("|") === "เลเซอร์พอยต์|สร้างตาราง|ER diagram|ประวัติ|แผนที่ย่อ|เลือกแบบบ่วง" &&
+      menuBox.rows.slice(0, 5).join("|") === "เลเซอร์พอยต์|สร้างตาราง|ER diagram|ประวัติ|เลือกแบบบ่วง" &&
+        menuBox.rows.length === 11 &&
         menuBox.role === "menu" && menuBox.expanded === "true" && menuBox.inside && menuBox.under,
       JSON.stringify(menuBox),
     );
     check(
       "the menu carries Excalidraw's own extra tools under a second group",
-      menuBox.rows.slice(6).join("|") === "แทรกรูปภาพ|กรอบ|ฝังเว็บ|วาดเป็นรูปร่าง|เทสี|Mermaid เป็น Excalidraw" &&
+      menuBox.rows.slice(5).join("|") === "แทรกรูปภาพ|กรอบ|ฝังเว็บ|วาดเป็นรูปร่าง|เทสี|Mermaid เป็น Excalidraw" &&
         menuBox.caps.join("|") === "เครื่องมือเพิ่มเติม|เครื่องมือ Excalidraw",
-      JSON.stringify({ rows: menuBox.rows.slice(6), caps: menuBox.caps }),
+      JSON.stringify({ rows: menuBox.rows.slice(5), caps: menuBox.caps }),
     );
     await closeToolsMenu();
     check(
@@ -2051,10 +2084,12 @@ async function openEditor(boardId = BOARD) {
         mobileTools.top > 44 && mobileTools.overflow <= 1,
       JSON.stringify(mobileTools),
     );
-    const phoneMinimap = await minimapClearance();
+    /* Excalidraw only mounts its minimap off the phone form factor, and the app
+       no longer draws one there either */
+    const phoneMinimap = await minimapState();
     check(
-      "the minimap clears the phone bottom bar",
-      phoneMinimap.card && phoneMinimap.gap >= 4,
+      "the phone keeps no minimap at all",
+      phoneMinimap.card === false && phoneMinimap.appCard === false && phoneMinimap.toggle === false,
       JSON.stringify(phoneMinimap),
     );
     const mobilePresence = await cdp.evaluate(`(() => {
@@ -2095,11 +2130,11 @@ async function openEditor(boardId = BOARD) {
     );
 
     /* The ⋮ row hides below 560px, so the extra tools have to live in
-       Excalidraw's ☰ menu; open it and check all six entries really are there */
+       Excalidraw's ☰ menu; open it and check every entry really is there */
     await cdp.click('[data-testid="main-menu-trigger"]');
     await cdp.waitFor(`!!document.querySelector(".main-menu")`, { label: "phone main menu", timeout: 8000 });
     const phoneMenu = await cdp.evaluate(`(() => {
-      const keys = ["laser", "table", "er", "minimap", "lasso", "history"];
+      const keys = ["laser", "table", "er", "lasso", "history"];
       const items = keys.map((key) => {
         const el = document.querySelector('[data-testid="main-menu-' + key + '"]');
         if (!el) return { key, present: false };
@@ -2117,19 +2152,19 @@ async function openEditor(boardId = BOARD) {
       phoneMenu.items.every((item) => item.present && item.visible) && phoneMenu.overflow <= 1,
       JSON.stringify(phoneMenu),
     );
-    /* the minimap is on by default, so the menu entry toggles it: whichever
-       way it starts, running the entry has to flip it */
-    const minimapBefore = (await cdp.evaluate(`!!document.querySelector(".minimap")`)) === true;
-    await cdp.click('[data-testid="main-menu-minimap"]');
-    await cdp.waitFor(`(!!document.querySelector(".minimap")) === ${!minimapBefore}`, {
-      label: "minimap toggled from the phone menu",
+    /* a tool picked from that menu has to arm itself, exactly like the row does */
+    await cdp.click('[data-testid="main-menu-laser"]');
+    await cdp.waitFor(`window.__boardsApi.getAppState().activeTool.type === "laser"`, {
+      label: "laser armed from the phone menu",
       timeout: 8000,
-    });
+    }).catch(() => null);
+    const phoneTool = await cdp.evaluate(`window.__boardsApi.getAppState().activeTool.type`);
     check(
       "a tool picked from the phone menu runs",
-      (await cdp.evaluate(`!!document.querySelector(".minimap")`)) === !minimapBefore,
-      `before=${minimapBefore}`,
+      phoneTool === "laser",
+      `activeTool=${phoneTool}`,
     );
+    await cdp.evaluate(`window.__boardsApi.setActiveTool({ type: "selection" })`);
     check(
       "mobile back button stays in the top-left corner",
       mobileTools.backLeft <= 10 && mobileTools.backTop <= 10,

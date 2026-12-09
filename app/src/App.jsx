@@ -23,7 +23,6 @@ import RelationWaypoints from "./RelationWaypoints.jsx";
 import GridAddControl from "./GridAddControl.jsx";
 import GridResizeControl from "./GridResizeControl.jsx";
 import ErRowControls from "./ErRowControls.jsx";
-import Minimap from "./Minimap.jsx";
 import LassoTool, { IconLasso } from "./tools/LassoTool.jsx";
 import { createMeasure, wrapThaiTexts } from "./thaiWrap.js";
 import ToolMenu from "./ToolMenu.jsx";
@@ -58,7 +57,15 @@ const SAVE_DELAY = 900; // http fallback (no websocket)
 const LIVE_DELAY = 300; // websocket push while several people edit
 const ARM_DELAY = 1200; // ignore the onChange burst that follows the initial load
 const FETCH_TIMEOUT = 15000; // a stalled board request must not hang the editor forever
-const SAVE_APP_STATE = ["viewBackgroundColor", "gridSize", "gridStep", "gridModeEnabled", "theme"];
+const SAVE_APP_STATE = [
+  "viewBackgroundColor",
+  "gridSize",
+  "gridStep",
+  "gridModeEnabled",
+  "theme",
+  /* the minimap is Excalidraw's own now, and its footer toggle writes here */
+  "minimapEnabled",
+];
 const measureText = createMeasure(); // canvas metrics for the Thai wrap pass
 
 /* The merge/split buttons need to know what is picked: one cell that may be
@@ -186,15 +193,6 @@ const IconLaser = () => (
       <path d="m9.644 13.69 7.774-7.773a2.357 2.357 0 0 0-3.334-3.334l-7.773 7.774L8 12l1.643 1.69Z" />
       <path d="m13.25 3.417 3.333 3.333M10 10l2-2M5 15l3-3M2.156 17.894l1-1M5.453 19.029l-.144-1.407M2.377 11.887l.866 1.118M8.354 17.273l-1.194-.758M.953 14.652l1.408.13" />
     </g>
-  </svg>
-);
-
-/* Same metrics as the table button: a map frame with the viewport inside. */
-const IconMinimap = () => (
-  <svg {...icon} width={17} height={17} strokeWidth={1.6}>
-    <rect x="2.4" y="3.6" width="14.4" height="12.8" rx="2.1" />
-    <path d="M2.4 9.2h5.1v7.2M12.2 3.6v5.4h4.6" />
-    <rect x="12.6" y="11.4" width="5.4" height="4.4" rx="1" strokeWidth={1.4} />
   </svg>
 );
 
@@ -486,8 +484,6 @@ function tabSid() {
 
 /* The drawing tools float above the canvas in a fixed row: no grip to move them
    and no fold button — they always sit centred, and only the extra tools change. */
-const MINIMAP_KEY = "boards-minimap";
-const MINIMAP_FOLD_KEY = "boards-minimap-fold";
 const THEME_KEY = "boards-theme";
 const TOOLS_MARGIN = 8;
 
@@ -562,37 +558,6 @@ export default function App() {
   const [phone, setPhone] = useState(isPhone);
   // DOM slot inside the drawing tools row; the table button is portalled into it.
   const [tableSlot, setTableSlot] = useState(null);
-  // the minimap is on unless someone turned it off; the choice survives a reload
-  const [minimapOn, setMinimapOn] = useState(() => {
-    try {
-      return window.localStorage.getItem(MINIMAP_KEY) !== "off";
-    } catch {
-      return true;
-    }
-  });
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(MINIMAP_KEY, minimapOn ? "on" : "off");
-    } catch {
-      /* private mode: the toggle still works for this session */
-    }
-  }, [minimapOn]);
-  /* The card folds down to a pill the way the drawing tools do, so it can get
-     out of the way without losing the board's place. */
-  const [minimapFolded, setMinimapFolded] = useState(() => {
-    try {
-      return window.localStorage.getItem(MINIMAP_FOLD_KEY) === "on";
-    } catch {
-      return false;
-    }
-  });
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(MINIMAP_FOLD_KEY, minimapFolded ? "on" : "off");
-    } catch {
-      /* private mode: folding still works for this session */
-    }
-  }, [minimapFolded]);
   // DOM slot inside Excalidraw's top-right menu row (next to Library), when that
   // row exists. Phones have no such row, so the stack falls back to the corner.
   const [presenceHost, setPresenceHost] = useState(null);
@@ -917,69 +882,6 @@ export default function App() {
       query.removeEventListener("change", onChange);
     };
   }, [phase]);
-
-  /* The minimap hangs off the bottom-left corner, right above whatever chrome
-     Excalidraw docks there, and that chrome is not the same shape at every
-     width: the desktop footer is a 33 px zoom/undo row, while a phone gets
-     Excalidraw's own full-width bottom bar (about 91 px, shape actions
-     included). No single offset can clear both, so read the real top edge of
-     whichever one is docked and publish the distance as --minimap-bottom. */
-  useEffect(() => {
-    if (phase !== "ready") return undefined;
-    const CHROME = ".layer-ui__wrapper__footer, .App-bottom-bar";
-    const CLEARANCE = 9;
-    const startedAt = performance.now();
-    const watched = new Set();
-    let frame = 0;
-    let timer = 0;
-    let stopped = false;
-
-    /* Finish 9 px above the highest docked row of the bottom chrome. */
-    const sync = () => {
-      frame = 0;
-      const host = canvasRef.current;
-      if (!host) return;
-      const tops = [...host.querySelectorAll(CHROME)]
-        .map((el) => el.getBoundingClientRect())
-        .filter((rect) => rect.width > 0 && rect.height > 0)
-        .map((rect) => rect.top);
-      if (!tops.length) return;
-      // floor, so a fractional footer edge can only add breathing room
-      const offset = Math.floor(host.getBoundingClientRect().bottom - Math.min(...tops) + CLEARANCE);
-      host.style.setProperty("--minimap-bottom", `${Math.max(offset, 0)}px`);
-    };
-    let observer = null;
-    const watch = () => {
-      if (!canvasRef.current || !observer) return;
-      for (const el of canvasRef.current.querySelectorAll(CHROME)) {
-        if (watched.has(el)) continue;
-        watched.add(el);
-        observer.observe(el);
-      }
-    };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(() => { watch(); sync(); });
-    };
-    observer = new ResizeObserver(schedule);
-    /* Excalidraw finishes its own mobile layout a beat after the first render,
-       and crossing the breakpoint swaps the footer for the bottom bar, so look
-       again for a moment instead of trusting the first query. */
-    const look = () => {
-      watch();
-      sync();
-      if (!stopped && performance.now() - startedAt < 6000) timer = window.setTimeout(look, 250);
-    };
-    look();
-    window.addEventListener("resize", schedule);
-    return () => {
-      stopped = true;
-      window.clearTimeout(timer);
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      window.removeEventListener("resize", schedule);
-      canvasRef.current?.style.removeProperty("--minimap-bottom");
-    };
-  }, [phase, phone]);
 
   /* The avatar stack lives in Excalidraw's own top-right menu row, immediately
      left of the Library button. That row is unmounted on phones, so the stack
@@ -2988,9 +2890,9 @@ export default function App() {
     </div>
   );
 
-  /* Table, minimap and lasso used to sit in the row as three extra buttons.
-     They are extras, not drawing tools, so they live behind one overflow
-     button the way excalidraw.com keeps its own "More tools" menu. */
+  /* Table and lasso used to sit in the row as their own buttons. They are
+     extras, not drawing tools, so they live behind one overflow button the way
+     excalidraw.com keeps its own "More tools" menu. */
   const toolMenuItems = [
     {
       key: "laser",
@@ -3037,14 +2939,6 @@ export default function App() {
         if (historyOpen) setHistoryOpen(false);
         else openHistory();
       },
-    },
-    {
-      key: "minimap",
-      label: "แผนที่ย่อ",
-      hint: minimapOn ? "เปิด" : "ปิด",
-      icon: <IconMinimap />,
-      active: minimapOn,
-      onSelect: () => setMinimapOn((value) => !value),
     },
     {
       key: "lasso",
@@ -3158,7 +3052,10 @@ export default function App() {
             theme={theme}
             initialData={{
               elements: scene.elements || [],
-              appState: { ...(scene.appState || {}), theme },
+              /* Excalidraw keeps its minimap off until someone asks for it; the
+                 board has always had one, so it starts on and the footer toggle
+                 (button-minimap) turns it off for good. */
+              appState: { minimapEnabled: true, ...(scene.appState || {}), theme },
               files: scene.files || {},
               scrollToContent: true,
             }}
@@ -3257,13 +3154,6 @@ export default function App() {
           selected={selectedRelation}
           onCommit={commitRelationRoute}
         />
-        <Minimap
-              apiRef={apiRef}
-              theme={theme}
-              visible={minimapOn}
-              folded={minimapFolded}
-              onToggle={() => setMinimapFolded((folded) => !folded)}
-            />
       </div>
 
       <TableBuilder
