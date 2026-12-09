@@ -302,19 +302,18 @@ ${roomRows}
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="light">
 <link rel="icon" type="image/png" sizes="32x32" href="/gallery/logo-32.png">
 <link rel="apple-touch-icon" sizes="180x180" href="/gallery/logo-180.png">
-<meta name="theme-color" content="#eef1f8">
+<meta name="theme-color" content="#f7f7f8">
 <title>Excalidraw boards</title>
 <script>
 /* Runs before the first paint so a dark-theme visitor never sees the light page
-   flash: the stored choice wins, otherwise the OS preference decides. */
+   flash. The stored choice wins; light is the default and the OS is never
+   consulted (a light product, not an OS-following one). */
 try {
   var savedTheme = localStorage.getItem("boards-theme");
-  if (savedTheme !== "dark" && savedTheme !== "light") {
-    savedTheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  }
+  if (savedTheme !== "dark" && savedTheme !== "light") savedTheme = "light";
   document.documentElement.setAttribute("data-theme", savedTheme);
 } catch (err) {
   document.documentElement.setAttribute("data-theme", "light");
@@ -325,216 +324,140 @@ try {
   if (themeMeta) {
     themeMeta.setAttribute(
       "content",
-      document.documentElement.getAttribute("data-theme") === "dark" ? "#0b0d16" : "#eef1f8",
+      document.documentElement.getAttribute("data-theme") === "dark" ? "#0f1011" : "#f7f7f8",
     );
   }
 } catch (err) {}
 </script>
 <style>
-  /* Every colour the page paints goes through a token, so the dark theme is a
-     real palette rather than a filter: the light values below are unchanged. */
+  /* Linear-style product tokens: flat neutral surfaces, hairline borders, one
+     indigo accent. Both themes live here; light is the default. */
   :root {
     color-scheme: light;
-    --bg: #eef1f8;
-    --glow-a: rgba(139, 168, 255, 0.9);
-    --glow-b: rgba(255, 148, 196, 0.78);
-    --glow-c: rgba(121, 231, 195, 0.74);
-    --glow-d: rgba(197, 212, 255, 0.58);
-    --glow-e: rgba(255, 202, 228, 0.52);
-    --panel: rgba(255, 255, 255, 0.56);
-    --panel-strong: rgba(255, 255, 255, 0.78);
-    --head-a: rgba(255, 255, 255, 0.58);
-    --head-b: rgba(255, 255, 255, 0.32);
-    /* the phone bar floats over live cards, so it needs far more body than the
-       desktop header: ≥0.82 alpha keeps the page behind it unrecognisable */
-    --sticky-a: rgba(255, 255, 255, 0.94);
-    --sticky-b: rgba(255, 255, 255, 0.86);
-    --field-fill: rgba(255, 255, 255, 0.92);
-    --card-a: rgba(255, 255, 255, 0.42);
-    --card-b: rgba(255, 255, 255, 0.22);
-    --shot-a: rgba(255, 255, 255, 0.68);
-    --shot-b: rgba(255, 255, 255, 0.32);
-    --shot-line: rgba(255, 255, 255, 0.6);
-    --chip-bg: rgba(255, 255, 255, 0.44);
-    --chip-bg-hover: rgba(255, 255, 255, 0.78);
-    --chip-line: rgba(255, 255, 255, 0.7);
-    --ghost-bg: rgba(255, 255, 255, 0.48);
-    --ghost-bg-hover: rgba(255, 255, 255, 0.76);
-    --input-bg: rgba(255, 255, 255, 0.6);
-    --input-bg-strong: rgba(255, 255, 255, 0.72);
-    --input-inset: inset 0 1px 0 rgba(255, 255, 255, 0.7);
-    --fallback-bg: rgba(250, 251, 255, 0.96);
-    --bento-fade: rgba(250, 251, 255, 0.93);
-    --line: rgba(24, 24, 39, 0.1);
-    --line-strong: rgba(24, 24, 39, 0.16);
-    --glass-line: rgba(255, 255, 255, 0.8);
-    --ink: #18181f;
-    --muted: #64646f;
-    --accent: #6360d9;
-    --accent-soft: rgba(99, 96, 217, 0.12);
-    --ring: 0 0 0 3px rgba(99, 96, 217, 0.14);
-    --btn-a: #6a67d8;
-    --btn-b: #6360d9;
-    --btn-line: rgba(255, 255, 255, 0.3);
-    --btn-inset: inset 0 1px 0 rgba(255, 255, 255, 0.28);
-    --btn-glow: 0 6px 16px rgba(99, 96, 217, 0.25);
-    --danger: #b42323;
-    --danger-a: #cf3535;
-    --danger-b: #b42323;
-    --danger-line: #e8c2c2;
-    --danger-line-soft: rgba(232, 194, 194, 0.9);
-    --danger-bg: rgba(255, 240, 240, 0.4);
-    --danger-bg-hover: rgba(255, 240, 240, 0.72);
-    --hold-fill: rgba(255, 90, 90, 0.26);
-    --scrim: rgba(24, 28, 48, 0.26);
-    --modal-a: rgba(253, 254, 255, 0.95);
-    --modal-b: rgba(247, 249, 255, 0.9);
-    --modal-shadow: 0 26px 70px rgba(24, 30, 60, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.8);
-    --card-shadow: 0 10px 30px rgba(31, 36, 71, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.7);
-    --card-hover-shadow: 0 18px 42px rgba(31, 36, 71, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.78);
-    --toast-bg: rgba(28, 30, 48, 0.9);
-    --toast-ink: #f4f6ff;
-    --blur: blur(20px) saturate(155%);
-    --shadow: 0 12px 36px rgba(31, 36, 71, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.72);
-    /* one dot colour per group; both sets stay ≥ 3:1 on their own backdrop */
-    --g-violet: #6d5bd0;
-    --g-blue: #2f6fd0;
-    --g-teal: #0f8f7e;
-    --g-amber: #a86a00;
-    --g-rose: #c0345f;
-    --g-slate: #59617a;
+    --bg: #f7f7f8;
+    --surface: #ffffff;
+    --surface-2: #fafafa;
+    --surface-hover: #f2f2f3;
+    --line: #e6e6e9;
+    --line-strong: #d6d6db;
+    --ink: #1b1b1f;
+    --muted: #6b6b74;
+    --accent: #5e6ad2;
+    --accent-text: #4f5bc4;
+    --accent-hover: #4f5bc4;
+    --accent-soft: rgba(94, 106, 210, 0.1);
+    --accent-ink: #ffffff;
+    --radius: 6px;
+    --radius-card: 8px;
+    --ring: 0 0 0 1px var(--accent);
+    --danger: #b42318;
+    --danger-hover: #912018;
+    --danger-line: #f0c2bd;
+    --danger-bg: #fdf3f2;
+    --danger-bg-hover: #fbe7e5;
+    --hold-fill: rgba(180, 35, 24, 0.22);
+    --scrim: rgba(20, 20, 30, 0.32);
+    --shadow-pop: 0 8px 24px rgba(20, 20, 30, 0.1);
+    --toast-bg: #1b1b1f;
+    --toast-ink: #f7f7f8;
+    /* group dots are muted label colours (data, like chart series), so the one
+       saturated accent stays reserved for actions, focus and selection */
+    --g-violet: #7a6bb5;
+    --g-blue: #5877a8;
+    --g-teal: #4b8a7d;
+    --g-amber: #a07d3f;
+    --g-rose: #a55f74;
+    --g-slate: #6f7480;
   }
   [data-theme="dark"] {
     color-scheme: dark;
-    --bg: #0b0d16;
-    --glow-a: rgba(74, 92, 200, 0.55);
-    --glow-b: rgba(158, 62, 128, 0.42);
-    --glow-c: rgba(30, 142, 122, 0.38);
-    --glow-d: rgba(72, 96, 178, 0.34);
-    --glow-e: rgba(142, 72, 122, 0.3);
-    --panel: rgba(26, 30, 48, 0.62);
-    --panel-strong: rgba(30, 35, 56, 0.85);
-    --head-a: rgba(28, 32, 52, 0.85);
-    --head-b: rgba(18, 21, 36, 0.66);
-    --sticky-a: rgba(30, 34, 55, 0.94);
-    --sticky-b: rgba(18, 21, 36, 0.88);
-    --field-fill: rgba(9, 12, 22, 0.92);
-    --card-a: rgba(32, 37, 58, 0.74);
-    --card-b: rgba(20, 23, 39, 0.56);
-    --shot-a: rgba(255, 255, 255, 0.07);
-    --shot-b: rgba(255, 255, 255, 0.02);
-    --shot-line: rgba(255, 255, 255, 0.09);
-    --chip-bg: rgba(255, 255, 255, 0.07);
-    --chip-bg-hover: rgba(255, 255, 255, 0.15);
-    --chip-line: rgba(255, 255, 255, 0.14);
-    --ghost-bg: rgba(255, 255, 255, 0.06);
-    --ghost-bg-hover: rgba(255, 255, 255, 0.13);
-    --input-bg: rgba(255, 255, 255, 0.06);
-    --input-bg-strong: rgba(255, 255, 255, 0.09);
-    --input-inset: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-    --fallback-bg: rgba(20, 24, 40, 0.97);
-    --bento-fade: rgba(16, 19, 33, 0.92);
-    --line: rgba(226, 231, 255, 0.12);
-    --line-strong: rgba(226, 231, 255, 0.2);
-    --glass-line: rgba(255, 255, 255, 0.14);
-    --ink: #eef0fa;
-    --muted: #a8aec4;
-    --accent: #918dff;
-    --accent-soft: rgba(145, 141, 255, 0.22);
-    --ring: 0 0 0 3px rgba(145, 141, 255, 0.28);
-    --btn-a: #5d59d6;
-    --btn-b: #4a46bf;
-    --btn-line: rgba(255, 255, 255, 0.16);
-    --btn-inset: inset 0 1px 0 rgba(255, 255, 255, 0.2);
-    --btn-glow: 0 6px 18px rgba(10, 8, 40, 0.5);
-    --danger: #ffa3a3;
-    --danger-a: #c2413f;
-    --danger-b: #9d2f2f;
-    --danger-line: rgba(255, 122, 122, 0.42);
-    --danger-line-soft: rgba(255, 122, 122, 0.34);
-    --danger-bg: rgba(255, 92, 92, 0.13);
-    --danger-bg-hover: rgba(255, 92, 92, 0.22);
-    --hold-fill: rgba(255, 92, 92, 0.3);
-    --scrim: rgba(3, 5, 12, 0.62);
-    --modal-a: rgba(30, 35, 56, 0.96);
-    --modal-b: rgba(17, 20, 33, 0.94);
-    --modal-shadow: 0 26px 70px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    --card-shadow: 0 10px 30px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    --card-hover-shadow: 0 18px 42px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.1);
-    --toast-bg: rgba(238, 241, 255, 0.96);
-    --toast-ink: #14161f;
-    --shadow: 0 12px 36px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    --g-violet: #b3a6ff;
-    --g-blue: #85b3ff;
-    --g-teal: #57d9c4;
-    --g-amber: #f0c274;
-    --g-rose: #ff93b0;
-    --g-slate: #a9b3cc;
+    --bg: #0f1011;
+    --surface: #17181a;
+    --surface-2: #1c1d20;
+    --surface-hover: #222327;
+    --line: #28292d;
+    --line-strong: #3a3b41;
+    --ink: #e9e9ec;
+    --muted: #9a9aa3;
+    --accent: #5e6ad2;
+    --accent-text: #8b95f0;
+    --accent-hover: #6b76dd;
+    --accent-soft: rgba(94, 106, 210, 0.18);
+    --accent-ink: #ffffff;
+    --ring: 0 0 0 1px var(--accent);
+    --danger: #f87171;
+    --danger-hover: #ef4444;
+    --danger-line: #4a2a2a;
+    --danger-bg: #241617;
+    --danger-bg-hover: #2f1a1b;
+    --hold-fill: rgba(248, 113, 113, 0.28);
+    --scrim: rgba(0, 0, 0, 0.62);
+    --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5);
+    --toast-bg: #e9e9ec;
+    --toast-ink: #17181a;
+    --g-violet: #a79ae0;
+    --g-blue: #8aa8d6;
+    --g-teal: #7fc3b5;
+    --g-amber: #d0b078;
+    --g-rose: #d392a4;
+    --g-slate: #a6a9b4;
   }
   html { background: var(--bg); }
   * { box-sizing: border-box; }
   body {
     margin: 0;
     min-height: 100vh;
-    padding: 22px 22px 44px;
-    background:
-      radial-gradient(900px 700px at 6% -8%, var(--glow-a) 0%, transparent 62%),
-      radial-gradient(820px 640px at 102% -2%, var(--glow-b) 0%, transparent 60%),
-      radial-gradient(920px 760px at 52% 112%, var(--glow-c) 0%, transparent 62%),
-      radial-gradient(760px 560px at 26% 48%, var(--glow-d) 0%, transparent 72%),
-      radial-gradient(760px 560px at 78% 62%, var(--glow-e) 0%, transparent 72%),
-      var(--bg);
-    background-attachment: fixed;
+    padding: 0 0 44px;
+    background: var(--bg);
     color: var(--ink);
-    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Thai", Inter, system-ui, sans-serif;
+    font: 13.5px/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Thai", "Thonburi", "Leelawadee UI", sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
   }
+  ::selection { background: var(--accent-soft); }
+  /* slim product bar: full-bleed, hairline bottom, content held to the grid */
   header {
-    position: sticky; top: 12px; z-index: 20;
-    max-width: 1180px; margin: 0 auto 20px; padding: 9px 11px;
-    border: 1px solid var(--glass-line); border-radius: 16px;
-    background: linear-gradient(180deg, var(--head-a), var(--head-b));
-    backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
-    box-shadow: var(--shadow);
+    position: sticky; top: 0; z-index: 20;
+    margin: 0 0 22px; padding: 9px 0;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
   }
-  .top { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+  .top { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; max-width: 1180px; margin: 0 auto; padding: 0 22px; }
   /* the phone layout pulls these three into one row; wider screens keep them
      as direct flex items of .top */
   .bar-actions { display: contents; }
-  h1 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -0.3px; }
-  .brand {
-    width: 30px; height: 30px; flex: none;
-    filter: drop-shadow(0 1px 2px rgba(12, 16, 35, .28));
-  }
-  .count { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+  h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+  .brand { width: 22px; height: 22px; flex: none; }
+  .count { color: var(--muted); font-size: 12px; white-space: nowrap; }
   .grow { flex: 1; }
   input[type="search"], button.card-group {
-    color: var(--ink); background: var(--input-bg);
-    border: 1px solid var(--glass-line); outline: none;
-    box-shadow: var(--input-inset);
+    color: var(--ink); background: var(--surface-2);
+    border: 1px solid var(--line); outline: none;
+    box-shadow: none;
   }
   input[type="search"] {
-    width: 220px; max-width: 100%; padding: 7px 11px; font: inherit; font-size: 13px;
-    border-radius: 9px;
+    width: 220px; max-width: 100%; height: 28px; padding: 0 9px; font: inherit; font-size: 12.5px;
+    border-radius: var(--radius);
   }
   input[type="search"]::placeholder { color: var(--muted); }
-  input[type="search"]:focus { border-color: var(--accent); box-shadow: var(--ring); }
+  input[type="search"]:focus { border-color: var(--accent); box-shadow: var(--ring); outline: none; }
   .app-link {
-    color: #fff; text-decoration: none; white-space: nowrap;
-    background: linear-gradient(180deg, var(--btn-a), var(--btn-b));
-    border: 1px solid var(--btn-line);
-    padding: 7px 12px; border-radius: 9px; font-size: 12.5px;
-    box-shadow: var(--btn-glow), var(--btn-inset);
+    display: inline-flex; align-items: center; color: var(--accent-ink); text-decoration: none; white-space: nowrap;
+    background: var(--accent);
+    border: 1px solid var(--accent);
+    height: 28px; padding: 0 10px; border-radius: var(--radius); font-size: 12.5px; font-weight: 500;
   }
-  .app-link:hover { filter: brightness(.96); }
+  .app-link:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .app-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .themebtn {
     display: inline-flex; align-items: center; justify-content: center;
-    width: 30px; height: 30px; padding: 0; line-height: 1; font-size: 14px; cursor: pointer;
-    border-radius: 9px; border: 1px solid var(--chip-line);
-    background: var(--chip-bg); color: var(--ink);
+    width: 28px; height: 28px; padding: 0; line-height: 1; font-size: 13px; cursor: pointer;
+    border-radius: var(--radius); border: 1px solid var(--line);
+    background: var(--surface); color: var(--ink);
   }
-  .themebtn:hover { background: var(--chip-bg-hover); border-color: var(--accent); }
+  .themebtn:hover { background: var(--surface-hover); border-color: var(--line-strong); }
   .themebtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  #boards { max-width: 1180px; margin: 0 auto; }
+  #boards { max-width: 1180px; margin: 0 auto; padding: 0 22px; }
   .grid {
     display: grid; gap: 15px;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -542,33 +465,33 @@ try {
   /* --- groups: second header row, filter chips, section headings --------- */
   #groupbar {
     display: flex; align-items: center; flex-wrap: wrap; gap: 7px;
-    margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--line);
+    max-width: 1180px; margin: 8px auto 0; padding: 8px 22px 0; border-top: 1px solid var(--line);
   }
   #groupbar[hidden] { display: none; }
   #group-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
   #group-chips[hidden] { display: none; }
   .chip {
-    display: inline-flex; align-items: center; gap: 6px; height: 27px; padding: 0 10px;
-    border-radius: 999px; cursor: pointer; white-space: nowrap;
-    border: 1px solid var(--chip-line); background: var(--chip-bg); color: var(--ink);
+    display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px;
+    border-radius: var(--radius); cursor: pointer; white-space: nowrap;
+    border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
     font: inherit; font-size: 11.5px;
     transition: background .12s ease, border-color .12s ease;
   }
-  .chip:hover { background: var(--chip-bg-hover); border-color: var(--accent); }
+  .chip:hover { background: var(--surface-hover); border-color: var(--line-strong); }
   .chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .chip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
   .chip .n { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 400; }
-  .chip[aria-pressed="true"] .n { color: var(--accent); }
+  .chip[aria-pressed="true"] .n { color: var(--accent-text); }
   #group-new {
-    display: inline-flex; align-items: center; gap: 4px; height: 27px; padding: 0 10px;
-    border-radius: 999px; cursor: pointer; font: inherit; font-size: 11.5px;
+    display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px;
+    border-radius: var(--radius); cursor: pointer; font: inherit; font-size: 11.5px;
     border: 1px dashed var(--line-strong); background: transparent; color: var(--muted);
   }
-  #group-new:hover { color: var(--ink); border-color: var(--accent); background: var(--chip-bg); }
+  #group-new:hover { color: var(--ink); border-color: var(--line-strong); background: var(--surface-2); }
   #group-new:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .dot {
     width: 8px; height: 8px; border-radius: 50%; flex: none;
-    background: var(--g-slate); box-shadow: 0 0 0 1px var(--glass-line);
+    background: var(--g-slate); box-shadow: 0 0 0 1px var(--line);
   }
   .dot.violet { background: var(--g-violet); }
   .dot.blue { background: var(--g-blue); }
@@ -589,17 +512,17 @@ try {
     border: 1px solid transparent; background: transparent; color: var(--muted);
     cursor: pointer; transition: transform .16s ease, background .12s ease, color .12s ease;
   }
-  .sect-toggle:hover { background: var(--chip-bg-hover); color: var(--ink); }
+  .sect-toggle:hover { background: var(--surface-hover); color: var(--ink); }
   .sect-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .board-section[data-collapsed="1"] .sect-toggle { transform: rotate(-90deg); }
   .board-section[data-collapsed="1"] .grid { display: none; }
   /* การค้นหาต้องโชว์ของที่เจอเสมอ แม้หมวดนั้นจะถูกหุบไว้ */
   #sections.searching .board-section[data-collapsed="1"] .grid { display: grid; }
   .sect-btn {
-    font: inherit; font-size: 11px; padding: 3px 8px; cursor: pointer; border-radius: 7px;
-    border: 1px solid var(--line-strong); background: var(--ghost-bg); color: var(--muted);
+    font: inherit; font-size: 11px; padding: 3px 8px; cursor: pointer; border-radius: var(--radius);
+    border: 1px solid var(--line-strong); background: var(--surface); color: var(--muted);
   }
-  .sect-btn:hover { color: var(--ink); border-color: var(--accent); background: var(--ghost-bg-hover); }
+  .sect-btn:hover { color: var(--ink); border-color: var(--line-strong); background: var(--surface-hover); }
   .sect-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .sect-btn.danger:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-bg-hover); }
   /* หมวดของกระดาน: a compact single-choice list. The trigger keeps the old
@@ -611,18 +534,18 @@ try {
   button.card-group {
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
     width: 100%; min-width: 0; font: inherit; font-size: 11.5px; padding: 4px 7px;
-    border-radius: 8px; border-color: var(--line-strong); cursor: pointer; text-align: left;
+    border-radius: var(--radius); border-color: var(--line-strong); cursor: pointer; text-align: left;
   }
   button.card-group:hover { border-color: var(--accent); }
-  button.card-group:focus-visible { border-color: var(--accent); box-shadow: var(--ring); outline: 2px solid var(--accent); outline-offset: 1px; }
-  button.card-group[aria-expanded="true"] { border-color: var(--accent); box-shadow: var(--ring); }
+  button.card-group:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
+  button.card-group[aria-expanded="true"] { border-color: var(--accent); }
   .card-group .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .card-group .chev { display: inline-flex; flex: none; transition: transform .14s ease; }
   .card-group[aria-expanded="true"] .chev { transform: rotate(180deg); }
   .group-menu {
     display: flex; flex-direction: column; gap: 1px; margin-top: 5px; padding: 4px;
-    border: 1px solid var(--line-strong); border-radius: 9px;
-    background: var(--input-bg-strong); box-shadow: var(--input-inset);
+    border: 1px solid var(--line-strong); border-radius: var(--radius);
+    background: var(--surface); box-shadow: none;
     max-height: 190px; overflow: auto; overscroll-behavior: contain;
   }
   .group-menu[hidden] { display: none; }
@@ -630,17 +553,17 @@ try {
     display: flex; align-items: center; gap: 7px; padding: 4px 6px; border-radius: 6px;
     font-size: 11.5px; color: var(--ink); cursor: pointer;
   }
-  .group-menu label:hover { background: var(--accent-soft); }
+  .group-menu label:hover { background: var(--surface-hover); }
   .group-menu input[type="radio"] {
     width: 13px; height: 13px; margin: 0; flex: none; accent-color: var(--accent); cursor: pointer;
   }
   .group-menu input[type="radio"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .group-menu label[data-current="1"] { background: var(--accent-soft); }
+  .group-menu label[data-current="1"] { background: var(--accent-soft); color: var(--accent-text); }
   /* no groups yet: the popover's one action is creating the first one */
   .group-menu .group-create {
     font: inherit; font-size: 11px; text-align: left; margin-top: 1px; padding: 5px 6px;
     border: 1px dashed var(--accent); border-radius: 6px;
-    background: transparent; color: var(--accent); cursor: pointer;
+    background: transparent; color: var(--accent-text); cursor: pointer;
   }
   .group-menu .group-create:hover { background: var(--accent-soft); }
   .group-menu .group-create:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -650,23 +573,22 @@ try {
      menus, so a 393px screen cannot push them sideways. */
   .room-switch { position: relative; flex: none; }
   .room-btn {
-    display: inline-flex; align-items: center; gap: 7px; max-width: 200px; height: 27px;
-    padding: 0 10px; border-radius: 999px; cursor: pointer; font: inherit; font-size: 12px;
-    border: 1px solid var(--chip-line); background: var(--chip-bg); color: var(--ink);
+    display: inline-flex; align-items: center; gap: 6px; max-width: 200px; height: 26px;
+    padding: 0 9px; border-radius: var(--radius); cursor: pointer; font: inherit; font-size: 12px;
+    border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
   }
-  .room-btn:hover { background: var(--chip-bg-hover); border-color: var(--accent); }
+  .room-btn:hover { background: var(--surface-hover); border-color: var(--line-strong); }
   .room-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .room-btn[aria-expanded="true"] { border-color: var(--accent); box-shadow: var(--ring); }
+  .room-btn[aria-expanded="true"] { border-color: var(--accent); }
   .room-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .room-btn .chev { display: inline-flex; flex: none; color: var(--muted); transition: transform .14s ease; }
   .room-btn[aria-expanded="true"] .chev { transform: rotate(180deg); }
   .room-menu {
     position: absolute; top: calc(100% + 7px); left: 0; z-index: 30;
     display: flex; flex-direction: column; gap: 1px;
-    width: 264px; max-width: calc(100vw - 44px); padding: 6px;
-    border: 1px solid var(--glass-line); border-radius: 13px;
-    background: var(--modal-a); box-shadow: var(--modal-shadow);
-    backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+    width: 264px; max-width: calc(100vw - 44px); padding: 5px;
+    border: 1px solid var(--line); border-radius: var(--radius-card);
+    background: var(--surface); box-shadow: var(--shadow-pop);
   }
   .room-menu[hidden] { display: none; }
   .room-menu-head {
@@ -675,24 +597,24 @@ try {
   }
   .room-row {
     display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 7px;
-    border: 0; border-radius: 8px; background: transparent; color: var(--ink);
+    border: 0; border-radius: var(--radius); background: transparent; color: var(--ink);
     font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
   }
-  .room-row:hover { background: var(--accent-soft); }
+  .room-row:hover { background: var(--surface-hover); }
   .room-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
   .room-row[aria-checked="true"] { background: var(--accent-soft); font-weight: 600; }
   .room-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .room-row-count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 400; }
-  .room-tick { display: inline-flex; width: 13px; flex: none; color: var(--accent); }
+  .room-tick { display: inline-flex; width: 13px; flex: none; color: var(--accent-text); }
   .room-menu-foot {
     display: flex; flex-direction: column; gap: 1px; margin-top: 4px; padding-top: 5px;
     border-top: 1px solid var(--line);
   }
   .room-act {
     font: inherit; font-size: 12px; text-align: left; padding: 6px 7px;
-    border: 0; border-radius: 8px; background: transparent; color: var(--accent); cursor: pointer;
+    border: 0; border-radius: var(--radius); background: transparent; color: var(--accent-text); cursor: pointer;
   }
-  .room-act:hover { background: var(--accent-soft); }
+  .room-act:hover { background: var(--surface-hover); }
   .room-act:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
   .room-note { margin: 5px 2px 1px; font-size: 11px; line-height: 1.5; color: var(--muted); }
   /* the two card popovers share one column so list/bento layouts move them as a
@@ -704,20 +626,20 @@ try {
   button.card-room {
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
     width: 100%; min-width: 0; font: inherit; font-size: 11.5px; padding: 4px 7px;
-    color: var(--ink); background: var(--input-bg); cursor: pointer; text-align: left;
-    border: 1px solid var(--glass-line); border-radius: 8px;
-    box-shadow: var(--input-inset);
+    color: var(--ink); background: var(--surface-2); cursor: pointer; text-align: left;
+    border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: none;
   }
   button.card-room:hover { border-color: var(--accent); }
-  button.card-room:focus-visible { border-color: var(--accent); box-shadow: var(--ring); outline: 2px solid var(--accent); outline-offset: 1px; }
-  button.card-room[aria-expanded="true"] { border-color: var(--accent); box-shadow: var(--ring); }
+  button.card-room:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
+  button.card-room[aria-expanded="true"] { border-color: var(--accent); }
   .card-room .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .card-room .chev { display: inline-flex; flex: none; transition: transform .14s ease; }
   .card-room[aria-expanded="true"] .chev { transform: rotate(180deg); }
   .room-pick-menu {
     display: flex; flex-direction: column; gap: 1px; margin-top: 5px; padding: 4px;
-    border: 1px solid var(--line-strong); border-radius: 9px;
-    background: var(--input-bg-strong); box-shadow: var(--input-inset);
+    border: 1px solid var(--line-strong); border-radius: var(--radius);
+    background: var(--surface); box-shadow: none;
     max-height: 190px; overflow: auto; overscroll-behavior: contain;
   }
   .room-pick-menu[hidden] { display: none; }
@@ -740,8 +662,8 @@ try {
     max-height: 168px; overflow: auto; overscroll-behavior: contain;
   }
   .room-member-list li {
-    display: flex; align-items: center; gap: 7px; padding: 5px 7px; border-radius: 8px;
-    border: 1px solid var(--line); background: var(--input-bg);
+    display: flex; align-items: center; gap: 7px; padding: 4px 7px; border-radius: var(--radius);
+    border: 1px solid var(--line); background: var(--surface-2);
   }
   .room-member-list .mb-name {
     flex: 1; min-width: 0; font-size: 12px; color: var(--ink);
@@ -749,11 +671,11 @@ try {
   }
   .room-member-list .mb-name small { color: var(--muted); font-size: 10.5px; margin-left: 4px; }
   .room-member-list select {
-    font: inherit; font-size: 11.5px; padding: 3px 5px; border-radius: 7px;
-    color: var(--ink); background: var(--input-bg-strong); border: 1px solid var(--line-strong);
+    font: inherit; font-size: 11.5px; height: 26px; padding: 0 5px; border-radius: var(--radius);
+    color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong);
   }
   .room-member-list .mb-remove {
-    font: inherit; font-size: 11px; padding: 3px 7px; border-radius: 7px; cursor: pointer;
+    font: inherit; font-size: 11px; padding: 3px 7px; border-radius: var(--radius); cursor: pointer;
     border: 1px solid var(--line-strong); background: transparent; color: var(--muted);
   }
   .room-member-list .mb-remove:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-bg); }
@@ -761,19 +683,19 @@ try {
   .room-add { display: flex; gap: 6px; align-items: center; }
   .room-add[hidden] { display: none; }
   .room-add input {
-    flex: 1; min-width: 0; padding: 6px 9px; font: inherit; font-size: 12.5px;
-    color: var(--ink); background: var(--input-bg-strong);
-    border: 1px solid var(--line-strong); border-radius: 8px; outline: none;
+    flex: 1; min-width: 0; height: 28px; padding: 0 8px; font: inherit; font-size: 12.5px;
+    color: var(--ink); background: var(--surface);
+    border: 1px solid var(--line-strong); border-radius: var(--radius); outline: none;
   }
   .room-add input:focus { border-color: var(--accent); box-shadow: var(--ring); }
   .room-add select {
-    font: inherit; font-size: 12px; padding: 6px 5px; border-radius: 8px;
-    color: var(--ink); background: var(--input-bg-strong); border: 1px solid var(--line-strong);
+    font: inherit; font-size: 12px; height: 28px; padding: 0 5px; border-radius: var(--radius);
+    color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong);
   }
   .room-member-hint { margin: 6px 0 0; font-size: 11px; line-height: 1.5; color: var(--muted); }
   .room-actions { flex-wrap: wrap; }
   .room-leave[hidden], .room-delete[hidden] { display: none; }
-  .room-delete[data-armed="1"] { background: var(--danger); border-color: var(--danger); color: #fff; }
+  .room-delete[data-armed="1"] { background: var(--danger); border-color: var(--danger); color: var(--accent-ink); }
   /* a member sees the room read-only: the fields stay visible (so the dialog
      still explains itself) but stop accepting input, and the owner-only row
      controls leave */
@@ -793,30 +715,27 @@ try {
 
   .card {
     display: flex; flex-direction: column; overflow: hidden;
-    background: linear-gradient(180deg, var(--card-a), var(--card-b));
-    backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
-    border: 1px solid var(--glass-line); border-radius: 16px;
-    box-shadow: var(--card-shadow);
-    transition: border-color .14s ease, transform .14s ease, box-shadow .14s ease;
+    background: var(--surface);
+    border: 1px solid var(--line); border-radius: var(--radius-card);
+    transition: border-color .14s ease, transform .14s ease;
   }
   /* .card sets display:flex, which would otherwise override the hidden attribute
      and make the search box look broken (cards stayed on screen). */
   .card[hidden] { display: none; }
   .card:hover {
-    border-color: color-mix(in srgb, var(--accent) 32%, var(--glass-line));
-    transform: translateY(-2px);
-    box-shadow: var(--card-hover-shadow);
+    border-color: var(--line-strong);
+    transform: translateY(-1px);
   }
   /* The preview owns its whole box: cover crops whatever overflows instead of
-     letterboxing a wide board into a thin strip between glass bands. Top
+     letterboxing a wide board into a thin strip between surface bands. Top
      center is where a board usually starts (the drawing grows down from its
      first element); a board taller than the box keeps that top strip while its
      middle columns stay in view. */
   .shot {
     display: flex; align-items: center; justify-content: center; text-decoration: none;
     aspect-ratio: 16 / 10; padding: 0; overflow: hidden;
-    background: linear-gradient(180deg, var(--shot-a), var(--shot-b));
-    border-bottom: 1px solid var(--shot-line);
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--line);
   }
   .shot img {
     width: 100%; height: 100%; max-width: none; max-height: none;
@@ -825,7 +744,7 @@ try {
   /* the empty state still needs breathing room now that .shot has no padding;
      max-width keeps the bare list thumbnail (96px) from clipping the words */
   .placeholder { color: var(--muted); font-size: 12px; padding: 0 8px; max-width: 100%; text-align: center; }
-  .body { display: flex; flex-direction: column; gap: 3px; padding: 12px 13px 13px; }
+  .body { display: flex; flex-direction: column; gap: 2px; padding: 10px 11px 11px; }
   /* A card row stretches every card to the tallest one. Letting the body take
      the rest of the card and pushing the pickers + actions down keeps those
      controls on one line across the row even when a title wraps to a second
@@ -833,59 +752,55 @@ try {
   body[data-view="card"] .body { flex: 1; }
   body[data-view="card"] .picks { margin-top: auto; }
   /* long board names should wrap inside the card, not get sliced at its edge */
-  h2 { margin: 0; font-size: 14.5px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+  h2 { margin: 0; font-size: 13.5px; font-weight: 600; line-height: 1.35; letter-spacing: -0.01em; overflow-wrap: anywhere; }
   /* the title opens the board the way the preview does; every other control in
      the card is its own button or link, so it never inherits this navigation */
   .title-link { color: inherit; text-decoration: none; }
   .title-link:hover { text-decoration: underline; text-underline-offset: 2px; }
   .title-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-  .sub { margin: 0; color: var(--muted); font-size: 12px; }
+  .sub { margin: 0; color: var(--muted); font-size: 11.5px; }
   .meta {
-    margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.45;
+    margin: 0; color: var(--muted); font-size: 11px; line-height: 1.45;
     font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
   }
-  .actions { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+  .actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
   .primary {
-    display: inline-flex; align-items: center; text-decoration: none;
-    background: linear-gradient(180deg, var(--btn-a), var(--btn-b));
-    color: #fff; font-size: 12.5px; padding: 5px 12px; border-radius: 8px;
-    border: 1px solid var(--btn-line);
-    box-shadow: var(--btn-glow), var(--btn-inset);
+    display: inline-flex; align-items: center; height: 28px; text-decoration: none;
+    background: var(--accent);
+    color: var(--accent-ink); font-size: 12px; font-weight: 500; padding: 0 10px; border-radius: var(--radius);
+    border: 1px solid var(--accent);
   }
-  .primary:hover { filter: brightness(.96); }
-  button.primary { font: inherit; font-size: 12.5px; cursor: pointer; padding: 7px 13px; border-radius: 9px; }
+  .primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.primary { font: inherit; font-size: 12px; cursor: pointer; padding: 0 10px; height: 28px; border-radius: var(--radius); }
   .iconbtn {
     display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-    height: 28px; padding: 0 7px; border-radius: 8px; cursor: pointer;
-    border: 1px solid var(--chip-line);
-    background: var(--chip-bg);
+    height: 28px; padding: 0 7px; border-radius: var(--radius); cursor: pointer;
+    border: 1px solid var(--line);
+    background: var(--surface);
     color: var(--muted);
-    font: inherit; font-size: 12px; text-decoration: none;
-    opacity: .84; transition: opacity .12s ease, border-color .12s ease, color .12s ease, background .12s ease;
+    font: inherit; font-size: 11.5px; text-decoration: none;
+    transition: border-color .12s ease, color .12s ease, background .12s ease;
   }
-  .card:hover .iconbtn, .card:focus-within .iconbtn { opacity: 1; }
-  .iconbtn:hover { background: var(--chip-bg-hover); border-color: var(--accent); color: var(--ink); }
+  .iconbtn:hover { background: var(--surface-hover); border-color: var(--line-strong); color: var(--ink); }
   .iconbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; opacity: 1; }
   .iconbtn.rename span { display: inline; }
-  .iconbtn.danger { color: var(--danger); border-color: var(--danger-line-soft); background: var(--danger-bg); }
-  .iconbtn.danger:hover { border-color: var(--danger); background: var(--danger-bg-hover); }
+  .iconbtn.danger { color: var(--danger); border-color: var(--line); background: var(--surface); }
+  .iconbtn.danger:hover { border-color: var(--danger-line); background: var(--danger-bg-hover); }
   .iconbtn:disabled { opacity: .4; cursor: default; }
-  @media (hover: none) {
-    .iconbtn { opacity: 1; }
-  }
   /* ------------------------------------------------------- view switch ----- */
   .view-switch {
     display: inline-flex; align-items: center; gap: 2px; padding: 2px;
-    border-radius: 10px; border: 1px solid var(--chip-line); background: var(--chip-bg);
+    border-radius: var(--radius); border: 1px solid var(--line); background: var(--surface-2);
   }
   .view-btn {
     display: inline-flex; align-items: center; justify-content: center;
-    width: 28px; height: 24px; padding: 0; cursor: pointer;
-    border: 1px solid transparent; border-radius: 8px;
+    width: 26px; height: 24px; padding: 0; cursor: pointer;
+    border: 1px solid transparent; border-radius: 4px;
     background: transparent; color: var(--muted);
     transition: background .12s ease, color .12s ease, border-color .12s ease;
   }
-  .view-btn:hover { color: var(--ink); background: var(--chip-bg-hover); }
+  .view-btn:hover { color: var(--ink); background: var(--surface-hover); }
   .view-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   /* the active pill follows <body data-view>, which the pre-paint script sets,
      so the switch is already correct on the very first frame */
@@ -897,12 +812,12 @@ try {
   /* -------------------------------------------------- collapsible group bar - */
   .bar-toggle {
     position: relative; display: inline-flex; align-items: center; justify-content: center;
-    width: 30px; height: 30px; padding: 0; cursor: pointer;
-    border-radius: 9px; border: 1px solid var(--chip-line);
-    background: var(--chip-bg); color: var(--ink);
+    width: 28px; height: 28px; padding: 0; cursor: pointer;
+    border-radius: var(--radius); border: 1px solid var(--line);
+    background: var(--surface); color: var(--ink);
     transition: background .12s ease, border-color .12s ease, color .12s ease;
   }
-  .bar-toggle:hover { background: var(--chip-bg-hover); border-color: var(--accent); }
+  .bar-toggle:hover { background: var(--surface-hover); border-color: var(--line-strong); }
   .bar-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .bar-toggle[hidden] { display: none; }
   .bar-toggle .chev { display: inline-flex; transition: transform .18s ease; }
@@ -947,25 +862,25 @@ try {
     .bar-toggle .chev { transition: none; }
   }
   /* still filtering by a group while the bar is folded: a dot says so */
-  .bar-toggle[data-filter="1"] { border-color: var(--accent); color: var(--accent); }
+  .bar-toggle[data-filter="1"] { border-color: var(--accent); color: var(--accent-text); }
   .bar-toggle[data-filter="1"]::after {
     content: ""; position: absolute; top: 4px; right: 4px; width: 6px; height: 6px;
-    border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--panel-strong);
+    border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface);
   }
   .bar-summary {
-    display: inline-flex; align-items: center; min-width: 0; max-width: 190px;
-    padding: 4px 9px; border-radius: 999px; font-size: 11.5px; color: var(--muted);
-    border: 1px solid var(--chip-line); background: var(--chip-bg);
+    display: inline-flex; align-items: center; min-width: 0; max-width: 190px; height: 26px;
+    padding: 0 8px; border-radius: var(--radius); font-size: 11.5px; color: var(--muted);
+    border: 1px solid var(--line); background: var(--surface-2);
   }
   .bar-summary[hidden] { display: none; }
   .bar-summary .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* --------------------------------------------------------- list view ----- */
   body[data-view="list"] .grid { display: flex; flex-direction: column; gap: 10px; }
-  body[data-view="list"] .card { flex-direction: row; align-items: center; border-radius: 14px; }
+  body[data-view="list"] .card { flex-direction: row; align-items: center; border-radius: var(--radius-card); }
   body[data-view="list"] .shot {
     flex: 0 0 132px; width: 132px; height: 86px; aspect-ratio: auto;
-    border-bottom: 0; border-right: 1px solid var(--shot-line);
-    border-radius: 13px 0 0 13px;
+    border-bottom: 0; border-right: 1px solid var(--line);
+    border-radius: 7px 0 0 7px;
   }
   body[data-view="list"] .body {
     flex: 1 1 auto; min-width: 0;
@@ -1001,17 +916,16 @@ try {
   @media (max-width: 809px) {
     body[data-view="bento"] .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
-  body[data-view="bento"] .card { position: relative; overflow: visible; border-radius: 15px; }
+  body[data-view="bento"] .card { position: relative; overflow: visible; border-radius: var(--radius-card); }
   body[data-view="bento"] .card .shot {
     position: absolute; inset: 0; z-index: -1; aspect-ratio: auto; padding: 0;
-    border-bottom: 0; border-radius: 15px;
+    border-bottom: 0; border-radius: var(--radius-card);
   }
   /* a bento tile is a picture: the preview covers the whole tile and the words
-     sit on a frosted strip at its foot, with the group pick floating in the
-     opposite corner so the strip only has to hold the name and the buttons.
-     The card's backdrop-filter makes a stacking context, so the negative z-index
-     keeps the picture under the flow without taking .body out of it — that way
-     the pick can anchor to the tile itself. */
+     sit on a flat surface strip at its foot, with the group pick floating in
+     the opposite corner so the strip only has to hold the name and the buttons.
+     The negative z-index keeps the picture under the flow without taking .body
+     out of it — that way the pick can anchor to the tile itself. */
   body[data-view="bento"] .card .shot img {
     width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover;
     /* bento has always centred its crop; keep that look untouched */
@@ -1019,10 +933,10 @@ try {
   }
   body[data-view="bento"] .card .body {
     margin-top: auto; padding: 20px 10px 8px;
-    border-radius: 0 0 15px 15px;
+    border-radius: 0 0 var(--radius-card) var(--radius-card);
     display: grid; align-items: center; column-gap: 6px;
     grid-template-columns: minmax(0, 1fr) auto;
-    background: linear-gradient(180deg, transparent 0, var(--bento-fade) 20px, var(--bento-fade) 100%);
+    background: var(--surface);
   }
   body[data-view="bento"] .card .body h2 {
     grid-area: 1 / 1 / 2 / 2; font-size: 13px; line-height: 1.3;
@@ -1046,17 +960,17 @@ try {
   body[data-view="bento"] .card .room-pick { max-width: none; }
   body[data-view="bento"] .room-pick-menu {
     position: absolute; right: 0; left: auto; top: calc(100% + 6px); width: 172px;
-    margin-top: 0; z-index: 8; box-shadow: var(--card-hover-shadow);
+    margin-top: 0; z-index: 8; box-shadow: var(--shadow-pop);
   }
   body[data-view="bento"] button.card-group,
   body[data-view="bento"] button.card-room {
     /* the chip floats over the picture, so it needs a solid backing of its own */
-    width: auto; max-width: 100%; padding: 3px 7px; font-size: 10.5px; border-radius: 7px;
-    background: var(--bento-fade); border-color: var(--line-strong);
+    width: auto; max-width: 100%; padding: 3px 7px; font-size: 10.5px; border-radius: var(--radius);
+    background: var(--surface); border-color: var(--line-strong);
   }
   body[data-view="bento"] .group-menu {
     position: absolute; right: 0; left: auto; top: calc(100% + 6px); width: 172px;
-    margin-top: 0; z-index: 8; box-shadow: var(--card-hover-shadow);
+    margin-top: 0; z-index: 8; box-shadow: var(--shadow-pop);
   }
   /* the open menu hangs past the tile, so that tile has to sit above its neighbours */
   body[data-view="bento"] .card:has(button.card-group[aria-expanded="true"]),
@@ -1102,25 +1016,18 @@ try {
     header { display: contents; }
     .top {
       position: sticky; top: 8px; z-index: 20;
-      max-width: 1180px; margin: 0 auto 12px; padding: 9px 11px;
-      border: 1px solid var(--glass-line); border-radius: 16px;
-      background: linear-gradient(180deg, var(--sticky-a), var(--sticky-b));
-      backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
-      box-shadow: var(--shadow);
+      max-width: none; margin: 0; padding: 8px 14px;
+      border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
+      background: var(--surface);
     }
     /* the field keeps its own fill, so a card scrolling underneath the bar can
        never read through the search box */
-    input[type="search"] { background: var(--field-fill); }
+    input[type="search"] { background: var(--surface); }
+    #boards { padding: 0 14px; }
     #groupbar {
-      max-width: 1180px; margin: 0 auto 18px; padding: 8px 11px;
-      border: 1px solid var(--glass-line); border-radius: 14px;
-      background: linear-gradient(180deg, var(--sticky-a), var(--sticky-b));
-      backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
-      /* The fold wrapper clips this panel (that is what makes the fold work), so
-         an outer shadow cannot fade out below it: it stops dead at the wrapper's
-         edge and reads as a translucent band in the gap under the bar. The bar
-         keeps the light line on its top edge instead. */
-      box-shadow: inset 0 1px 0 var(--glass-line);
+      max-width: none; margin: 0 0 18px; padding: 8px 14px;
+      border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
+      background: var(--surface);
     }
   }
   /* On a phone the header is three rows: title and count, then the layout
@@ -1159,11 +1066,11 @@ try {
     body[data-view="bento"] .card[data-weight="tall"] { grid-column: auto; grid-row: auto; }
     body[data-view="bento"] .card .shot {
       position: static; inset: auto; z-index: auto; aspect-ratio: 16 / 10; padding: 0;
-      border-radius: 15px 15px 0 0;
+      border-radius: var(--radius-card) var(--radius-card) 0 0;
     }
     body[data-view="bento"] .card .body {
       display: flex; flex-direction: column; align-items: stretch; gap: 3px;
-      margin-top: 0; padding: 12px 13px 13px; border-radius: 0 0 15px 15px; background: none;
+      margin-top: 0; padding: 10px 11px 11px; border-radius: 0 0 var(--radius-card) var(--radius-card); background: none;
     }
     /* the tile is a stacked card again, so the pick goes back into the flow */
     body[data-view="bento"] .card .picks {
@@ -1172,11 +1079,11 @@ try {
     }
     body[data-view="bento"] .room-pick-menu {
       position: static; top: auto; left: auto; right: auto; width: auto; margin-top: 5px;
-      box-shadow: var(--input-inset);
+      box-shadow: none;
     }
     body[data-view="bento"] .group-menu {
       position: static; top: auto; left: auto; right: auto; width: auto; margin-top: 5px;
-      box-shadow: var(--input-inset);
+      box-shadow: none;
     }
     body[data-view="bento"] .card .body h2 { display: block; font-size: 14.5px; }
     body[data-view="bento"] .card .sub,
@@ -1197,18 +1104,16 @@ try {
   .modal {
     position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
     background: var(--scrim);
-    backdrop-filter: blur(7px); -webkit-backdrop-filter: blur(7px);
     padding: 20px;
   }
   .modal[hidden] { display: none; }
   .modal-card {
     width: min(420px, 100%); max-height: calc(100vh - 40px); overflow: auto;
-    background: linear-gradient(180deg, var(--modal-a), var(--modal-b));
-    backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
-    border: 1px solid var(--glass-line); border-radius: 18px; padding: 20px 20px 15px;
-    box-shadow: var(--modal-shadow);
+    background: var(--surface);
+    border: 1px solid var(--line); border-radius: var(--radius-card); padding: 18px 18px 14px;
+    box-shadow: var(--shadow-pop);
   }
-  .modal-card h2 { margin: 0 0 8px; font-size: 16px; }
+  .modal-card h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
   .modal-card p { margin: 0 0 16px; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
   /* the board name leads the delete confirmation; the file id trails it muted */
   #del-detail { margin: 0 0 16px; }
@@ -1218,10 +1123,9 @@ try {
   .field { display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px; }
   .field span { font-size: 11.5px; color: var(--muted); }
   .field input {
-    width: 100%; padding: 8px 10px; font: inherit; font-size: 13.5px;
-    color: var(--ink); background: var(--input-bg-strong);
-    border: 1px solid var(--line-strong); border-radius: 9px; outline: none;
-    box-shadow: var(--input-inset);
+    width: 100%; height: 30px; padding: 0 9px; font: inherit; font-size: 13px;
+    color: var(--ink); background: var(--surface-2);
+    border: 1px solid var(--line-strong); border-radius: var(--radius); outline: none;
   }
   .field input:focus { border-color: var(--accent); box-shadow: var(--ring); }
   .colors { display: flex; gap: 8px; flex-wrap: wrap; border: 0; margin: 0 0 15px; padding: 0; min-width: 0; }
@@ -1235,24 +1139,23 @@ try {
   .swatch input:checked + span { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--sw); }
   .swatch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 3px; }
   .dangerbtn {
-    font: inherit; font-size: 12.5px; cursor: pointer; padding: 7px 13px; border-radius: 9px;
-    color: #fff; background: linear-gradient(180deg, var(--danger-a), var(--danger-b));
-    border: 1px solid var(--btn-line);
-    box-shadow: var(--btn-glow), var(--btn-inset);
+    font: inherit; font-size: 12.5px; cursor: pointer; height: 30px; padding: 0 11px; border-radius: var(--radius);
+    color: var(--accent-ink); background: var(--danger);
+    border: 1px solid var(--danger);
   }
-  .dangerbtn:hover { filter: brightness(.96); }
+  .dangerbtn:hover { background: var(--danger-hover); border-color: var(--danger-hover); }
   .dangerbtn:disabled { opacity: .6; cursor: default; filter: none; }
   .modal-note { margin: -4px 0 12px !important; font-size: 12px !important; color: var(--danger) !important; }
   .ghost {
-    font: inherit; font-size: 12.5px; padding: 7px 12px; cursor: pointer;
-    border-radius: 9px; border: 1px solid var(--line-strong);
-    background: var(--ghost-bg); color: var(--ink);
+    font: inherit; font-size: 12.5px; height: 30px; padding: 0 10px; cursor: pointer;
+    border-radius: var(--radius); border: 1px solid var(--line-strong);
+    background: var(--surface); color: var(--ink);
   }
-  .ghost:hover { border-color: var(--accent); background: var(--ghost-bg-hover); }
+  .ghost:hover { border-color: var(--line-strong); background: var(--surface-hover); }
   .modal-hint { margin: 12px 0 0 !important; font-size: 11.5px !important; color: var(--muted) !important; text-align: right; }
   .holdbtn {
     position: relative; overflow: hidden; min-width: 168px; justify-content: center;
-    display: inline-flex; align-items: center; padding: 7px 14px; border-radius: 9px;
+    display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border-radius: var(--radius);
     border: 1px solid var(--danger-line); background: var(--danger-bg); color: var(--danger);
     font: inherit; font-size: 12.5px; cursor: pointer; user-select: none; touch-action: none;
   }
@@ -1263,36 +1166,33 @@ try {
   .holdbtn .lbl { position: relative; }
   .holdbtn:disabled { cursor: default; }
   footer {
-    max-width: 1180px; margin: 26px auto 0; color: var(--muted); font-size: 11px;
+    max-width: 1136px; margin: 26px auto 0; padding: 0 22px; color: var(--muted); font-size: 11px;
   }
-  .empty { max-width: 1180px; margin: 38px auto; color: var(--muted); font-size: 13px; }
+  .empty { max-width: 1136px; margin: 38px auto; padding: 0 22px; color: var(--muted); font-size: 13px; }
   /* shown only when the catalogue and the server disagree: the static cards
      stay put and this banner explains why they may be stale */
   #server-banner {
     display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-    max-width: 1180px; margin: 0 auto 14px; padding: 9px 12px;
-    border: 1px solid var(--danger-line); border-radius: 14px;
-    background: var(--panel-strong); color: var(--ink); font-size: 12.5px;
-    box-shadow: var(--shadow);
-    backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+    max-width: 1136px; margin: 0 auto 14px; padding: 8px 12px;
+    border: 1px solid var(--danger-line); border-radius: var(--radius);
+    background: var(--surface); color: var(--ink); font-size: 12.5px;
   }
   #server-banner[hidden] { display: none; }
   #server-banner .banner-text { flex: 1 1 220px; min-width: 0; line-height: 1.45; }
   #server-banner .banner-retry,
   #server-banner .banner-close {
-    font: inherit; font-size: 12.5px; cursor: pointer; border-radius: 9px;
-    border: 1px solid var(--line-strong); background: var(--ghost-bg); color: var(--ink);
+    font: inherit; font-size: 12.5px; height: 28px; cursor: pointer; border-radius: var(--radius);
+    border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink);
   }
-  #server-banner .banner-retry { padding: 6px 13px; border-color: var(--accent); background: var(--accent-soft); }
-  #server-banner .banner-close { padding: 6px 9px; }
+  #server-banner .banner-retry { padding: 0 10px; border-color: var(--accent); background: var(--accent-soft); }
+  #server-banner .banner-close { padding: 0 8px; }
   #toast {
     position: fixed; left: 50%; bottom: 22px; z-index: 60;
     transform: translateX(-50%) translateY(8px);
-    max-width: min(420px, calc(100% - 32px)); padding: 9px 14px; border-radius: 11px;
+    max-width: min(420px, calc(100% - 32px)); padding: 8px 12px; border-radius: var(--radius);
     font-size: 12.5px; line-height: 1.4; color: var(--toast-ink);
-    background: var(--toast-bg); border: 1px solid var(--glass-line);
-    box-shadow: var(--modal-shadow);
-    backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+    background: var(--toast-bg); border: 1px solid var(--line);
+    box-shadow: var(--shadow-pop);
     opacity: 0; pointer-events: none;
     transition: opacity .16s ease, transform .16s ease;
   }
@@ -1328,9 +1228,6 @@ try {
     body[data-view="bento"] button.card-group,
     body[data-view="bento"] button.card-room { font-size: 12px; }
     body[data-view="bento"] .card[data-weight="large"] .meta { font-size: 13px; }
-  }
-  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-    header, #groupbar, .top, .card, .modal-card, #server-banner { background: var(--fallback-bg); }
   }
 </style>
 </head>
@@ -3137,7 +3034,7 @@ ${roomModals}
     // a dark catalogue
     const themeMeta = document.querySelector('meta[name="theme-color"]');
     if (themeMeta) {
-      themeMeta.setAttribute("content", theme === "dark" ? "#0b0d16" : "#eef1f8");
+      themeMeta.setAttribute("content", theme === "dark" ? "#0f1011" : "#f7f7f8");
     }
     if (remember) {
       try {

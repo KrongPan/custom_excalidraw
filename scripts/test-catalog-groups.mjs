@@ -1511,7 +1511,9 @@ await cdp.mediaScheme("dark");
 await cdp.evaluate("localStorage.removeItem('boards-theme')");
 await cdp.reload();
 await cdp.waitFor("typeof __t === 'object' && __t.keys().length === 3", { label: "os dark" });
-check("theme: with no stored choice the OS preference wins", (await cdp.evaluate("__t.theme().attr")) === "dark");
+check("theme: with no stored choice light stays the default, not the OS", (await cdp.evaluate("__t.theme().attr")) === "light");
+await cdp.click("#theme-toggle");
+await cdp.waitFor("__t.theme().attr === 'dark'", { label: "dark applied" });
 await cdp.quiet();
 const mobileDarkShot = await cdp.screenshot(path.join(OUT, "mobile-dark.png"));
 check("theme: a dark screenshot was kept for review", existsSync(mobileDarkShot), mobileDarkShot);
@@ -1519,7 +1521,7 @@ await cdp.mediaScheme("light");
 await cdp.evaluate("localStorage.removeItem('boards-theme')");
 await cdp.reload();
 await cdp.waitFor("typeof __t === 'object' && __t.keys().length === 3", { label: "os light" });
-check("theme: going back to a light OS preference paints light again", (await cdp.evaluate("__t.theme().attr")) === "light");
+check("theme: a light OS preference also paints light", (await cdp.evaluate("__t.theme().attr")) === "light");
 
 /* ---------------------------------------------- rename and delete a board */
 await cdp.click(`${cardSel(G1, SEEDS[0].id)} .rename`);
