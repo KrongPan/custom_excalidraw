@@ -191,13 +191,18 @@ app/                    # ตัวแอป (React + @excalidraw/excalidraw 0.1
   src/GridResizeControl.jsx # ลากเส้นแบ่งช่องเพื่อยืดแถว/คอลัมน์
   src/HistoryPanel.jsx  # แผงประวัติ + การกู้คืน
   src/tools/LassoTool.jsx
-  server.mjs            # node:http API + WebSocket ต่อกระดาน + static (dependency เดียว: ws)
+  server.mjs            # node:http API + WebSocket ต่อกระดาน + static
+  db.mjs                # ชั้นเก็บ metadata เดียวของแอป (Prisma + SQLite/Postgres) — ที่เดียวที่ import @prisma/client
+  prisma/schema.prisma  # โมเดล ผู้ใช้/ห้อง/สมาชิก/หมวด/กระดาน/join/ประวัติ + migrations
   identity.mjs          # ชั้นระบุตัวผู้ใช้ (pluggable ตาม AUTH_MODE) — ใช้ทั้ง HTTP และ WebSocket
   oidc.mjs              # เส้นทาง /auth/login, /auth/callback, /auth/logout (openid-client + PKCE + session cookie)
   Dockerfile            # multi-stage: vite build -> node:24-slim (build context = repo root)
 gallery/
   scenes/               # ← กระดานทั้งหมด (<id>/scene.excalidraw) ไดเรกทอรีเดียวกับที่ API อ่าน/เขียน
-    .groups.json        # หมวดหมู่กระดาน (ชื่อ+สี) ไฟล์เดียว — ไม่ถูกนับเป็นกระดาน
+    boards.db           # ฐานข้อมูล metadata (ผู้ใช้/ห้อง/หมวด/ชื่อกระดาน/ประวัติ) — สร้างเองตอน start
+    .groups.json        # ของเก่า: อ่านครั้งเดียวตอน import แล้วไม่ถูกเขียนอีก
+    .rooms.json         # ของเก่า: เหมือน .groups.json
+    <id>.meta.json      # ของเก่า: เหมือน .groups.json (คงไว้ให้ rollback ได้)
   build.mjs             # สแกน scenes/<id>/ -> พรีวิว PNG + catalog (index.html)
   site/                 # ผลลัพธ์ของ build.mjs (ไม่ commit)
 docker/entrypoint.sh    # ตอน start: migrate กระดานรุ่นแบน + เขียน catalog
@@ -214,8 +219,7 @@ scripts/                # CLI สร้างตาราง, migrate, watch-pre
 ```
 gallery/scenes/<id>/
   scene.excalidraw               ← ไฟล์ที่ editor อ่าน/เขียน (JSON มาตรฐานของ Excalidraw)
-  meta.json                      ← ชื่อ/คำอธิบาย/หมวด + ผู้สร้าง/ผู้แก้ล่าสุด (ไม่มีก็ได้)
-  history/index.json             ← ใครเป็นคนเซฟที่ทำให้เกิด snapshot แต่ละไฟล์ (ไม่มีก็ได้)
+  (metadata อยู่ในฐานข้อมูล ไม่ใช่ไฟล์ในโฟลเดอร์นี้แล้ว)
   history/changes/<เวลา ISO>.excalidraw.gz  ← สำเนาก่อนถูกเขียนทับ (ทุก 30 ครั้งที่เซฟ)
   history/daily/<วันที่>.excalidraw.gz      ← สำเนาสุดท้ายของแต่ละวัน (เก็บ 30 วัน)
 ```
@@ -226,18 +230,32 @@ gallery/scenes/<id>/
 - `HISTORY_KEEP=0` = ปิด history ทั้งหมด (ไม่เขียนอะไรใต้ `history/` เลย)
 - เซิร์ฟเวอร์ **แปลงไฟล์ history รุ่นแบนตอน start ครั้งเดียว** (รันซ้ำได้): ไฟล์ใหม่สุดของแต่ละวัน → `daily/` (ไม่เกิน `HISTORY_DAYS` วัน), ที่เหลือใหม่สุด → `changes/` (ไม่เกิน `HISTORY_KEEP` ชุด) แล้วลบไฟล์เดิมที่เหลือทิ้ง; ปิดด้วย `HISTORY_MIGRATE=0`; สรุปหนึ่งบรรทัดต่อกระดานลง log
   (วันของแต่ละ snapshot ดูจาก **mtime ของไฟล์** — คัดลอกข้อมูลด้วย `ditto`/`cp -a` เสมอ ถ้าเครื่องมือทิ้ง mtime ทุกไฟล์จะกลายเป็นวันเดียวกันและ log จะเตือน)
-- หมวดหมู่เก็บรวมที่ `gallery/scenes/.groups.json` ไฟล์เดียว (ขึ้นต้นด้วยจุด จึงไม่ถูกนับเป็นกระดาน)
-- ห้องเก็บรวมที่ `gallery/scenes/.rooms.json` ไฟล์เดียว: `{version:1, rooms:[{id,name,color,everyone,members:[…],createdAt,updatedAt}]}` — `id` หน้าตา `/^room_[0-9a-f]{8}$/`, สมาชิกแต่ละคนเป็น `{userId, role}` โดย `role` = `owner`/`member`
-- กระดานจำห้องของตัวเองไว้ใน `meta.json` (`"roomId"`) และหมวดจำห้องไว้ใน `.groups.json` (`"roomId"` ต่อหมวด)
+- **scene และ snapshot ยังเป็นไฟล์** ใต้โฟลเดอร์กระดานเหมือนเดิม ส่วน **metadata ทั้งหมดอยู่ในฐานข้อมูล**: ผู้ใช้ที่ระบบเห็น, ห้อง+สมาชิก+role, หมวดหมู่ (แยกตามห้อง), ชื่อ/คำอธิบาย/แท็ก/ห้อง/ผู้สร้าง-ผู้แก้ของกระดาน, ตาราง join กระดาน↔หมวด และ index ของประวัติ — เข้าถึงผ่าน `app/db.mjs` ที่เดียว (`server.mjs` ไม่ import Prisma เอง)
+- ค่าเริ่มต้นเป็น SQLite ที่ `file:<DATA_DIR>/boards.db` (`DATABASE_URL`) เปิด WAL + busy_timeout 5 วินาที; ทุกการเปลี่ยนหลายขั้น (ย้ายห้อง, ลบห้อง/หมวด, import) อยู่ใน transaction เดียว
+- หมวดหมู่และห้อง **ไม่ผูกด้วย foreign key** โดยตั้งใจ: `roomId` ที่ชี้ห้องที่ถูกลบยังอ่านได้เหมือนเดิม (แอปตีความเป็นห้องกลาง) ซึ่งเป็นพฤติกรรมเดิมของไฟล์ JSON
   - ไม่มี `roomId` (หรือชี้ไปห้องที่หายไปแล้ว) = ถือว่าอยู่ห้อง `everyone` ตั้งต้น; ถ้าไม่มีห้อง `everyone` เหลืออยู่ กระดานนั้นจะเห็นได้เฉพาะผู้ดูแล (กันไม่ให้กระดานหลุดมือคนที่ซ่อมได้)
-- **start ครั้งแรกหลังอัปเดต** เซิร์ฟเวอร์สร้างห้อง `ทั่วไป` ให้ก่อน แล้วย้ายกระดาน/หมวดที่ยังไม่มีห้องเข้าไป (มี `.rooms.json` อยู่แล้วจะข้าม) และพิมพ์สรุปหนึ่งบรรทัดลง log — ข้อมูลเดิมไม่ถูกแก้อย่างอื่น
+- **start ครั้งแรกหลังอัปเดต** (ยังไม่มี marker ในฐานข้อมูล) เซิร์ฟเวอร์ import `.rooms.json`, `.groups.json`, `meta.json`/`<id>.meta.json` และ `history/index.json` เข้าฐานข้อมูลใน transaction เดียว แล้วสร้างห้อง `ทั่วไป` ให้กระดาน/หมวดที่ยังไม่มีห้อง — ไฟล์ JSON **ไม่ถูกแก้หรือลบ** จึง rollback ได้ด้วยการถอย image กลับ (เวอร์ชันเก่าอ่านไฟล์เดิม) และ import รอบสองเป็น no-op เพราะมี marker
+  - ถ้า import ล้มกลางทาง transaction ทั้งก้อนถูกยกเลิกและ start ใหม่จะลองอีกครั้ง
+  - หลัง import แล้ว ไฟล์ `.rooms.json`/`.groups.json`/`meta.json` เป็นเพียงของเก่าที่ไม่มีใครอ่าน — แก้ไฟล์เหล่านั้นจะไม่มีผล
 - ไฟล์ดิบของทุกกระดานอยู่ที่ `/scenes/<id>.excalidraw` — ดาวน์โหลดจากการ์ดในหน้ารวมได้
-- สำรอง: `cp -a gallery/scenes ~/backups/scenes-$(date +%F)` ได้ทั้ง scene, meta และ history
+- สำรอง: หยุด container แล้ว `cp -a gallery/scenes ~/backups/scenes-$(date +%F)` (ได้ทั้ง scene, history และ `boards.db` ถ้าเก็บ DATA_DIR เดียวกัน) — หรือ `sqlite3 boards.db ".backup ..."` ถ้าต้องการสำรองขณะรัน
 - กู้ snapshot: `gunzip -c gallery/scenes/<id>/history/changes/<ไฟล์>.excalidraw.gz > gallery/scenes/<id>/scene.excalidraw` (ของชั้น `daily/` ก็แบบเดียวกัน)
   (snapshot ถูกเก็บ**ก่อน**เขียนทับ จึงเป็นเนื้อหาของเซฟครั้งก่อนหน้า; ถ้าแอปเปิดอยู่ให้หยุดแก้ก่อนวางไฟล์)
 - **undo ในตัว Excalidraw ไม่ใช่ history ที่เก็บถาวร** — undo stack อยู่ในหน่วยความจำแท็บนั้น สิ่งที่คงอยู่คือ snapshot ข้างต้น
 
 `id` ต้องตรง `/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/`; static ป้องกัน traversal ด้วยการเช็ก path ให้อยู่ใน root และ `/scenes/…` เสิร์ฟเฉพาะ id ที่ผ่าน regex (ยิง `history/` ผ่าน HTTP ไม่ได้ ต้องอ่านผ่าน `/api/boards/:id/history/…`)
+
+### เปลี่ยนจาก SQLite ไป PostgreSQL
+
+migration ชุดปัจจุบันเขียนเฉพาะ SQLite จึงใช้กับ Postgres ตรง ๆ ไม่ได้ — สร้าง baseline ใหม่ครั้งเดียวตอนย้าย:
+
+1. แก้ `app/prisma/schema.prisma`: `provider = "postgresql"` (โมเดลไม่ต้องแก้; `Json` → `jsonb`, id/DateTime เป็นชนิดที่ Prisma แปลงให้)
+2. ลบ `app/prisma/migrations/` ทั้งโฟลเดอร์ แล้วรัน `cd app && DATABASE_URL=postgresql://… npx prisma migrate dev --name init` เพื่อสร้าง baseline สำหรับ Postgres (ทำที่เครื่อง dev; อย่าให้ production สร้างเอง)
+3. ตั้ง `DATABASE_URL` ของ container เป็น connection string ของ Postgres แล้ว `docker compose up -d --build` — entrypoint รัน `prisma migrate deploy` ให้เอง
+4. ย้ายข้อมูล: เปิดเซิร์ฟเวอร์ชั่วคราวด้วย `DATA_DIR` เดิมแต่ `DATABASE_URL` ชี้ Postgres ปลายทาง — import จะทำงานครั้งแรก (marker ยังไม่มี) และคัดลอก metadata ทั้งหมดให้
+5. อย่าลบโฟลเดอร์ `DATA_DIR` เดิมจนกว่าจะตรวจแล้ว; scene/history ยังต้องใช้โฟลเดอร์นั้นต่อ (ฐานข้อมูลเก็บแค่ metadata)
+
+หมายเหตุ: SQL ใน `db.mjs` เป็น Prisma API ล้วน (ไม่มี raw query ยกเว้น `PRAGMA` ตอนเปิด SQLite ซึ่งข้ามเมื่อเป็น provider อื่น)
 
 ---
 
@@ -462,10 +480,11 @@ node app/server.mjs
 
 | ที่ | ฟิลด์ |
 |---|---|
-| `meta.json` ของกระดาน | `createdBy`, `updatedBy` = `{id,name}` + `updatedAt` (ตอนสร้างบันทึกแค่ `createdBy`) |
-| `meta.json` — เปลี่ยนชื่อ/คำอธิบาย/หมวด | `updatedBy` + `updatedAt` |
-| `.groups.json` | `createdBy` ตอนสร้าง, `updatedBy` ตอนเปลี่ยนชื่อ/สี |
-| `history/index.json` | `{ "<ไฟล์>.excalidraw.gz": { by, savedAt } }` — actor คือคนที่กดเซฟครั้งที่ทำให้เกิด snapshot นั้น; GET history แนบ `by` มาให้ทุกแถว (ไฟล์ `.gz` ไม่ถูกแตะ) |
+| ตาราง `Board` | `createdBy`, `updatedBy` = `{id,name}` + `updatedAt` (ตอนสร้างบันทึกแค่ `createdBy`) |
+| `Board` — เปลี่ยนชื่อ/คำอธิบาย/หมวด/ห้อง | `updatedBy` + `updatedAt` |
+| ตาราง `Category` | `createdBy` ตอนสร้าง, `updatedBy` ตอนเปลี่ยนชื่อ/สี |
+| ตาราง `HistoryNote` | `{ boardId, name, actorId, actorName, savedAt }` — actor คือคนที่กดเซฟครั้งที่ทำให้เกิด snapshot นั้น; GET history แนบ `by` มาให้ทุกแถว (ไฟล์ `.gz` ไม่ถูกแตะ) |
+| ตาราง `User` | `id`, `name`, `firstSeenAt`, `lastSeenAt` — อัปเดตไม่ถี่กว่าวินาทีละครั้งต่อคน |
 | การกู้คืนประวัติ | ทั้ง snapshot ที่เกิดจากการกู้คืน และ snapshot "ก่อนกู้คืน" ถูกบันทึกด้วยชื่อคนที่กดกู้คืน |
 
 โหมด `none` ไม่มีตัวตนจริง แต่ editor ยังส่งชื่อที่ผู้ใช้ตั้งเอง (ค่าเริ่มต้น `แขก NN`, เก็บใน `localStorage`) มากับคำขอเขียน
@@ -515,6 +534,7 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 |---|---|---|
 | `PORT` | `5002` | พอร์ตในคอนเทนเนอร์ (compose แมปออกเป็น 5001) |
 | `DATA_DIR` | `/data` | โฟลเดอร์กระดาน (mount จาก `gallery/scenes`) |
+| `DATABASE_URL` | `file:<DATA_DIR>/boards.db` | ฐานข้อมูล metadata ของ Prisma; เปลี่ยนเป็น `postgresql://…` ได้หลังสร้าง baseline ใหม่ (ดูหัวข้อที่เก็บข้อมูล) |
 | `GALLERY_DIR` | `/gallery` | catalog ที่ generate แล้ว (mount จาก `gallery/site`) |
 | `APP_DIR` | `/srv/dist` | ไฟล์ SPA ที่ build แล้ว |
 | `HISTORY_EVERY` | `30` | เก็บ change snapshot ทุกกี่ครั้งที่เซฟ (`1` = ทุกครั้ง) |
@@ -560,6 +580,7 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 
 ```bash
 node scripts/test-board-storage.mjs    # โฟลเดอร์ต่อกระดาน, history (changes/daily), meta, DELETE
+node scripts/test-db.mjs               # import จาก JSON + idempotent, CRUD ห้อง/หมวด, ย้ายห้อง, ลบห้องที่มีกระดาน, restart
 node scripts/test-history.mjs          # history 2 ชั้น: ทุก 30 เซฟ, daily ต่อวัน, prune, counter, migrate ไฟล์เก่า, traversal
 node scripts/test-history-restore.mjs  # กู้คืน: เขียนทับด้วย snapshot ที่เลือก, เก็บ scene เดิมก่อนเสมอ (undo ได้), 400/404, broadcast, save ที่ค้างใน debounce ถูกเขียนก่อน
 node scripts/test-board-meta.mjs       # เปลี่ยนชื่อ/คำอธิบาย + broadcast

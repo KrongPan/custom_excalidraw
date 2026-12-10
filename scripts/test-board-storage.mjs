@@ -23,6 +23,7 @@ import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readBoardMeta } from "./lib/metadata.mjs";
 
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
 const ROOT = resolve(HERE, "..");
@@ -207,6 +208,15 @@ let server = null;
 try {
   /* ---------------------------------------------------------- folder layout */
 
+  // one board in the pre-folder layout: the boot import has to read it
+  await writeFile(join(dataDir, "legacy-board.excalidraw"), `${JSON.stringify(sceneWith([rect("old", 1)]), null, 2)}\n`);
+  await writeFile(join(dataDir, "legacy-board.meta.json"), `${JSON.stringify({ title: "Legacy board" }, null, 2)}\n`);
+  await mkdir(join(dataDir, ".history", "legacy-board"), { recursive: true });
+  await writeFile(
+    join(dataDir, ".history", "legacy-board", "2026-01-01T00-00-00-000Z.excalidraw"),
+    `${JSON.stringify(sceneWith([]), null, 2)}\n`,
+  );
+
   server = await startServer(dataDir, { HISTORY_EVERY: "1" });
   const { base } = server;
   process.stdout.write(`storage tests — ${base}, DATA_DIR=${dataDir}\n`);
@@ -263,12 +273,13 @@ try {
     assert.ok(!res.text.includes(join(dataDir, id)), "the response must not contain absolute paths");
   });
 
-  await step("PATCH meta round-trips through <id>/meta.json", async () => {
+  await step("PATCH meta round-trips through the database", async () => {
     const res = await api(base, `/api/boards/${id}/meta`, jsonInit("PATCH", { title: "  โครงสร้างใหม่  " }));
     assert.equal(res.status, 200);
     assert.equal(res.body.title, "โครงสร้างใหม่");
-    const saved = JSON.parse(await readFile(join(dataDir, id, "meta.json"), "utf8"));
+    const saved = readBoardMeta(dataDir, id);
     assert.deepEqual(saved, { title: "โครงสร้างใหม่", roomId: defaultRoom });
+    await assert.rejects(stat(join(dataDir, id, "meta.json")), "metadata is not written as a file");
     const read = await api(base, `/api/boards/${id}/meta`);
     assert.equal(read.body.title, "โครงสร้างใหม่");
     const list = await api(base, "/api/boards");
@@ -292,14 +303,6 @@ try {
   /* --------------------------------------------------------------- legacy */
 
   await step("a pre-seeded legacy flat board is listed and read", async () => {
-    await writeFile(join(dataDir, "legacy-board.excalidraw"), `${JSON.stringify(sceneWith([rect("old", 1)]), null, 2)}\n`);
-    await writeFile(join(dataDir, "legacy-board.meta.json"), `${JSON.stringify({ title: "Legacy board" }, null, 2)}\n`);
-    await mkdir(join(dataDir, ".history", "legacy-board"), { recursive: true });
-    await writeFile(
-      join(dataDir, ".history", "legacy-board", "2026-01-01T00-00-00-000Z.excalidraw"),
-      `${JSON.stringify(sceneWith([]), null, 2)}\n`,
-    );
-
     const list = await api(base, "/api/boards");
     const board = list.body.boards.find((entry) => entry.id === "legacy-board");
     assert.ok(board, "legacy board missing from the list");
@@ -327,10 +330,11 @@ try {
 
     const scene = JSON.parse(await readFile(join(dataDir, "legacy-board", "scene.excalidraw"), "utf8"));
     assert.equal(scene.elements[0].id, "new");
-    const meta = JSON.parse(await readFile(join(dataDir, "legacy-board", "meta.json"), "utf8"));
+    const meta = readBoardMeta(dataDir, "legacy-board");
     assert.equal(meta.title, "Legacy board");
     await assert.rejects(stat(join(dataDir, "legacy-board.excalidraw")), "the flat scene should be gone");
-    await assert.rejects(stat(join(dataDir, "legacy-board.meta.json")), "the flat sidecar should be gone");
+    // the old sidecar is a rollback artifact: the save writes the database, not the file
+    assert.equal(JSON.parse(await readFile(join(dataDir, "legacy-board.meta.json"), "utf8")).title, "Legacy board");
     await assert.rejects(stat(join(dataDir, ".history", "legacy-board")), "the legacy history dir should be gone");
 
     const tiers = join(dataDir, "legacy-board", "history");

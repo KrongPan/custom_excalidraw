@@ -30,6 +30,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readBoardMeta, readGroups, readRooms } from "./lib/metadata.mjs";
 
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
 const ROOT = resolve(HERE, "..");
@@ -270,10 +271,8 @@ const groupNames = (groups) => groups.map((group) => group.name).sort();
 
 const main = async () => {
   process.stdout.write("room categories\n");
-  const box = await startServer({ env: AUTH });
-  let base = box.base;
-  const dir = box.dataDir;
-  await box.stop();
+  // seed first: the JSON import runs once, on the first boot that finds data
+  const dir = await mkdtemp(join(tmpdir(), "boards-room-categories-"));
   await seedOldShape(dir);
   const groupsPath = join(dir, ".groups.json");
   const beforeGroups = await readFile(groupsPath, "utf8");
@@ -284,9 +283,10 @@ const main = async () => {
 
   /* ---- migration: old shape -> one category store per room ---- */
   let boot = await startServer({ dataDir: dir, env: AUTH });
+  let base = boot.base;
 
   await step("migration scopes every global category into a room", async () => {
-    const store = await readJson(groupsPath);
+    const store = readGroups(dir);
     assert.equal(store.groups.length, 4, `expected 3 + 1 copy, got ${store.groups.length}`);
     const work = store.groups.find((group) => group.id === G_WORK);
     assert.equal(work.roomId, ROOM_A, "the group used by the default room stays there");
@@ -296,79 +296,47 @@ const main = async () => {
     assert.notEqual(workCopy.id, G_WORK);
     assert.equal(store.groups.find((group) => group.id === G_PRIVATE).roomId, ROOM_B);
     assert.equal(store.groups.find((group) => group.id === G_UNUSED).roomId, ROOM_A, "an unused group falls back to the default room");
-    assert.ok(boot.text().includes("group(s) scoped"), "the boot log names the migration");
+    assert.ok(boot.text().includes("metadata: imported the legacy JSON files"), "the boot log names the import");
+    assert.deepEqual(readRooms(dir).rooms.map((room) => [room.id, room.name]), [
+      [ROOM_A, "ทั่วไป"],
+      [ROOM_B, "ทีมดีไซน์"],
+    ]);
   });
 
   await step("migration re-files only the boards that moved rooms", async () => {
-    const copy = (await readJson(groupsPath)).groups.find((group) => group.name === "งาน" && group.id !== G_WORK);
-    const after = {};
+    const copy = readGroups(dir).groups.find((group) => group.name === "งาน" && group.id !== G_WORK);
     for (const id of ["board-a", "board-b", "board-c"]) {
-      after[id] = await readJson(join(dir, id, "meta.json"));
-      assert.equal(after[id].roomId, boardsBefore[id].roomId, `${id} keeps its room`);
+      const after = readBoardMeta(dir, id);
+      assert.equal(after.roomId, boardsBefore[id].roomId, `${id} keeps its room`);
     }
-    assert.equal(after["board-a"].groupId, G_WORK);
-    assert.equal(after["board-b"].groupId, copy.id, "the board in room B points at the copy");
-    assert.equal(after["board-c"].groupId, G_PRIVATE);
+    assert.equal(readBoardMeta(dir, "board-a").groupId, G_WORK);
+    assert.equal(readBoardMeta(dir, "board-b").groupId, copy.id, "the board in room B points at the copy");
+    assert.equal(readBoardMeta(dir, "board-c").groupId, G_PRIVATE);
   });
 
   await step("a board from before rooms is filed in the default room", async () => {
-    const meta = await readJson(join(dir, "board-old", "meta.json"));
-    assert.equal(meta.roomId, ROOM_A);
-    const journal = await readJson(join(dir, ".roomless-boards-migration.json"));
-    assert.deepEqual(journal.boards, [{ id: "board-old", roomId: ROOM_A }]);
+    assert.equal(readBoardMeta(dir, "board-old").roomId, ROOM_A);
+    // the import keeps title/timestamps, it only adds the room
+    assert.equal(readBoardMeta(dir, "board-old").title, "กระดานก่อนมีห้อง");
   });
 
-  await step("the migration leaves a backup and a journal", async () => {
-    const backup = await readJson(join(dir, ".groups.json.bak"));
-    assert.equal(backup.groups.length, 3);
-    assert.ok(backup.groups.every((group) => !group.roomId), "the backup is the untouched global store");
-    const journal = await readJson(join(dir, ".room-categories-migration.json"));
-    assert.equal(journal.groups.length, 3);
-    assert.deepEqual(
-      journal.boards.map((entry) => [entry.id, entry.roomId]),
-      [["board-b", ROOM_B]],
-      "the journal says which board link was rewritten",
-    );
+  await step("the import leaves the legacy files untouched", async () => {
+    assert.equal(await readFile(groupsPath, "utf8"), beforeGroups, "the global group file is a rollback artifact now");
+    for (const id of ["board-a", "board-b", "board-c", "board-old"]) {
+      const onDisk = JSON.parse(await readFile(join(dir, id, "meta.json"), "utf8"));
+      assert.deepEqual(onDisk, boardsBefore[id], `${id}/meta.json is not rewritten`);
+    }
+    assert.equal(await stat(join(dir, ".groups.json.bak")).then(() => true, () => false), false);
   });
 
-  const firstBytes = await readFile(groupsPath, "utf8");
-  const firstStat = await stat(groupsPath);
   await boot.stop();
 
-  await step("a second boot is a no-op: same bytes, same mtime", async () => {
+  await step("a second boot is a no-op", async () => {
     boot = await startServer({ dataDir: dir, env: AUTH });
     base = boot.base;
-    assert.equal(await readFile(groupsPath, "utf8"), firstBytes);
-    assert.equal((await stat(groupsPath)).mtimeMs, firstStat.mtimeMs);
-    assert.ok(!boot.text().includes("group(s) scoped"), "the second boot does not migrate again");
-  });
-
-  await step("the migration is reversible from the journal", async () => {
-    // not applied here (the suite keeps using the migrated world); this proves
-    // the recorded shape is enough to put every group back and re-point boards
-    const journal = await readJson(join(dir, ".room-categories-migration.json"));
-    const byId = new Map(journal.groups.map((group) => [group.id, group]));
-    assert.equal(byId.get(G_WORK).name, "งาน");
-    assert.ok(journal.boards.every((entry) => !byId.has(entry.id) || byId.has(entry.groupId)));
-    await writeFile(join(dir, ".groups.json"), `${JSON.stringify({ version: 1, groups: journal.groups }, null, 2)}\n`);
-    for (const entry of journal.boards) {
-      const meta = await readJson(join(dir, entry.id, "meta.json"));
-      await writeFile(join(dir, entry.id, "meta.json"), `${JSON.stringify({ ...meta, groupId: entry.groupId }, null, 2)}\n`);
-    }
-    const back = await readJson(groupsPath);
-    assert.ok(back.groups.every((group) => !group.roomId), "every group is global again");
-    assert.equal((await readJson(join(dir, "board-b", "meta.json"))).groupId, G_WORK);
-    // and the next boot migrates it again, to the same result
-    await boot.stop();
-    boot = await startServer({ dataDir: dir, env: AUTH });
-    base = boot.base;
-    const again = (await readJson(groupsPath)).groups;
-    assert.deepEqual(
-      again.map((group) => [group.name, group.roomId]),
-      JSON.parse(firstBytes).groups.map((group) => [group.name, group.roomId]),
-      "re-migrating lands on the same rooms",
-    );
-    assert.equal(again.length, 4);
+    assert.equal(await readFile(groupsPath, "utf8"), beforeGroups);
+    assert.equal(readGroups(dir).groups.length, 4);
+    assert.ok(!boot.text().includes("metadata: imported"), "the import runs once");
   });
 
   /* ---- categories are per room through the API ---- */
@@ -398,14 +366,14 @@ const main = async () => {
     assert.ok(bAfter, "room B still has its งาน");
     assert.equal(bAfter.name, bBefore.name);
     assert.equal(bAfter.id, bBefore.id);
-    assert.equal((await readJson(join(dir, "board-b", "meta.json"))).groupId, bAfter.id, "the board keeps its category");
+    assert.equal(readBoardMeta(dir, "board-b").groupId, bAfter.id, "the board keeps its category");
   });
 
   await step("a board cannot borrow the other room's category", async () => {
     const bGroup = (await listGroups(base, ROOM_B, ADMIN)).find((group) => group.name === "งาน");
     const res = await api(base, "/api/boards/board-a/meta", json("PATCH", { groupId: bGroup.id }, ADMIN));
     assert.ok(res.status >= 400, `expected a refusal, got ${res.status}`);
-    const meta = await readJson(join(dir, "board-a", "meta.json"));
+    const meta = readBoardMeta(dir, "board-a");
     assert.notEqual(meta.groupId, bGroup.id);
   });
 

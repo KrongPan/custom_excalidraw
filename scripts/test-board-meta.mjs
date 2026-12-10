@@ -18,12 +18,28 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { readBoardMeta } from "./lib/metadata.mjs";
 
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
 const ROOT = resolve(HERE, "..");
 const SERVER = join(ROOT, "app", "server.mjs");
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+/** Seed the fields the meta endpoint exposes but this API never writes. */
+function seedExtras(dataDir, id, fields) {
+  const db = new DatabaseSync(join(dataDir, "boards.db"));
+  try {
+    db.prepare('UPDATE "Board" SET subtitle = ?, tags = ? WHERE id = ?').run(
+      fields.subtitle ?? null,
+      fields.tags ? JSON.stringify(fields.tags) : null,
+      id,
+    );
+  } finally {
+    db.close();
+  }
+}
 
 async function freePort() {
   return new Promise((ok, no) => {
@@ -144,12 +160,12 @@ try {
     assert.deepEqual(res.body, { id, title: id, subtitle: "", tags: [], groupId: null, groupIds: [], roomId: defaultRoom });
   });
 
-  await step("PATCH meta trims the title and persists the sidecar", async () => {
+  await step("PATCH meta trims the title and persists it", async () => {
     const res = await patchJson(id, { title: "  Test board  " });
     assert.equal(res.status, 200);
     assert.equal(res.body.title, "Test board");
-    const saved = JSON.parse(await readFile(join(dataDir, id, "meta.json"), "utf8"));
-    assert.deepEqual(saved, { title: "Test board", roomId: defaultRoom });
+    assert.deepEqual(readBoardMeta(dataDir, id), { title: "Test board", roomId: defaultRoom });
+    await assert.rejects(stat(join(dataDir, id, "meta.json")), "metadata is not written as a file");
   });
 
   await step("GET /api/boards reports the new title", async () => {
@@ -161,10 +177,7 @@ try {
   });
 
   await step("PATCH only the title keeps subtitle and tags", async () => {
-    await writeFile(
-      join(dataDir, id, "meta.json"),
-      `${JSON.stringify({ title: "Old", subtitle: "คำอธิบาย", tags: ["a", "b"] }, null, 2)}\n`,
-    );
+    seedExtras(dataDir, id, { subtitle: "คำอธิบาย", tags: ["a", "b"] });
     const res = await patchJson(id, { title: "Renamed" });
     assert.equal(res.status, 200);
     assert.deepEqual(res.body, {
@@ -176,9 +189,8 @@ try {
       groupIds: [],
       roomId: defaultRoom,
     });
-    const saved = JSON.parse(await readFile(join(dataDir, id, "meta.json"), "utf8"));
-    // the hand-written sidecar above lost its roomId; the patch puts back the
-    // room the board is read as, so it cannot drift into the default room
+    const saved = readBoardMeta(dataDir, id);
+    // the patch writes back the room the board is read as, so it cannot drift
     assert.deepEqual(saved, { title: "Renamed", subtitle: "คำอธิบาย", tags: ["a", "b"], roomId: defaultRoom });
   });
 
@@ -194,18 +206,19 @@ try {
       groupIds: [],
       roomId: defaultRoom,
     });
-    const saved = JSON.parse(await readFile(join(dataDir, id, "meta.json"), "utf8"));
+    const saved = readBoardMeta(dataDir, id);
     assert.deepEqual(saved, { subtitle: "คำอธิบาย", tags: ["a", "b"], roomId: defaultRoom });
   });
 
   await step("a blank title drops everything but the room", async () => {
-    await writeFile(join(dataDir, id, "meta.json"), `${JSON.stringify({ title: "Only" }, null, 2)}\n`);
+    seedExtras(dataDir, id, { subtitle: null, tags: null });
+    assert.equal((await patchJson(id, { title: "Only" })).status, 200);
     const res = await patchJson(id, { title: "" });
     assert.equal(res.status, 200);
     assert.equal(res.body.title, id);
     // title, subtitle, tags and groups are optional; the room is not, so the
-    // sidecar stays (holding nothing else) instead of disappearing
-    assert.deepEqual(JSON.parse(await readFile(join(dataDir, id, "meta.json"), "utf8")), { roomId: defaultRoom });
+    // row stays (holding nothing else) instead of disappearing
+    assert.deepEqual(readBoardMeta(dataDir, id), { roomId: defaultRoom });
   });
 
   await step("121 code points → 400, 120 → 200", async () => {
