@@ -602,6 +602,45 @@ export async function removeGroupTag(groupId, tagId) {
 }
 
 /**
+ * The tags a batch of groups carries themselves, as a map id -> tag list.
+ * Each entry is marked `source: "group"` so a board's inherited chip and a
+ * group header's own chip share one shape.
+ */
+export async function groupTagsForGroups(groupIds = []) {
+  const ids = [...new Set(groupIds.map((id) => text(id, 200)).filter(Boolean))];
+  if (!ids.length) return {};
+  const db = client();
+  const links = await db.groupTag.findMany({ where: { groupId: { in: ids } }, include: { tag: true } });
+  const result = {};
+  for (const groupId of ids) result[groupId] = [];
+  for (const link of links) {
+    if (!result[link.groupId]) continue;
+    result[link.groupId].push({ ...tagView(link.tag), source: "group", sourceId: link.groupId });
+  }
+  for (const groupId of ids) result[groupId].sort(byTagOrder);
+  return result;
+}
+
+/** How many boards and groups in a room carry each tag (delete confirmation). */
+export async function countTagUsage(roomId) {
+  const room = text(roomId, 200);
+  if (!room) return {};
+  const db = client();
+  const tags = await db.tag.findMany({ where: { roomId: room }, select: { id: true } });
+  if (!tags.length) return {};
+  const ids = tags.map((row) => row.id);
+  const [boardLinks, groupLinks] = await Promise.all([
+    db.boardTag.findMany({ where: { tagId: { in: ids } }, select: { tagId: true } }),
+    db.groupTag.findMany({ where: { tagId: { in: ids } }, select: { tagId: true } }),
+  ]);
+  const usage = {};
+  for (const id of ids) usage[id] = { boards: 0, groups: 0 };
+  for (const link of boardLinks) usage[link.tagId].boards += 1;
+  for (const link of groupLinks) usage[link.tagId].groups += 1;
+  return usage;
+}
+
+/**
  * Effective tags for a batch of boards: own tags first, then tags inherited
  * from the board's group(s), each entry carrying `source` and `sourceId`.
  * A tag already owned by the board is not repeated as inherited.

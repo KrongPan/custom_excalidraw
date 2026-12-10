@@ -547,13 +547,24 @@ node app/server.mjs
 | GET | `/api/boards/:id/history/changes/:name` | เนื้อ scene ใน snapshot (แตก gzip ให้แล้ว); ชื่อผิดรูปแบบ 400, ไม่พบไฟล์ 404 |
 | GET | `/api/boards/:id/history/daily/:name` | เหมือนข้างบน แต่ของชั้น `daily` |
 | POST | `/api/boards/:id/history/restore` | body `{"tier":"changes"\|"daily","name":"…"}` → เขียน snapshot นั้นทับ scene ของกระดาน คืน **scene ที่กู้คืน**; ก่อนเขียนจะเก็บ scene ปัจจุบันเป็น snapshot ใหม่ในชั้น `changes` ก่อนเสมอ (แม้ตัวนับยังไม่ครบ `HISTORY_EVERY`) แล้ว broadcast `{type:"update", scene, restore:true}` ให้ทุกแท็บของกระดาน (แท็บที่ได้ `restore` แทนที่ element ทั้งชุด ไม่ merge); `tier`/`name` ผิดรูปแบบหรือ traversal 400, ไม่พบไฟล์ 404 |
-| GET | `/api/boards/:id/meta` | `{id,title,subtitle,tags,groupId,groupIds,createdBy?,updatedBy?,updatedAt?}` — `title` ว่างแปลว่าใช้ `id`, `groupId` เป็น `null` เมื่อไม่มีกลุ่ม และ `groupIds` เป็น `[]`/`[groupId]` เสมอ; ฟิลด์ผู้ใช้มีเฉพาะเมื่อรู้ตัวตนจริง (หรือมีชื่อจาก editor) |
+| GET | `/api/boards/:id/meta` | `{id,title,subtitle,tags,tagDetails,groupId,groupIds,createdBy?,updatedBy?,updatedAt?}` — `tagDetails` = tag ที่มีผล (ของกระดาน + ที่สืบจากกลุ่ม) พร้อม `source`/`sourceId`; `tags` เดิมยังคงไว้ให้ไคลเอนต์เก่า — `title` ว่างแปลว่าใช้ `id`, `groupId` เป็น `null` เมื่อไม่มีกลุ่ม และ `groupIds` เป็น `[]`/`[groupId]` เสมอ; ฟิลด์ผู้ใช้มีเฉพาะเมื่อรู้ตัวตนจริง (หรือมีชื่อจาก editor) |
 | PATCH | `/api/boards/:id/meta` | เปลี่ยนชื่อ/กลุ่ม/ห้อง — `{"title":"..."}`, `{"groupId":"grp_…"}` (ตั้งกลุ่มเดียว, `""`/`null` = ล้าง, id ไม่มีจริง 404) หรือแบบเดิม `{"groupIds":["grp_…"]}` ที่ใส่ได้ไม่เกิน 1 id (`[]` = ล้าง, เกิน 1 ตัว 400); `{"roomId":"room_…"}` = ย้ายห้อง (ต้องเห็นทั้งสองห้อง, id ไม่มีจริง/มองไม่เห็น 404) — ส่ง `roomId` พร้อม `groupIds`/`groupId` พร้อมกันไม่ได้ (400) เพราะย้ายห้องถอดกลุ่มให้อยู่แล้ว; กลุ่มที่ย้ายมาใส่ต้องเป็นของห้องนั้น |
 | DELETE | `/api/boards/:id` | ลบทั้งโฟลเดอร์ + แจ้ง socket (`{type:"deleted"}`) — **เฉพาะเจ้าของห้องของกระดาน** (สมาชิกได้ `403`); กระดานที่ไม่ผูกห้องยังลบได้เหมือนเดิม |
-| GET | `/api/groups` | `{groups:[{id,name,color,roomId,createdAt,updatedAt,createdBy?,updatedBy?,count}]}` — `count` = จำนวนกระดานในกลุ่มนี้ (หนึ่งกระดานนับได้กลุ่มเดียว); `?room=<id>` กรองเฉพาะห้อง |
+| GET | `/api/groups` | `{groups:[{id,name,color,roomId,createdAt,updatedAt,createdBy?,updatedBy?,count,tagDetails}]}` — `count` = จำนวนกระดานในกลุ่มนี้ (หนึ่งกระดานนับได้กลุ่มเดียว); `tagDetails` = tag ที่กลุ่มถือเอง (`source:"group"`); `?room=<id>` กรองเฉพาะห้อง |
 | POST | `/api/groups` | สร้างกลุ่ม `{"name":"...","color":"...","roomId":"..."}` (ไม่ใส่สี = `violet`, ไม่ใส่ห้อง = ห้อง `everyone`); ชื่อซ้ำ *ในห้องเดียวกัน* 409 |
 | PATCH | `/api/groups/:id` | เปลี่ยนชื่อ/สี |
 | DELETE | `/api/groups/:id` | ลบกลุ่ม — กระดานที่อยู่ในกลุ่มนี้กลายเป็น “ไม่มีกลุ่ม” (กระดานไม่ถูกลบ); คืน `{deleted, moved}` — **เฉพาะเจ้าของห้อง** (สมาชิกได้ `403`) |
+| GET | `/api/rooms/:id/tags` | `{tags:[{id,name,color,order,boardCount,groupCount}]}` — tag ของห้องนั้น (เฉพาะคนที่เห็นห้อง; มองไม่เห็น = 404) |
+| POST | `/api/rooms/:id/tags` | สร้าง tag `{"name":"...","color":"...","order":0}` — สมาชิกในห้องสร้างได้; ชื่อว่าง 400, ชื่อซ้ำในห้อง 409 |
+| PATCH | `/api/rooms/:id/tags/:tagId` | เปลี่ยนชื่อ/สี/ลำดับ (`name`, `color`, `order`) — สมาชิกในห้องแก้ได้ |
+| DELETE | `/api/rooms/:id/tags/:tagId` | ลบ tag ออกจากทุกกระดาน/กลุ่ม — **เฉพาะเจ้าของห้อง** (สมาชิก 403) |
+| GET | `/api/boards/:id/tags` | `{tags:[...]}` — tag ที่มีผลกับกระดาน: ของตัวเองก่อน แล้วตามด้วย tag ที่สืบมาจากกลุ่ม (`source:"group"`, `sourceId`) |
+| POST | `/api/boards/:id/tags` | เพิ่ม tag ของตัวเอง `{"tagId":"..."}` — tag ต้องเป็นของห้องเดียวกับกระดาน (คนละห้อง 409) |
+| DELETE | `/api/boards/:id/tags/:tagId` | เอา tag ของตัวเองออก — tag ที่สืบมาจากกลุ่มลบไม่ได้ (409 ให้เปลี่ยนที่กลุ่ม) |
+| POST | `/api/boards/:id/tags/swap` | สลับ tag `{"from":"...","to":"..."}` — ใช้ตอนลากข้าม frame ในโหมดดูตาม Tag; tag อื่นคงอยู่, `from` ที่สืบมาจากกลุ่ม 409 |
+| GET | `/api/groups/:id/tags` | `{tags:[...]}` — tag ที่กลุ่มถือเอง (กระดานในกลุ่มเห็นเป็น tag สืบทอด) |
+| POST | `/api/groups/:id/tags` | เพิ่ม tag ให้กลุ่ม `{"tagId":"..."}` |
+| DELETE | `/api/groups/:id/tags/:tagId` | เอา tag ออกจากกลุ่ม (กระดานในกลุ่มหยุดสืบทอด tag นี้) |
 | GET | `/api/rooms` | `{rooms:[{id,name,color,everyone,role,memberCount,boardCount}]}` — เฉพาะห้องที่ผู้เรียกเห็น (`role` = บทบาทของเขาในห้องนั้น) |
 | POST | `/api/rooms` | สร้างห้อง `{"name":"...","color":"...","everyone":true\|false}` (ไม่ใส่สี = `violet`); ผู้สร้างเป็นเจ้าของห้อง; ชื่อซ้ำ 409, ชื่อว่างหรือเกิน 40 ตัว 400 |
 | PATCH | `/api/rooms/:id` | เปลี่ยนชื่อ/สี/`everyone` — เฉพาะเจ้าของห้อง (คนอื่น 403), ไม่ได้ส่งอะไรเลย 400, ชื่อไปชนห้องอื่น 409 |
@@ -630,6 +641,8 @@ node scripts/test-oidc.mjs             # 27 เคสกับ mock IdP: state/n
 node scripts/test-rooms.mjs            # ห้อง: migrate ครั้งแรก, ทุกคนในห้อง everyone, กระดาน/กลุ่ม/พรีวิว/WS ของห้องอื่น = 404, ย้ายห้องถอดกลุ่ม, เจ้าของคนสุดท้าย, ลบห้องไม่ว่าง 409, catalog ทีละห้องตามสิทธิ์
 node scripts/test-room-categories.mjs  # กลุ่มต่อห้อง: migrate ครั้งแรกย้ายกลุ่มไปห้องเดียว, ก๊อปให้ห้องอื่น + journal ย้อนกลับได้, migrate ซ้ำไม่เปลี่ยนไฟล์, สร้าง/เปลี่ยนชื่อไม่รั่วข้ามห้อง, กระดานชี้กลุ่มห้องอื่นถูกปฏิเสธ, /?room= แสดงเฉพาะห้องนั้น, viewer ไม่เห็นห้อง/กระดานที่ไม่มีสิทธิ์
 node scripts/test-access.mjs           # สิทธิ์เข้าถึง: AUTH_MODE=none เท่ากับเดิม, anonymous เห็นเฉพาะห้อง everyone, ลบกระดาน/ลบกลุ่มเฉพาะเจ้าของห้อง (403), AUTH_REQUIRED ปิดหน้า/ไฟล์/WS (401), CSRF จาก Origin + ALLOWED_ORIGINS
+node scripts/test-tags-api.mjs          # API ของ tag: seed ToDo/InProgress/Done, สมาชิกสร้าง/แก้ได้, ลบเฉพาะเจ้าของ (403), tag ข้ามห้อง 409, tag กลุ่มสืบทอด, ลบ tag สืบทอด 409, swap, คนนอก 404
+node scripts/test-tags-ui.mjs           # UI ของ tag ในเบราว์เซอร์: chips/ตัวเลือกที่สืบทอด, picker กระดาน/กลุ่ม, ตัวกรอง, ดูตาม 3 โหมด, ลากข้าม frame (swap/add/remove/refuse), rollback, จัดการ tag, dark, mobile 375px
 node scripts/test-board-presence.mjs   # presence, sid ซ้ำ, heartbeat, relay เฟรม pointer/เลเซอร์
 node scripts/test-preview-watcher.mjs  # พรีวิว render ครั้งแรก, แก้ scene แล้ว render ใหม่, stamp ตาม scene
 node scripts/test-grid-resize.mjs      # ตาราง: ย่อ/ขยายแถวและคอลัมน์
