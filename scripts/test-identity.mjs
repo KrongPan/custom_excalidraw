@@ -34,6 +34,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readBoardMeta, readGroups, readHistoryIndex } from "./lib/metadata.mjs";
 import WebSocket from "../app/node_modules/ws/index.js";
 
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
@@ -192,7 +193,7 @@ const om = {
 
 const meOf = async (base, headers = {}) => (await api(base, "/api/me", { headers })).body;
 
-const readMeta = (dataDir, id) => readFile(join(dataDir, id, "meta.json"), "utf8").then((t) => JSON.parse(t));
+const readMeta = async (dataDir, id) => readBoardMeta(dataDir, id);
 const metaExists = (dataDir, id) =>
   stat(join(dataDir, id, "meta.json")).then(
     () => true,
@@ -273,25 +274,28 @@ try {
     const meta = await readMeta(anon.dataDir, anonId);
     // the room is not an actor: it is written for every board, signed or not
     assert.deepEqual(meta, { title: "ไม่มีชื่อ", roomId: anonRoom });
-    const groups = JSON.parse(await readFile(join(anon.dataDir, ".groups.json"), "utf8"));
+    const groups = readGroups(anon.dataDir);
     assert.deepEqual(groups.groups.map((group) => Object.keys(group).sort()), [
       ["color", "createdAt", "id", "name", "roomId", "updatedAt"],
     ]);
-    const index = JSON.parse(await readFile(join(anon.dataDir, anonId, "history", "index.json"), "utf8"));
-    for (const entry of Object.values(index.files)) assert.equal(entry.by, null);
+    const index = readHistoryIndex(anon.dataDir, anonId);
+    for (const entry of Object.values(index)) assert.equal(entry.by, undefined);
   });
 
-  await step("none — old meta.json without actor fields still loads and is saved back unchanged", async () => {
-    await writeFile(
-      join(anon.dataDir, anonId, "meta.json"),
-      `${JSON.stringify({ title: "กระดานเก่า", subtitle: "คำอธิบาย", tags: ["a"] }, null, 2)}\n`,
+  await step("none — metadata without actor fields loads and is saved back unchanged", async () => {
+    const patch = await api(
+      anon.base,
+      `/api/boards/${encodeURIComponent(anonId)}/meta`,
+      json("PATCH", { title: "กระดานเก่า" }),
     );
+    assert.equal(patch.status, 200);
     const read = await api(anon.base, `/api/boards/${encodeURIComponent(anonId)}/meta`);
     assert.deepEqual(read.body, {
       id: anonId,
       title: "กระดานเก่า",
-      subtitle: "คำอธิบาย",
-      tags: ["a"],
+      subtitle: "",
+      tags: [],
+      tagDetails: [],
       groupId: null,
       groupIds: [],
       roomId: anonRoom,
@@ -300,8 +304,6 @@ try {
     assert.equal((await api(anon.base, `/api/boards/${encodeURIComponent(anonId)}/meta`, json("PATCH", { title: "เปลี่ยนชื่อ" }))).status, 200);
     assert.deepEqual(await readMeta(anon.dataDir, anonId), {
       title: "เปลี่ยนชื่อ",
-      subtitle: "คำอธิบาย",
-      tags: ["a"],
       roomId: anonRoom,
     });
   });
@@ -320,12 +322,14 @@ try {
     assert.equal(history.body.changes[1].by, null, "an older anonymous save keeps by:null");
   });
 
-  await step("none — the same soft name twice does not rewrite meta.json again", async () => {
-    const before = (await stat(join(anon.dataDir, anonId, "meta.json"))).mtimeMs;
+  await step("none — the same soft name twice keeps one soft actor", async () => {
+    const before = (await readMeta(anon.dataDir, anonId)).updatedBy;
     await sleep(20);
     const headers = { "x-boards-name": encodeURIComponent("แขก 42") };
     await api(anon.base, `/api/boards/${encodeURIComponent(anonId)}`, json("PUT", sceneOf(5), headers));
-    assert.equal((await stat(join(anon.dataDir, anonId, "meta.json"))).mtimeMs, before);
+    const after = await readMeta(anon.dataDir, anonId);
+    assert.deepEqual(after.updatedBy, before);
+    assert.equal(after.createdBy, undefined, "a soft name is never an identity");
   });
 
   await anon.stop();
@@ -443,9 +447,7 @@ try {
     await api(untrusted.base, `/api/boards/${encodeURIComponent(created.body.id)}`, json("PUT", sceneOf(1), om));
     // the sidecar exists for the room alone: a board with no room has none
     const untrustedRoom = (await api(untrusted.base, "/api/rooms")).body.rooms[0].id;
-    assert.deepEqual(JSON.parse(await readFile(join(untrusted.dataDir, created.body.id, "meta.json"), "utf8")), {
-      roomId: untrustedRoom,
-    });
+    assert.deepEqual(readBoardMeta(untrusted.dataDir, created.body.id), { roomId: untrustedRoom });
     const history = await api(untrusted.base, `/api/boards/${encodeURIComponent(created.body.id)}/history`);
     assert.equal(history.body.changes[0].by, null);
   });

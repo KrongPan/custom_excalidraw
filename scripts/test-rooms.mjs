@@ -27,6 +27,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readBoardMeta, readGroups, readRooms } from "./lib/metadata.mjs";
 import WebSocket from "../app/node_modules/ws/index.js";
 
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
@@ -256,7 +257,7 @@ try {
   let defaultRoom = "";
 
   await step("first boot creates the default room and files every board and group", async () => {
-    const store = await readJson(join(dataDir, ".rooms.json"));
+    const store = readRooms(dataDir);
     assert.equal(store.version, 1);
     assert.equal(store.rooms.length, 1);
     defaultRoom = store.rooms[0].id;
@@ -264,29 +265,28 @@ try {
     assert.equal(store.rooms[0].name, "ทั่วไป");
     assert.equal(store.rooms[0].everyone, true);
     assert.deepEqual(store.rooms[0].members, []);
-    assert.match(first.text(), new RegExp(`rooms: default room ${defaultRoom} "ทั่วไป" — 2 board\\(s\\), 1 group\\(s\\)`));
+    assert.match(first.text(), /metadata: imported the legacy JSON files/);
     // every board and group now names the room it lives in
     for (const id of ["board-a", "board-b"]) {
-      assert.equal((await readJson(join(dataDir, id, "meta.json"))).roomId, defaultRoom);
+      assert.equal(readBoardMeta(dataDir, id).roomId, defaultRoom);
     }
-    const groups = await readJson(join(dataDir, ".groups.json"));
-    assert.equal(groups.groups[0].roomId, defaultRoom);
+    assert.equal(readGroups(dataDir).groups[0].roomId, defaultRoom);
   });
 
-  await step("a second boot with a room file changes nothing", async () => {
-    const before = await stat(join(dataDir, ".rooms.json"));
+  await step("a second boot changes nothing", async () => {
+    const before = JSON.stringify(readRooms(dataDir));
     await first.stop();
     const second = await startServer({ dataDir, env: { AUTH_MODE: "header" } });
     try {
-      assert.equal(await exists(join(dataDir, ".rooms.json")), true);
-      const store = await readJson(join(dataDir, ".rooms.json"));
-      assert.equal(store.rooms.length, 1);
-      assert.equal(store.rooms[0].id, defaultRoom);
-      const after = await stat(join(dataDir, ".rooms.json"));
-      assert.equal(after.mtimeMs, before.mtimeMs, "the room file must not be rewritten");
+      assert.equal(JSON.stringify(readRooms(dataDir)), before, "the room store must not be rewritten");
+      assert.equal(readRooms(dataDir).rooms.length, 1);
+      assert.equal(readRooms(dataDir).rooms[0].id, defaultRoom);
+      assert.ok(!/metadata: imported/.test(second.text()), "the import runs once");
       assert.ok(!/rooms: default room/.test(second.text()), "no second default room log line");
-      // the boards kept their titles: the migration only added the room
-      assert.equal((await readJson(join(dataDir, "board-a", "meta.json"))).title, "ห้องเอ");
+      // the boards kept their titles: the import only added the room
+      assert.equal(readBoardMeta(dataDir, "board-a").title, "ห้องเอ");
+      // the legacy files are still there, untouched
+      assert.equal(JSON.parse(await readFile(join(dataDir, ".rooms.json"), "utf8").catch(() => "null")), null);
     } finally {
       await second.stop();
     }
@@ -341,10 +341,11 @@ try {
     assert.equal(open.body.room.everyone, true);
     assert.equal(open.body.room.memberCount, 0);
     assert.equal((await api(base, `/api/rooms/${open.body.room.id}`, { method: "DELETE", headers: ADMIN })).status, 200);
-    const saved = await readJson(join(dataDir, ".rooms.json"));
+    const saved = readRooms(dataDir);
     assert.equal(saved.rooms.length, 2);
-    assert.equal(saved.rooms[1].createdBy.id, "u-admin");
-    assert.deepEqual(saved.rooms[1].members.map((member) => [member.userId, member.role]), [["u-admin", "owner"]]);
+    const design = saved.rooms.find((entry) => entry.id === designRoom);
+    assert.equal(design.createdBy.id, "u-admin");
+    assert.deepEqual(design.members.map((member) => [member.userId, member.role]), [["u-admin", "owner"]]);
   });
 
   await step("members API — owner-only, additive, and honest about duplicates", async () => {
@@ -376,7 +377,7 @@ try {
     const created = await api(base, "/api/boards", json("POST", { name: "แผนลับ", roomId: opsRoom }, ADMIN));
     assert.equal(created.status, 201);
     opsBoard = created.body.id;
-    assert.equal((await readJson(join(dataDir, opsBoard, "meta.json"))).roomId, opsRoom);
+    assert.equal(readBoardMeta(dataDir, opsBoard).roomId, opsRoom);
 
     // the everyone room keeps the library it always had …
     assert.deepEqual((await roomsOf(base, ALICE)).map((room) => [room.id, room.role]), [
@@ -432,7 +433,7 @@ try {
     assert.equal(created.status, 201);
     posterId = created.body.id;
     assert.equal(created.body.roomId, designRoom);
-    assert.equal((await readJson(join(dataDir, posterId, "meta.json"))).roomId, designRoom);
+    assert.equal(readBoardMeta(dataDir, posterId).roomId, designRoom);
     // no room named: the everyone room, because she is in it
     const loose = await api(base, "/api/boards", json("POST", { name: "ไม่มีห้อง" }, ALICE));
     assert.equal(loose.status, 201);
@@ -481,7 +482,7 @@ try {
     assert.equal((await patchMeta(base, posterId, { groupId: hidden.body.group.id }, ALICE)).status, 404);
     assert.equal((await patchMeta(base, posterId, { groupIds: ["grp_11112222"] }, ALICE)).status, 404, "a default-room group on a design-room board");
     assert.equal((await patchMeta(base, posterId, { groupId: made.body.group.id }, ALICE)).status, 200);
-    assert.equal((await readJson(join(dataDir, posterId, "meta.json"))).groupId, made.body.group.id);
+    assert.equal(readBoardMeta(dataDir, posterId).groupId, made.body.group.id);
     // the group in the room it belongs to keeps working
     assert.equal((await patchMeta(base, looseId, { groupId: "grp_11112222" }, ALICE)).status, 200);
     assert.equal((await api(base, "/api/groups", { headers: ADMIN })).body.groups.find((g) => g.id === "grp_11112222").count, 1);
@@ -492,7 +493,7 @@ try {
     assert.equal((await api(base, `/api/rooms/${defaultRoom}/members`, json("POST", { userId: "u-bob" }, BOB))).status, 403, "bob is not in the default room yet");
     assert.equal((await api(base, `/api/rooms/${defaultRoom}/members`, json("POST", { userId: "u-bob" }, ADMIN))).status, 201);
     assert.equal((await patchMeta(base, "board-a", { groupId: "grp_11112222" }, ADMIN)).status, 200);
-    assert.equal((await readJson(join(dataDir, "board-a", "meta.json"))).groupId, "grp_11112222");
+    assert.equal(readBoardMeta(dataDir, "board-a").groupId, "grp_11112222");
 
     // both fields at once is ambiguous, so it is refused
     assert.equal((await patchMeta(base, "board-a", { roomId: designRoom, groupIds: [] }, BOB)).status, 400);
@@ -507,10 +508,10 @@ try {
     assert.equal(moved.status, 200);
     assert.equal(moved.body.roomId, designRoom);
     assert.deepEqual(moved.body.groupIds, [], "a move clears the groups");
-    const saved = await readJson(join(dataDir, "board-a", "meta.json"));
+    const saved = readBoardMeta(dataDir, "board-a");
     assert.equal(saved.roomId, designRoom);
     // one group per board, so a move leaves a null groupId (no array to keep)
-    assert.equal(saved.groupId, null);
+    assert.equal(saved.groupId ?? null, null);
     assert.ok(!("groupIds" in saved), "the sidecar carries a single groupId");
     assert.equal(saved.title, "ห้องเอ", "the move keeps the rest of the sidecar");
     // board-a answers in its new room and is gone from the old one

@@ -28,6 +28,11 @@
  *   TZ           zone that splits one editing day (default Asia/Bangkok)
  *   BUILD_COMMIT build stamp shown by /api/health (default "dev")
  *   BUILD_DATE   build stamp shown by /api/health (default "dev")
+ *   DATABASE_URL Prisma connection string (default file:<DATA_DIR>/boards.db)
+ *
+ * Metadata (rooms, members, categories, board meta, history annotations) is in
+ * the database through db.mjs; the scene and its history snapshots are files.
+ * The old JSON sidecars are imported once and then only read.
  *
  * The old flat layout (`<id>.excalidraw`, `<id>.meta.json`,
  * `.history/<id>/`) is still listed and opened: the first write moves the
@@ -48,6 +53,7 @@ import { WebSocketServer } from "ws";
 import { createIdentity, decodeHeaderValue, isAnonymous } from "./identity.mjs";
 import { createOidc, validReturnTo } from "./oidc.mjs";
 import { mergeScene } from "./src/sceneMerge.js";
+import * as store from "./db.mjs";
 
 const PORT = Number(process.env.PORT || 5002);
 const DATA_DIR = resolve(process.env.DATA_DIR || "./gallery/scenes");
@@ -109,6 +115,22 @@ const COMPRESS_CACHE_MAX = 64 * 1024 * 1024;
 const BUILD = { commit: process.env.BUILD_COMMIT || "dev", date: process.env.BUILD_DATE || "dev" };
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
+
+/*
+ * "Last seen" is a database write per person, not per request: identity is
+ * resolved on every request, and rewriting the row for every keystroke save
+ * would put an unnecessary writer on the volume.
+ */
+const userSeenAt = new Map();
+const USER_SEEN_MS = 60 * 1000;
+function recordUser(user) {
+  const id = typeof user?.id === "string" ? user.id : "";
+  if (!id || isAnonymous(user)) return;
+  const now = Date.now();
+  if (now - (userSeenAt.get(id) || 0) < USER_SEEN_MS) return;
+  userSeenAt.set(id, now);
+  store.touchUser(user).catch((error) => log("user not recorded", id, error?.message));
+}
 
 /*
  * A bad request must never take every board down with it. Node's default for a
@@ -597,10 +619,8 @@ async function migrateLegacy(id) {
   } else {
     await moveInto(legacyScenePath(id), scenePath(id));
   }
-  if (hadMeta) {
-    if (await fileExists(metaPath(id))) await unlink(legacyMetaPath(id)).catch(() => {});
-    else await moveInto(legacyMetaPath(id), metaPath(id));
-  }
+  // meta.json is imported into the database and is never moved or rewritten:
+  // the old file stays where the old image expects it for a rollback.
   await migrateLegacyHistory(id);
   return true;
 }
@@ -697,15 +717,12 @@ async function bumpSaveCount(id) {
  * tier consults this file, so a lost or hand-mangled index costs names, never
  * history. Writes are best effort: a save must not fail over an annotation.
  */
-const HISTORY_INDEX_VERSION = 1;
-const historyIndexPath = (id) => join(historyDir(id), "index.json");
 
 async function readHistoryIndex(id) {
   try {
-    const files = JSON.parse(await readFile(historyIndexPath(id), "utf8"))?.files;
-    return files && typeof files === "object" && !Array.isArray(files) ? files : {};
+    return await store.getHistoryIndex(id);
   } catch {
-    return {}; // missing or unreadable: every snapshot reads as "unknown"
+    return {}; // database unavailable: every snapshot reads as "unknown"
   }
 }
 
@@ -731,11 +748,7 @@ async function noteSnapshot(id, name, actor) {
       name, // noted right after its own write, before any prune
     ]);
     for (const key of Object.keys(files)) if (!live.has(key)) delete files[key];
-    await mkdir(historyDir(id), { recursive: true });
-    await writeAtomic(
-      historyIndexPath(id),
-      `${JSON.stringify({ version: HISTORY_INDEX_VERSION, files }, null, 2)}\n`,
-    );
+    await store.putHistoryIndex(id, files);
   } catch (error) {
     log("history index not updated", id, name, error?.message);
   }
@@ -1151,8 +1164,7 @@ async function stampMetaActor(id, actor, { created = false } = {}) {
       changed = true;
     }
     if (!changed) return false;
-    await mkdir(boardDir(id), { recursive: true });
-    await writeAtomic(metaPath(id), `${JSON.stringify(next, null, 2)}\n`);
+    await writeMeta(id, next);
     return true;
   } catch (error) {
     log("actor not recorded", id, error?.message);
@@ -1178,15 +1190,16 @@ async function stampMetaActor(id, actor, { created = false } = {}) {
 const META_TITLE_MAX = 120;
 
 async function readMeta(id) {
-  for (const file of [metaPath(id), legacyMetaPath(id)]) {
-    try {
-      const parsed = JSON.parse(await readFile(file, "utf8"));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
-    } catch {
-      /* try the next location */
-    }
-  }
-  return {};
+  return store.getBoardMeta(id);
+}
+
+/** Replace the sidecar's database row; the old meta.json is left untouched. */
+async function writeMeta(id, meta) {
+  await store.putBoardMeta(id, meta);
+}
+
+async function clearMeta(id) {
+  await store.clearBoardMeta(id);
 }
 
 /**
@@ -1221,7 +1234,7 @@ async function liveGroupIds() {
  * []/[id] so cards built by the many-to-many release and older clients keep
  * reading a membership out of it.
  */
-function metaView(id, meta, { groupId = groupIdOf(meta), roomId } = {}) {
+function metaView(id, meta, { groupId = groupIdOf(meta), roomId, tagDetails = [] } = {}) {
   // the room the board sits in, as the caller resolved it (the default room
   // stands in for a board whose meta.json predates rooms)
   const filed = typeof meta?.roomId === "string" ? meta.roomId.trim() : "";
@@ -1229,7 +1242,10 @@ function metaView(id, meta, { groupId = groupIdOf(meta), roomId } = {}) {
     id,
     title: typeof meta?.title === "string" && meta.title ? meta.title : id,
     subtitle: typeof meta?.subtitle === "string" ? meta.subtitle : "",
+    // the legacy string array stays for clients that already read it; the new
+    // rows are additive and carry their own source (board or group)
     tags: Array.isArray(meta?.tags) ? meta.tags.map(String) : [],
+    tagDetails: Array.isArray(tagDetails) ? tagDetails : [],
     groupId: groupId || null,
     groupIds: groupId ? [groupId] : [],
     roomId: roomId || (ROOM_ID_RE.test(filed) ? filed : null),
@@ -1245,6 +1261,7 @@ async function apiMetaGet(res, req, id) {
     metaView(id, access.meta, {
       groupId: groupIdOf(access.meta, await liveGroupIds()),
       roomId: access.room?.id,
+      tagDetails: await store.getEffectiveTags(id),
     }),
   );
 }
@@ -1393,20 +1410,23 @@ async function apiMetaPatch(res, req, id) {
       // nothing custom left: the sidecar goes away instead of holding `{}`
       const empty =
         !next.title && !next.subtitle && !next.tags && !nextGroup && !next.roomId && !createdBy && !updatedBy;
-      if (!empty) {
-        await mkdir(boardDir(id), { recursive: true });
-        await writeAtomic(metaPath(id), `${JSON.stringify(next, null, 2)}\n`);
-      } else {
-        await unlink(metaPath(id)).catch(() => {});
-        await unlink(legacyMetaPath(id)).catch(() => {});
-      }
+      if (!empty) await writeMeta(id, next);
+      else await clearMeta(id);
       return { meta: next, groupId: nextGroup, roomId: nextRoomId || null, moved: hasRoom };
     });
 
-  const outcome = hasRoom ? await withRoomsLock(apply) : hasMembership ? await withGroupsLock(apply) : await apply();
+  // the lock serialises this process; the transaction makes the board row and
+  // its category link one change, so a crash cannot leave a half-moved board
+  const outcome = await store.transaction(() =>
+    hasRoom ? withRoomsLock(apply) : hasMembership ? withGroupsLock(apply) : apply(),
+  );
   if (outcome?.missing !== undefined) return fail(res, 404, `group not found: ${outcome.missing}`);
 
-  const view = metaView(id, outcome.meta, { groupId: outcome.groupId, roomId: outcome.roomId });
+  const view = metaView(id, outcome.meta, {
+    groupId: outcome.groupId,
+    roomId: outcome.roomId,
+    tagDetails: await store.getEffectiveTags(id),
+  });
   broadcast(id, { type: "meta", ...view });
   log("meta", id, view.title, outcome.moved ? `→ ${outcome.roomId}` : "");
   scheduleGalleryRebuild();
@@ -1426,7 +1446,6 @@ async function apiMetaPatch(res, req, id) {
  * meta.json (`groupId`), so membership lives with the board and this file only
  * holds the taxonomy. Deleting a group rewrites those sidecars to drop it.
  */
-const GROUPS_FILE = join(DATA_DIR, ".groups.json");
 const GROUPS_VERSION = 1;
 const GROUP_COLORS = ["violet", "blue", "teal", "amber", "rose", "slate"];
 const GROUP_NAME_MAX = 40;
@@ -1464,39 +1483,19 @@ function groupRecord(raw) {
   return record;
 }
 
-/** The group store; a missing or unreadable file reads as zero groups. */
+/** The category store from the database, normalised to the public shape. */
 async function readGroupStore() {
-  let raw;
   try {
-    raw = await readFile(GROUPS_FILE, "utf8");
-  } catch {
-    return { version: GROUPS_VERSION, groups: [] }; // no file yet: nothing to list
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
+    const { groups } = await store.getGroupStore();
+    return { version: GROUPS_VERSION, groups: groups.map(groupRecord).filter(Boolean) };
   } catch (error) {
-    log("groups file is not valid JSON, treating it as empty:", error?.message);
+    log("categories could not be read:", error?.message);
     return { version: GROUPS_VERSION, groups: [] };
   }
-  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.groups)) {
-    log("groups file has no groups array, treating it as empty");
-    return { version: GROUPS_VERSION, groups: [] };
-  }
-  const seen = new Set();
-  const groups = [];
-  for (const entry of parsed.groups) {
-    const record = groupRecord(entry);
-    if (!record || seen.has(record.id)) continue;
-    seen.add(record.id);
-    groups.push(record);
-  }
-  return { version: GROUPS_VERSION, groups };
 }
 
 async function writeGroupStore(groups) {
-  await mkdir(DATA_DIR, { recursive: true });
-  await writeAtomic(GROUPS_FILE, `${JSON.stringify({ version: GROUPS_VERSION, groups }, null, 2)}\n`);
+  await store.putGroupStore(groups);
 }
 
 const sameGroupName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -1701,35 +1700,41 @@ async function apiGroupDelete(res, req, id) {
   if (access.room && roomRole(access.room, req.user) !== "owner") {
     return fail(res, 403, "only a room owner can delete a group");
   }
-  const outcome = await withGroupsLock(async () => {
-    const { groups } = await readGroupStore();
-    const index = groups.findIndex((group) => group.id === id);
-    if (index === -1) return { missing: true };
-    groups.splice(index, 1);
-    await writeGroupStore(groups);
+  const outcome = await store.transaction(() =>
+    withGroupsLock(async () => {
+      const { groups } = await readGroupStore();
+      const index = groups.findIndex((group) => group.id === id);
+      if (index === -1) return { missing: true };
 
-    // Every board filed under the group loses it and reads as ไม่มีกลุ่ม.
-    // Only the membership key is rewritten: title/subtitle/tags (and anything
-    // hand-added) stay exactly as they were, and a leftover `groupIds` array
-    // from the many-to-many release goes with it.
-    let moved = 0;
-    for (const [boardId] of await listBoards()) {
-      const meta = await readMeta(boardId);
-      if (groupIdOf(meta) !== id) continue;
-      let cleared = false;
-      await withBoardLock(boardId, async () => {
-        await migrateLegacy(boardId);
-        const current = await readMeta(boardId);
-        if (groupIdOf(current) !== id) return; // a concurrent patch already moved it
-        const { groupIds: _dropped, ...rest } = current;
-        await mkdir(boardDir(boardId), { recursive: true });
-        await writeAtomic(metaPath(boardId), `${JSON.stringify({ ...rest, groupId: null }, null, 2)}\n`);
-        cleared = true;
-      });
-      if (cleared) moved += 1;
-    }
-    return { moved };
-  });
+      // collect the boards first: dropping the category drops every join row,
+      // so after the store write there is nothing left to find by id
+      const filed = [];
+      for (const [boardId] of await listBoards()) {
+        if (groupIdOf(await readMeta(boardId)) === id) filed.push(boardId);
+      }
+
+      groups.splice(index, 1);
+      await writeGroupStore(groups);
+
+      // Every board filed under the group loses it and reads as ไม่มีกลุ่ม.
+      // Only the membership key is rewritten: title/subtitle/tags stay exactly
+      // as they were, and a leftover `groupIds` array from the many-to-many
+      // release goes with it.
+      let moved = 0;
+      for (const boardId of filed) {
+        await withBoardLock(boardId, async () => {
+          await migrateLegacy(boardId);
+          // the category row (and with it every join row) is already gone, so
+          // read the board fresh: whatever it holds now is what must survive
+          const current = await readMeta(boardId);
+          const { groupIds: _dropped, ...rest } = current;
+          await writeMeta(boardId, { ...rest, groupId: null });
+          moved += 1;
+        });
+      }
+      return { moved };
+    }),
+  );
 
   if (outcome.missing) return fail(res, 404, `group not found: ${id}`);
   log("group deleted", id, `(${outcome.moved} board(s) moved)`);
@@ -1760,7 +1765,6 @@ async function apiGroupDelete(res, req, id) {
  * open container working. A member of room A gets a plain 404 for a board of
  * room B — never a 403, so nothing leaks the existence of another team's work.
  */
-const ROOMS_FILE = join(DATA_DIR, ".rooms.json");
 const ROOMS_VERSION = 1;
 const ROOM_COLORS = GROUP_COLORS;
 const ROOM_NAME_MAX = GROUP_NAME_MAX;
@@ -1919,40 +1923,17 @@ function roomRecord(raw) {
 
 /** The room store; a missing or unreadable file reads as zero rooms. */
 async function readRoomStore() {
-  let raw;
-  let info = null;
   try {
-    info = await stat(ROOMS_FILE);
-    raw = await readFile(ROOMS_FILE, "utf8");
-  } catch {
-    return { version: ROOMS_VERSION, rooms: [], mtimeMs: 0 }; // no file yet: nothing to list
-  }
-  const mtimeMs = info?.mtimeMs || 0;
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
+    const { rooms, mtimeMs } = await store.getRoomStore();
+    return { version: ROOMS_VERSION, rooms: rooms.map(roomRecord).filter(Boolean), mtimeMs };
   } catch (error) {
-    log("rooms file is not valid JSON, treating it as empty:", error?.message);
-    return { version: ROOMS_VERSION, rooms: [], mtimeMs };
+    log("rooms could not be read:", error?.message);
+    return { version: ROOMS_VERSION, rooms: [], mtimeMs: 0 };
   }
-  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.rooms)) {
-    log("rooms file has no rooms array, treating it as empty");
-    return { version: ROOMS_VERSION, rooms: [], mtimeMs };
-  }
-  const seen = new Set();
-  const rooms = [];
-  for (const entry of parsed.rooms) {
-    const record = roomRecord(entry);
-    if (!record || seen.has(record.id)) continue;
-    seen.add(record.id);
-    rooms.push(record);
-  }
-  return { version: ROOMS_VERSION, rooms, mtimeMs };
 }
 
 async function writeRoomStore(rooms) {
-  await mkdir(DATA_DIR, { recursive: true });
-  await writeAtomic(ROOMS_FILE, `${JSON.stringify({ version: ROOMS_VERSION, rooms }, null, 2)}\n`);
+  await store.putRoomStore(rooms);
 }
 
 const memberView = (member) => ({ ...member });
@@ -2224,7 +2205,9 @@ async function catalogueEntries(boards, rooms, room) {
       }
     }),
   );
-  return listed.concat(extra.filter(Boolean));
+  const entries = listed.concat(extra.filter(Boolean));
+  const details = await store.effectiveTagsForBoards(entries.map((entry) => entry.id));
+  return entries.map((entry) => ({ ...entry, tagDetails: details[entry.id] || [] }));
 }
 
 const CATALOGUE_CACHE_LIMIT = 8;
@@ -2487,19 +2470,23 @@ async function apiRoomDelete(res, req, id) {
   const access = await enterRoom(req, res, id, { write: true });
   if (!access) return;
 
-  const outcome = await withRoomsLock(async () => {
-    const { rooms } = await readRoomStore();
-    const index = rooms.findIndex((entry) => entry.id === id);
-    if (index < 0) return { missing: true };
-    const boards = (await roomBoardCounts(rooms)).get(id) || 0;
-    const groups = (await roomGroupCounts(rooms)).get(id) || 0;
-    // an empty room is the only one that can go: its boards would have nowhere
-    // to live, and their files would become unreachable rather than deleted
-    if (boards || groups) return { boards, groups };
-    rooms.splice(index, 1);
-    await writeRoomStore(rooms);
-    return { empty: true };
-  });
+  // counts and delete are one transaction: a board cannot be filed here
+  // between "is it empty" and "remove it"
+  const outcome = await store.transaction(() =>
+    withRoomsLock(async () => {
+      const { rooms } = await readRoomStore();
+      const index = rooms.findIndex((entry) => entry.id === id);
+      if (index < 0) return { missing: true };
+      const boards = (await roomBoardCounts(rooms)).get(id) || 0;
+      const groups = (await roomGroupCounts(rooms)).get(id) || 0;
+      // an empty room is the only one that can go: its boards would have nowhere
+      // to live, and their files would become unreachable rather than deleted
+      if (boards || groups) return { boards, groups };
+      rooms.splice(index, 1);
+      await writeRoomStore(rooms);
+      return { empty: true };
+    }),
+  );
 
   if (outcome.missing) return fail(res, 404, `room not found: ${id}`);
   if (outcome.boards || outcome.groups) {
@@ -2623,43 +2610,49 @@ async function apiRoomMemberRemove(res, req, id, userId) {
  * already has rooms never grows a second default one.
  */
 async function migrateRooms() {
-  if (await fileExists(ROOMS_FILE)) return;
-  const summary = await withRoomsLock(async () => {
-    if (await fileExists(ROOMS_FILE)) return null; // another boot got there first
-    const now = new Date().toISOString();
-    const room = {
-      id: `room_${randomBytes(4).toString("hex")}`,
-      name: ROOM_DEFAULT_NAME,
-      color: "violet",
-      members: [],
-      everyone: true,
-      createdAt: now,
-      updatedAt: now,
-    };
-    let boards = 0;
-    for (const [id] of await listBoards()) {
-      try {
-        await migrateLegacy(id);
-        const meta = await readMeta(id);
-        if (ROOM_ID_RE.test(String(meta.roomId || ""))) continue; // filed by hand already
-        await mkdir(boardDir(id), { recursive: true });
-        await writeAtomic(metaPath(id), `${JSON.stringify({ ...meta, roomId: room.id }, null, 2)}\n`);
-        boards += 1;
-      } catch (error) {
-        log("rooms migration: could not file board", id, error?.message);
+  // The import creates the default room; this stays as the guard for a database
+  // that somehow has boards but no room at all.
+  if ((await readRoomStore()).rooms.length) return;
+  const summary = await store.transaction(() =>
+    withRoomsLock(async () => {
+      const { rooms: existing } = await readRoomStore();
+      if (existing.length) return null; // another boot got there first
+      const now = new Date().toISOString();
+      const room = {
+        id: `room_${randomBytes(4).toString("hex")}`,
+        name: ROOM_DEFAULT_NAME,
+        color: "violet",
+        members: [],
+        everyone: true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      let boards = 0;
+      for (const [id] of await listBoards()) {
+        try {
+          // metadata-only: the flat scene moves on the board's first save, so a
+          // boot never rewrites scene files (and a save can still tell it is
+          // the first write over a pre-folder board)
+          const meta = await readMeta(id);
+          if (ROOM_ID_RE.test(String(meta.roomId || ""))) continue; // filed by hand already
+          await writeMeta(id, { ...meta, roomId: room.id });
+          boards += 1;
+        } catch (error) {
+          log("rooms migration: could not file board", id, error?.message);
+        }
       }
-    }
-    let groups = 0;
-    const store = await readGroupStore();
-    for (const group of store.groups) {
-      if (ROOM_ID_RE.test(String(group.roomId || ""))) continue;
-      group.roomId = room.id;
-      groups += 1;
-    }
-    if (groups) await writeGroupStore(store.groups);
-    await writeRoomStore([room]);
-    return { room, boards, groups };
-  });
+      let groups = 0;
+      const groupStore = await readGroupStore();
+      for (const group of groupStore.groups) {
+        if (ROOM_ID_RE.test(String(group.roomId || ""))) continue;
+        group.roomId = room.id;
+        groups += 1;
+      }
+      if (groups) await writeGroupStore(groupStore.groups);
+      await writeRoomStore([room]);
+      return { room, boards, groups };
+    }),
+  );
   if (!summary) return;
   log(
     `rooms: default room ${summary.room.id} "${ROOM_DEFAULT_NAME}" — ${summary.boards} board(s), ${summary.groups} group(s)`,
@@ -2677,28 +2670,29 @@ async function migrateRooms() {
  * boot that actually trimmed something logs.
  */
 async function migrateBoardGroups() {
-  const live = await liveGroupIds();
-  let trimmed = 0;
-  for (const [id] of await listBoards()) {
-    try {
-      await migrateLegacy(id);
-      const meta = await readMeta(id);
-      const own = groupIdOf(meta, live);
-      // already the one-group shape with the one group it resolves to
-      if (!Object.hasOwn(meta, "groupIds") && (own ? meta.groupId === own : !Object.hasOwn(meta, "groupId"))) {
-        continue;
+  const trimmed = await store.transaction(async () => {
+    const live = await liveGroupIds();
+    let count = 0;
+    for (const [id] of await listBoards()) {
+      try {
+        const meta = await readMeta(id);
+        const own = groupIdOf(meta, live);
+        // already the one-group shape with the one group it resolves to
+        if (!Object.hasOwn(meta, "groupIds") && (own ? meta.groupId === own : !Object.hasOwn(meta, "groupId"))) {
+          continue;
+        }
+        const next = { ...meta };
+        delete next.groupIds;
+        if (own) next.groupId = own;
+        else delete next.groupId;
+        await writeMeta(id, next);
+        count += 1;
+      } catch (error) {
+        log("group migration: could not trim board", id, error?.message);
       }
-      const next = { ...meta };
-      delete next.groupIds;
-      if (own) next.groupId = own;
-      else delete next.groupId;
-      await mkdir(boardDir(id), { recursive: true });
-      await writeAtomic(metaPath(id), `${JSON.stringify(next, null, 2)}\n`);
-      trimmed += 1;
-    } catch (error) {
-      log("group migration: could not trim board", id, error?.message);
     }
-  }
+    return count;
+  });
   if (trimmed) log(`groups: one group per board — trimmed ${trimmed} board(s)`);
 }
 
@@ -2720,42 +2714,36 @@ async function migrateBoardGroups() {
  * A backup of `.groups.json` plus `.room-categories-migration.json` — the prior
  * group list and each board's previous groupId — makes the change reversible.
  */
-const ROOM_CATEGORIES_JOURNAL = join(DATA_DIR, ".room-categories-migration.json");
-
 // Boards saved before rooms existed carry no roomId. migrateRooms files them
 // when it creates the first room; this covers a deployment whose .rooms.json
 // was already written by hand or restored from a backup. Only a truly absent
 // room counts: a board naming a deleted room stays an admin-only orphan.
-const ROOMLESS_JOURNAL = join(DATA_DIR, ".roomless-boards-migration.json");
 
 async function migrateRoomlessBoards() {
-  const { rooms } = await readRoomStore();
-  if (!rooms.length) return null;
-  const home = defaultRoomOf(rooms) || rooms[0];
-  const filed = [];
-  for (const [id] of await listBoards()) {
-    let meta;
-    try {
-      meta = await readMeta(id);
-    } catch {
-      continue;
+  return store.transaction(async () => {
+    const { rooms } = await readRoomStore();
+    if (!rooms.length) return null;
+    const home = defaultRoomOf(rooms) || rooms[0];
+    const filed = [];
+    for (const [id] of await listBoards()) {
+      let meta;
+      try {
+        meta = await readMeta(id);
+      } catch {
+        continue;
+      }
+      if (String(meta.roomId || "").trim()) continue;
+      filed.push({ id, roomId: home.id });
     }
-    if (String(meta.roomId || "").trim()) continue;
-    filed.push({ id, roomId: home.id });
-  }
-  if (!filed.length) return null;
-  await writeAtomic(
-    ROOMLESS_JOURNAL,
-    `${JSON.stringify({ version: 1, at: new Date().toISOString(), note: "boards with no room filed into the default room", boards: filed }, null, 2)}\n`,
-  );
-  for (const item of filed) {
-    const meta = await readMeta(item.id);
-    if (String(meta.roomId || "").trim()) continue;
-    await mkdir(boardDir(item.id), { recursive: true });
-    await writeAtomic(metaPath(item.id), `${JSON.stringify({ ...meta, roomId: item.roomId }, null, 2)}\n`);
-  }
-  log(`rooms: ${filed.length} roomless board(s) filed into room ${home.id}`);
-  return { filed: filed.length, roomId: home.id };
+    if (!filed.length) return null;
+    for (const item of filed) {
+      const meta = await readMeta(item.id);
+      if (String(meta.roomId || "").trim()) continue;
+      await writeMeta(item.id, { ...meta, roomId: item.roomId });
+    }
+    log(`rooms: ${filed.length} roomless board(s) filed into room ${home.id}`);
+    return { filed: filed.length, roomId: home.id };
+  });
 }
 
 async function migrateRoomCategories() {
@@ -2767,7 +2755,8 @@ async function migrateRoomCategories() {
   const pending = store.groups.filter((group) => !roomIds.has(String(group.roomId || "")));
   if (!pending.length) return null;
 
-  return withGroupsLock(async () => {
+  return store.transaction(() =>
+    withGroupsLock(async () => {
     const rooms = (await readRoomStore()).rooms;
     if (!rooms.length) return null;
     const live = new Set(rooms.map((room) => room.id));
@@ -2829,22 +2818,6 @@ async function migrateRoomCategories() {
       plan.push({ group, homeId, extras });
     }
 
-    // a backup first: the untouched group file, and the board links we rewrite
-    const journal = {
-      version: 1,
-      at: now,
-      note: "before room-scoped categories: the group store and every board groupId this migration changes",
-      groups: store.groups,
-      boards: plan.flatMap((item) =>
-        item.extras.flatMap((extra) => extra.boards.map((id) => ({ id, groupId: item.group.id, roomId: extra.group.roomId }))),
-      ),
-    };
-    const backup = join(DATA_DIR, ".groups.json.bak");
-    if (await fileExists(GROUPS_FILE) && !(await fileExists(backup))) {
-      await copyFile(GROUPS_FILE, backup).catch((error) => log("room categories: backup failed:", error?.message));
-    }
-    await writeAtomic(ROOM_CATEGORIES_JOURNAL, `${JSON.stringify(journal, null, 2)}\n`);
-
     // copies first (a crash here leaves the old groups global, so a rerun plans
     // the same thing and reuses the copies already written)
     if (added.length) await writeGroupStore(groups.concat(added));
@@ -2855,8 +2828,7 @@ async function migrateRoomCategories() {
         for (const id of extra.boards) {
           const meta = await readMeta(id);
           if (groupIdOf(meta) !== item.group.id) continue; // already moved by a rerun
-          await mkdir(boardDir(id), { recursive: true });
-          await writeAtomic(metaPath(id), `${JSON.stringify({ ...meta, groupId: extra.group.id }, null, 2)}\n`);
+          await writeMeta(id, { ...meta, groupId: extra.group.id });
           moved += 1;
         }
       }
@@ -2876,7 +2848,8 @@ async function migrateRoomCategories() {
       );
     }
     return { scoped: plan.length, added: added.length, moved };
-  });
+    }),
+  );
 }
 
 /* ---------------------------------------------------------- catalogue sync */
@@ -3007,6 +2980,10 @@ async function apiList(res, req) {
     }
   }
   boards.sort((a, b) => b.updated - a.updated);
+  // one query for the whole list: own tags plus inherited group tags, marked
+  // by source, so the catalogue never needs a second request per card
+  const tagDetails = await store.effectiveTagsForBoards(boards.map((board) => board.id));
+  for (const board of boards) board.tagDetails = tagDetails[board.id] || [];
   json(res, 200, { boards });
 }
 
@@ -3037,7 +3014,7 @@ async function apiCreate(res, req) {
   await mkdir(boardDir(id), { recursive: true });
   await writeAtomic(scenePath(id), `${JSON.stringify(scene, null, 2)}\n`);
   // the room is written before the actor: stampMetaActor merges into the sidecar
-  if (target.room) await writeAtomic(metaPath(id), `${JSON.stringify({ roomId: target.room.id }, null, 2)}\n`);
+  if (target.room) await writeMeta(id, { roomId: target.room.id });
   await stampMetaActor(id, actorOfRequest(req), { created: true });
   log("created", id, target.room ? `in ${target.room.id}` : "");
   scheduleGalleryRebuild();
@@ -3749,6 +3726,7 @@ async function handleRequest(req, res) {
     // websocket upgrade resolves the same way on the same connection
     const user = identity.resolveUser(req);
     req.user = user;
+    recordUser(user);
 
     if (path === "/api/health") return json(res, 200, { ok: true, commit: BUILD.commit, date: BUILD.date, dataDir: DATA_DIR });
 
@@ -4098,6 +4076,16 @@ async function boot() {
   if (identity.warning) log(identity.warning); // a trusted range that also covers the LAN
   // one line so an operator can see the CSRF allowlist that is actually in force
   if (ALLOWED_ORIGINS.size) log(`origins ${[...ALLOWED_ORIGINS].join(" ")}`);
+  await store.init().catch((error) => {
+    log("database unavailable:", error?.message);
+    throw error;
+  });
+  // the old JSON sidecars are imported once, in one transaction, and only read
+  const imported = await store.importLegacy(DATA_DIR).catch((error) => {
+    log("metadata import failed:", error?.message);
+    throw error;
+  });
+  if (imported) log("metadata: imported the legacy JSON files into the database");
   // a crashed writer's temps must go before anything lists or saves boards
   await sweepAllSceneTemps().catch((error) => log("temp sweep failed:", error?.message));
   // flat history from older releases becomes the two gzip tiers, once
@@ -4113,6 +4101,7 @@ async function boot() {
   server.listen(PORT, "0.0.0.0", () => {
     log(`boards server on :${PORT}`);
     log(`data   ${DATA_DIR}`);
+    log(`db     ${store.databaseUrlFor(DATA_DIR).replace(/\/\/[^/]*@/, "//***@")}`);
     log(`app    ${APP_DIR}`);
     log(`gallery ${GALLERY_DIR}` + (GALLERY_BUILD_AVAILABLE ? ` (rebuilds via ${GALLERY_BUILD})` : ""));
   });

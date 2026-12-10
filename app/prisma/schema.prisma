@@ -1,0 +1,162 @@
+// Boards metadata. The scene JSON and history snapshots stay on disk; everything
+// the sidebar, catalogue and access rules read lives here.
+//
+// The provider is deliberately the only SQLite-specific line: switching to
+// PostgreSQL (or any Prisma-supported database) means changing `provider`, a new
+// DATABASE_URL, and a new baseline migration. The models below use no provider
+// specific types, so the schema itself does not change. See the README.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+/// A person the app has actually seen through identity. Members can be listed
+/// before they ever sign in, so memberships store the id as a plain string.
+model User {
+  id         String   @id
+  name       String?
+  firstSeenAt DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+}
+
+model Room {
+  id        String       @id
+  name      String
+  color     String
+  everyone  Boolean      @default(false)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  createdBy String?
+  updatedBy String?
+
+  @@index([createdAt])
+}
+
+model RoomMember {
+  roomId  String
+  userId  String
+  role    String
+  addedBy String?
+  addedAt DateTime @default(now())
+
+  @@id([roomId, userId])
+  @@index([userId])
+}
+
+/// A category (the UI's หมวดหมู่, historically "group") belongs to one room.
+model Category {
+  id        String   @id
+  roomId    String
+  name      String
+  color     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  createdBy String?
+  updatedBy String?
+
+  tagLinks GroupTag[]
+
+  @@index([roomId])
+  @@index([roomId, name])
+}
+
+/// Board metadata. `roomId` stays a plain string on purpose: a board may name a
+/// room that was removed and then reads as an admin-only orphan, exactly as the
+/// file sidecar did. Scenes are files; this row is only what used to be meta.json.
+model Board {
+  id          String    @id
+  title       String?
+  subtitle    String?
+  tags        Json?
+  roomId      String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  createdById String?
+  createdByName String?
+  updatedById String?
+  updatedByName String?
+  /// The editor's typed name (x-boards-name) is a soft actor, not an identity.
+  updatedBySoft Boolean @default(false)
+  deletedAt   DateTime?
+
+  tagLinks BoardTag[]
+
+  @@index([roomId])
+}
+
+/// A tag is a room's own label. Every room starts with ToDo / InProgress / Done,
+/// but a tag is ordinary: rename, recolour, reorder or delete it. Tags attach to
+/// boards and groups through the two join tables below, and a board inherits its
+/// group's tags.
+model Tag {
+  id        String   @id
+  roomId    String
+  name      String
+  color     String
+  order     Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  boardLinks BoardTag[]
+  groupLinks GroupTag[]
+
+  @@index([roomId, order])
+}
+
+/// Board ↔ tag. Deleting the board or the tag removes the pair.
+model BoardTag {
+  boardId String
+  tagId   String
+  board   Board  @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  tag     Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([boardId, tagId])
+  @@index([tagId])
+}
+
+/// Group ↔ tag. The Prisma model for a group is still Category; `groupId` is the
+/// public name the tag API uses. Deleting either side removes the pair.
+model GroupTag {
+  groupId String
+  tagId   String
+  group   Category @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  tag     Tag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, tagId])
+  @@index([tagId])
+}
+
+/// Board ↔ category join table. Today's UI keeps one category per board, but the
+/// relation is many-to-many so a board can be filed under several later.
+model BoardCategory {
+  boardId    String
+  categoryId String
+  createdAt  DateTime @default(now())
+  createdBy  String?
+
+  @@id([boardId, categoryId])
+  @@index([categoryId])
+}
+
+/// The snapshot annotations that used to be history/index.json. Files stay on
+/// disk; this table only names the actor and the time for each .gz.
+model HistoryNote {
+  boardId  String
+  name     String
+  actorId  String?
+  actorName String?
+  savedAt  DateTime
+
+  @@id([boardId, name])
+}
+
+/// One row once the legacy JSON files have been imported. Its presence makes the
+/// import a no-op on every later boot.
+model ImportMarker {
+  id          String   @id
+  completedAt DateTime @default(now())
+}
