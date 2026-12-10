@@ -10,16 +10,16 @@
  * the session cookie identity.mjs resolves on every later request.
  *
  * The login state cookie lives for ten minutes and carries the state, nonce
- * and PKCE verifier. The session cookie carries id/name/email/roles/exp, plus
- * the id_token when it fits under 4KB so RP-initiated logout can send
- * `id_token_hint`.
+ * and PKCE verifier. The session cookie carries id/name/email/roles/exp only:
+ * an Entra ID token is far too large for a 4KB cookie, so RP-initiated logout
+ * uses client_id and post_logout_redirect_uri, never a stored id_token.
  */
 import * as client from "openid-client";
 import {
   claimAt,
   cookieFrom,
   cookieHeader,
-  roleListOf,
+  rolesFromClaims,
   signValue,
   verifyValue,
   LIMITS,
@@ -80,7 +80,9 @@ export function createOidc(identity, { log = console } = {}) {
   const configuration = () => {
     if (!discovered) {
       discovered = (async () => {
-        const auth = settings.clientSecret ? client.ClientSecretBasic(settings.clientSecret) : client.None();
+        // Entra documents client_secret_post and this is also openid-client's
+        // default; Keycloak accepts it too.
+        const auth = settings.clientSecret ? client.ClientSecretPost(settings.clientSecret) : client.None();
         // a local Keycloak (compose profile `sso`) speaks plain http on a
         // private network; production issuers must still be https
         const options = settings.issuer.startsWith("http:") ? { execute: [client.allowInsecureRequests] } : undefined;
@@ -115,8 +117,13 @@ export function createOidc(identity, { log = console } = {}) {
     return payload;
   };
 
-  /** The signed session value, dropping the id_token if the cookie would be too big. */
-  const sessionValue = (user, idToken) => {
+  /**
+   * The signed session value. It is deliberately tiny: the raw id_token never
+   * goes in the cookie, and roles are capped by identity.mjs. If a future
+   * claim makes it too big anyway, roles go first — a session without admin
+   * rights is better than a browser silently dropping the whole cookie.
+   */
+  const sessionValue = (user) => {
     const payload = {
       v: 1,
       id: user.id,
@@ -125,10 +132,9 @@ export function createOidc(identity, { log = console } = {}) {
       roles: user.roles,
       exp: Math.floor(Date.now() / 1000) + settings.sessionTtl,
     };
-    if (idToken) payload.it = idToken;
     let value = signValue(payload, settings.sessionSecret);
-    if (value.length > SESSION_COOKIE_LIMIT && payload.it) {
-      delete payload.it;
+    if (value.length > SESSION_COOKIE_LIMIT) {
+      payload.roles = [];
       value = signValue(payload, settings.sessionSecret);
     }
     return value;
@@ -211,9 +217,15 @@ export function createOidc(identity, { log = console } = {}) {
       log.error("[oidc] token response carried no ID token claims");
       return fail(res, 400, "login failed", [clearStateCookie(), clearSessionCookie()]);
     }
-    const id = textOf(claims.sub, LIMITS.id);
+    /*
+     * `oid` is the directory object id and stays the same for a person across
+     * app registrations and token renewals; Entra's `sub` is pairwise to this
+     * client. Keycloak has no oid, so sub is the fallback and nothing changes
+     * for existing deployments.
+     */
+    const id = textOf(claims.oid, LIMITS.id) || textOf(claims.sub, LIMITS.id);
     if (!id) {
-      log.error("[oidc] ID token has no sub");
+      log.error("[oidc] ID token has no oid or sub");
       return fail(res, 400, "login failed", [clearStateCookie(), clearSessionCookie()]);
     }
     const name =
@@ -221,16 +233,27 @@ export function createOidc(identity, { log = console } = {}) {
       textOf(claims.preferred_username, LIMITS.name) ||
       textOf(claims.email, LIMITS.email) ||
       id;
+    const { roles, overage } = rolesFromClaims(claims, settings);
+    if (overage) {
+      // Entra emits _claim_names.groups instead of the group list when a user
+      // is in too many groups. The login still works; only group-based role
+      // matching is unavailable, so say so once instead of crashing the flow.
+      (log.warn || log.log).call(
+        log,
+        "[oidc] groups overage: the ID token has _claim_names.groups, so group ids are not included; " +
+          "roles from OIDC_ROLE_GROUPS cannot be applied. Assign the app role directly in Entra, or reduce the user's group count.",
+      );
+    }
     const user = {
       id,
       name: name || null,
       email: textOf(claims.email, LIMITS.email) || null,
-      roles: roleListOf(claimAt(claims, settings.rolesClaim)),
+      roles,
     };
     const returnTo = validReturnTo(state.returnTo) || "/";
     const cookies = [
       clearStateCookie(),
-      cookieHeader(settings.cookieName, sessionValue(user, tokens.id_token), {
+      cookieHeader(settings.cookieName, sessionValue(user), {
         path: "/",
         maxAge: settings.sessionTtl,
         secure: settings.secure,
@@ -240,23 +263,27 @@ export function createOidc(identity, { log = console } = {}) {
   };
 
   const logout = async (req, res) => {
-    const token = cookieFrom(req.headers, settings.cookieName);
-    const session = token ? verifyValue(token, settings.sessionSecret) : null;
     let destination = "/";
-    if (session && typeof session.it === "string" && session.it) {
-      try {
-        const config = await configuration();
-        const endpoint = config.serverMetadata().end_session_endpoint;
-        if (endpoint) {
-          destination = client.buildEndSessionUrl(config, {
-            id_token_hint: session.it,
-            post_logout_redirect_uri: settings.postLogoutRedirectUri,
-          }).href;
-        }
-      } catch (error) {
-        // a provider that cannot be reached must not trap the user in a session
-        log.error(`[oidc] end-session unavailable, logging out locally: ${error.message}`);
+    /*
+     * RP-initiated logout without a stored id_token: Entra accepts client_id
+     * and returns to the registered post_logout_redirect_uri. Its docs warn
+     * against UPNs or emails in logout_hint (it wants the login_hint optional
+     * claim), so no hint is sent; Entra may show its account picker when more
+     * than one account is signed in. Keycloak accepts client_id too. Discovery
+     * is only needed to find end_session_endpoint.
+     */
+    try {
+      const config = await configuration();
+      const endpoint = config.serverMetadata().end_session_endpoint;
+      if (endpoint) {
+        destination = client.buildEndSessionUrl(config, {
+          client_id: settings.clientId,
+          post_logout_redirect_uri: settings.postLogoutRedirectUri,
+        }).href;
       }
+    } catch (error) {
+      // a provider that cannot be reached must not trap the user in a session
+      log.error(`[oidc] end-session unavailable, logging out locally: ${error.message}`);
     }
     redirect(res, destination, { "Set-Cookie": clearSessionCookie() });
   };
