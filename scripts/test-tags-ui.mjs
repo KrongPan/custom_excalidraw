@@ -612,6 +612,32 @@ async function main() {
             delete window.__heldDrag;
             return true;
           },
+          toastContrast: () => {
+            const t = document.getElementById("toast");
+            const cs = getComputedStyle(t);
+            const parse = (value) => {
+              const found = String(value).match(/[\\d.]+/g);
+              return found ? found.map(Number) : [];
+            };
+            const luminance = (rgb) => {
+              const parts = rgb.slice(0, 3).map((v) => {
+                const c = v / 255;
+                return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+              });
+              return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2];
+            };
+            const bg = parse(cs.backgroundColor);
+            const fg = parse(cs.color);
+            const [a, b] = [luminance(bg), luminance(fg)].sort((x, y) => y - x);
+            return {
+              opacity: cs.opacity,
+              visibility: cs.visibility,
+              backgroundAlpha: bg.length > 3 ? bg[3] : 1,
+              background: cs.backgroundColor,
+              foreground: cs.color,
+              contrast: Number(((a + 0.05) / (b + 0.05)).toFixed(2)),
+            };
+          },
         };
       `,
     });
@@ -904,6 +930,21 @@ async function main() {
         log().filter((entry) => entry.path.endsWith("/swap")).length === swapsBefore,
       refusalText,
     );
+    await cdp.waitFor(`(() => {
+      const t = document.getElementById("toast");
+      const cs = getComputedStyle(t);
+      return t.classList.contains("on") && cs.visibility === "visible" && cs.opacity === "1";
+    })()`, { label: "refusal toast fully shown" });
+    await sleep(250); // let the slide-in transition finish before the capture
+    const toastContrast = await cdp.evaluate(`__t.toastContrast()`);
+    check(
+      "toast: the refused-drag message is fully opaque and readable",
+      toastContrast.opacity === "1" &&
+        toastContrast.visibility === "visible" &&
+        toastContrast.backgroundAlpha === 1 &&
+        toastContrast.contrast >= 4.5,
+      JSON.stringify(toastContrast),
+    );
     await cdp.screenshot(path.join(OUT, "07-refused-inherited.png"));
 
     /* ------------------------------------------------------- drag by group */
@@ -1017,6 +1058,22 @@ async function main() {
     // the real theme button rather than emulating the OS preference
     await cdp.click("#theme-toggle");
     await cdp.waitFor(`document.documentElement.dataset.theme === "dark"`, { label: "dark theme" });
+    await cdp.click(`#groupby [data-groupby="tag"]`);
+    await cdp.waitFor(`document.querySelector('.board-section[data-group="tag:${T.done}"]') !== null`, { label: "dark tag frames" });
+    const darkRefused = await cdp.evaluate(`__t.drag("${slugOf.alpha}", '.board-section[data-group="tag:${T.done}"]', '.board-section[data-group="tag:${T.todo}"]')`);
+    await cdp.waitFor(`/มาจากกลุ่ม/.test(document.getElementById("toast").textContent)`, { label: "dark refusal toast" });
+    await sleep(250);
+    const darkToastContrast = await cdp.evaluate(`__t.toastContrast()`);
+    check(
+      "toast: the dark-mode refusal message is fully opaque and readable",
+      Boolean(darkRefused && darkRefused.refused) &&
+        darkToastContrast.opacity === "1" &&
+        darkToastContrast.visibility === "visible" &&
+        darkToastContrast.backgroundAlpha === 1 &&
+        darkToastContrast.contrast >= 4.5,
+      JSON.stringify(darkToastContrast),
+    );
+    await cdp.evaluate(`(() => { const t = document.getElementById("toast"); t.classList.remove("on"); t.hidden = true; })()`);
     await cdp.quiet();
     await cdp.screenshot(path.join(OUT, "08-dark.png"));
 

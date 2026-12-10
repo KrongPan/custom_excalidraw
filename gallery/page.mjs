@@ -1622,13 +1622,15 @@ try {
     transform: translateX(-50%) translateY(8px);
     max-width: min(420px, calc(100% - 32px)); padding: 8px 12px; border-radius: var(--radius);
     font-size: 12.5px; line-height: 1.4; color: var(--toast-ink);
-    background: var(--toast-bg); border: 1px solid var(--line);
+    /* the background stays fully opaque from the first painted frame: a
+       translucent toast over a card is unreadable, especially for errors */
+    background: var(--toast-bg); border: 1px solid color-mix(in srgb, var(--toast-ink) 28%, var(--toast-bg));
     box-shadow: var(--shadow-pop);
-    opacity: 0; pointer-events: none;
-    transition: opacity .16s ease, transform .16s ease;
+    visibility: hidden; pointer-events: none;
+    transition: transform .16s ease;
   }
   #toast[hidden] { display: none; }
-  #toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #toast.on { visibility: visible; transform: translateX(-50%) translateY(0); }
   /* Touch targets: these controls keep their painted size but grow a
      transparent 40px hit area. ::before only, because .bar-toggle::after is
      the filter dot. Segments of the view switch grow vertically only — 40px
