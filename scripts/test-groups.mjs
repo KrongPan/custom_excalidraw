@@ -197,8 +197,9 @@ test("groups API", async (t) => {
     const res = await call("/api/groups");
     assert.equal(res.status, 200);
     for (const group of res.body.groups) {
-      assert.deepEqual(Object.keys(group), ["id", "name", "color", "roomId", "createdAt", "updatedAt", "count"]);
+      assert.deepEqual(Object.keys(group), ["id", "name", "color", "roomId", "createdAt", "updatedAt", "count", "tagDetails"]);
       assert.equal(group.count, 0);
+      assert.ok(Array.isArray(group.tagDetails));
     }
   });
 

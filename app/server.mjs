@@ -62,7 +62,7 @@ import {
   createDrawdbBoards,
   normalizeBoardType,
 } from "./drawdbBoards.mjs";
-import * as store from "./db.mjs";
+import * as dbStore from "./db.mjs";
 
 const PORT = Number(process.env.PORT || 5002);
 const DATA_DIR = resolve(process.env.DATA_DIR || "./gallery/scenes");
@@ -140,7 +140,7 @@ function recordUser(user) {
   const now = Date.now();
   if (now - (userSeenAt.get(id) || 0) < USER_SEEN_MS) return;
   userSeenAt.set(id, now);
-  store.touchUser(user).catch((error) => log("user not recorded", id, error?.message));
+  dbStore.touchUser(user).catch((error) => log("user not recorded", id, error?.message));
 }
 
 /*
@@ -743,7 +743,7 @@ async function bumpSaveCount(id) {
 
 async function readHistoryIndex(id) {
   try {
-    return await store.getHistoryIndex(id);
+    return await dbStore.getHistoryIndex(id);
   } catch {
     return {}; // database unavailable: every snapshot reads as "unknown"
   }
@@ -759,7 +759,7 @@ const indexEntry = (files, name) => {
 /**
  * Note one snapshot in the index. Keys whose file is gone are dropped on the
  * way, so pruning a tier or hand-deleting a .gz cannot leave the sidecar
- * describing snapshots nobody can restore.
+ * describing snapshots nobody can redbStore.
  */
 async function noteSnapshot(id, name, actor) {
   try {
@@ -771,7 +771,7 @@ async function noteSnapshot(id, name, actor) {
       name, // noted right after its own write, before any prune
     ]);
     for (const key of Object.keys(files)) if (!live.has(key)) delete files[key];
-    await store.putHistoryIndex(id, files);
+    await dbStore.putHistoryIndex(id, files);
   } catch (error) {
     log("history index not updated", id, name, error?.message);
   }
@@ -1128,8 +1128,8 @@ const drawdb = createDrawdbBoards({
   withBoardLock,
   writeAtomic,
   readMeta,
-  readVersion: (id) => store.getDrawdbVersion(id),
-  writeVersion: (id, version) => store.setDrawdbVersion(id, version),
+  readVersion: (id) => dbStore.getDrawdbVersion(id),
+  writeVersion: (id, version) => dbStore.setDrawdbVersion(id, version),
 });
 
 
@@ -1221,16 +1221,16 @@ async function stampMetaActor(id, actor, { created = false } = {}) {
 const META_TITLE_MAX = 120;
 
 async function readMeta(id) {
-  return store.getBoardMeta(id);
+  return dbStore.getBoardMeta(id);
 }
 
 /** Replace the sidecar's database row; the old meta.json is left untouched. */
 async function writeMeta(id, meta) {
-  await store.putBoardMeta(id, meta);
+  await dbStore.putBoardMeta(id, meta);
 }
 
 async function clearMeta(id) {
-  await store.clearBoardMeta(id);
+  await dbStore.clearBoardMeta(id);
 }
 
 /**
@@ -1293,7 +1293,7 @@ async function apiMetaGet(res, req, id) {
     metaView(id, access.meta, {
       groupId: groupIdOf(access.meta, await liveGroupIds()),
       roomId: access.room?.id,
-      tagDetails: await store.getEffectiveTags(id),
+      tagDetails: await dbStore.getEffectiveTags(id),
     }),
   );
 }
@@ -1451,7 +1451,7 @@ async function apiMetaPatch(res, req, id) {
 
   // the lock serialises this process; the transaction makes the board row and
   // its category link one change, so a crash cannot leave a half-moved board
-  const outcome = await store.transaction(() =>
+  const outcome = await dbStore.transaction(() =>
     hasRoom ? withRoomsLock(apply) : hasMembership ? withGroupsLock(apply) : apply(),
   );
   if (outcome?.missing !== undefined) return fail(res, 404, `group not found: ${outcome.missing}`);
@@ -1459,7 +1459,7 @@ async function apiMetaPatch(res, req, id) {
   const view = metaView(id, outcome.meta, {
     groupId: outcome.groupId,
     roomId: outcome.roomId,
-    tagDetails: await store.getEffectiveTags(id),
+    tagDetails: await dbStore.getEffectiveTags(id),
   });
   // a meta frame's envelope type must stay "meta", so stamp it last
   broadcast(id, { ...view, type: "meta" });
@@ -1521,7 +1521,7 @@ function groupRecord(raw) {
 /** The category store from the database, normalised to the public shape. */
 async function readGroupStore() {
   try {
-    const { groups } = await store.getGroupStore();
+    const { groups } = await dbStore.getGroupStore();
     return { version: GROUPS_VERSION, groups: groups.map(groupRecord).filter(Boolean) };
   } catch (error) {
     log("categories could not be read:", error?.message);
@@ -1530,7 +1530,7 @@ async function readGroupStore() {
 }
 
 async function writeGroupStore(groups) {
-  await store.putGroupStore(groups);
+  await dbStore.putGroupStore(groups);
 }
 
 const sameGroupName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -1635,6 +1635,10 @@ async function apiGroupsList(res, req) {
     if (only !== undefined && room?.id !== only) continue;
     out.push({ ...groupView(group, room?.id), count: counts.get(group.id) || 0 });
   }
+  // a group's own tags ride along: the section header can draw them without a
+  // second request per group
+  const details = await dbStore.groupTagsForGroups(out.map((group) => group.id));
+  for (const group of out) group.tagDetails = details[group.id] || [];
   json(res, 200, { groups: out });
 }
 
@@ -1735,7 +1739,7 @@ async function apiGroupDelete(res, req, id) {
   if (access.room && roomRole(access.room, req.user) !== "owner") {
     return fail(res, 403, "only a room owner can delete a group");
   }
-  const outcome = await store.transaction(() =>
+  const outcome = await dbStore.transaction(() =>
     withGroupsLock(async () => {
       const { groups } = await readGroupStore();
       const index = groups.findIndex((group) => group.id === id);
@@ -1775,6 +1779,205 @@ async function apiGroupDelete(res, req, id) {
   log("group deleted", id, `(${outcome.moved} board(s) moved)`);
   scheduleGalleryRebuild();
   json(res, 200, { deleted: id, moved: outcome.moved });
+}
+
+/* --------------------------------------------------------------------- tags */
+
+/**
+ * The room a tag route names, or null once the answer is written. Tag
+ * management is room-scoped: somebody who cannot see the room cannot learn its
+ * tags, so the refusal is the same 404 the room routes use.
+ */
+async function enterTagRoom(req, res, roomId) {
+  if (!ROOM_ID_RE.test(roomId)) {
+    fail(res, 400, "invalid room id");
+    return null;
+  }
+  const { rooms } = await readRoomStore();
+  const room = rooms.find((entry) => entry.id === roomId) || null;
+  if (!room || !canSeeRoom(room, req.user)) {
+    fail(res, 404, `room not found: ${roomId}`);
+    return null;
+  }
+  return room;
+}
+
+/** The store's errors carry the reason; map the ones that are not a 400. */
+function tagFailure(res, error) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/^unknown (room|tag|board|group)\b/.test(message)) return fail(res, 404, message);
+  if (/belongs to another room/.test(message)) return fail(res, 409, message);
+  if (/cannot swap inherited tag/.test(message)) return fail(res, 409, message);
+  if (/is not on the board/.test(message)) return fail(res, 404, message);
+  if (/same tag/.test(message)) return fail(res, 409, message);
+  return fail(res, 400, message);
+}
+
+async function readJsonBody(req, res) {
+  let body;
+  try {
+    body = JSON.parse(await readBody(req));
+  } catch {
+    fail(res, 400, "body is not valid JSON");
+    return null;
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    fail(res, 400, "expected a JSON object");
+    return null;
+  }
+  return body;
+}
+
+async function apiRoomTags(res, req, roomId) {
+  const room = await enterTagRoom(req, res, roomId);
+  if (!room) return;
+  const [tags, usage] = await Promise.all([dbStore.listTags(room.id), dbStore.countTagUsage(room.id)]);
+  json(res, 200, {
+    tags: tags.map((tag) => ({
+      ...tag,
+      boardCount: usage[tag.id]?.boards || 0,
+      groupCount: usage[tag.id]?.groups || 0,
+    })),
+  });
+}
+
+async function apiTagCreate(res, req, roomId) {
+  const room = await enterTagRoom(req, res, roomId);
+  if (!room) return;
+  const body = await readJsonBody(req, res);
+  if (!body) return;
+  try {
+    const tag = await dbStore.createTag(room.id, { name: body.name, color: body.color, order: body.order });
+    log("tag created", tag.id, tag.name);
+    scheduleGalleryRebuild();
+    json(res, 201, { tag });
+  } catch (error) {
+    tagFailure(res, error);
+  }
+}
+
+async function apiTagPatch(res, req, roomId, tagId) {
+  const room = await enterTagRoom(req, res, roomId);
+  if (!room) return;
+  const body = await readJsonBody(req, res);
+  if (!body) return;
+  try {
+    const tag = await dbStore.updateTag(room.id, tagId, body);
+    log("tag updated", tag.id, tag.name);
+    scheduleGalleryRebuild();
+    json(res, 200, { tag });
+  } catch (error) {
+    tagFailure(res, error);
+  }
+}
+
+async function apiTagDelete(res, req, roomId, tagId) {
+  const room = await enterTagRoom(req, res, roomId);
+  if (!room) return;
+  // removing a tag takes it off every board and group in the room at once,
+  // which is the same weight as deleting a group: an owner's call
+  if (roomRole(room, req.user) !== "owner") return fail(res, 403, "only a room owner can delete a tag");
+  try {
+    const removed = await dbStore.deleteTag(room.id, tagId);
+    log("tag deleted", tagId, `(${removed.removedBoardLinks} board(s), ${removed.removedGroupLinks} group(s))`);
+    scheduleGalleryRebuild();
+    json(res, 200, removed);
+  } catch (error) {
+    tagFailure(res, error);
+  }
+}
+
+async function apiBoardTags(res, req, id) {
+  const access = await enterBoard(req, res, id);
+  if (!access) return;
+  json(res, 200, { tags: await dbStore.getEffectiveTags(id) });
+}
+
+async function apiBoardTagAdd(res, req, id) {
+  const access = await enterBoard(req, res, id);
+  if (!access) return;
+  const body = await readJsonBody(req, res);
+  if (!body) return;
+  if (typeof body.tagId !== "string" || !body.tagId.trim()) {
+    return fail(res, 400, 'expected "tagId" to be a string');
+  }
+  try {
+    await dbStore.addBoardTag(id, body.tagId.trim());
+    json(res, 200, { tags: await dbStore.getEffectiveTags(id) });
+  } catch (error) {
+    tagFailure(res, error);
+  }
+}
+
+async function apiBoardTagRemove(res, req, id, tagId) {
+  const access = await enterBoard(req, res, id);
+  if (!access) return;
+  // an inherited tag is not on the board: refusing to remove it keeps the
+  // group's meaning intact, and the picker already shows it disabled
+  const inherited = (await dbStore.getEffectiveTags(id)).find(
+    (tag) => tag.id === tagId && tag.source === "group",
+  );
+  if (inherited) {
+    return fail(res, 409, `tag ${tagId} is inherited from group ${inherited.sourceId}; change it on the group`);
+  }
+  try {
+    await dbStore.removeBoardTag(id, tagId);
+    json(res, 200, { tags: await dbStore.getEffectiveTags(id) });
+  } catch (error) {
+    tagFailure(res, error);
+  }
+}
+
+async function apiBoardTagSwap(res, req, id) {
+  const access = await enterBoard(req, res, id);
+  if (!access) return;
+  const body = await readJsonBody(req, res);
+  if (!body) return;
+  const from = typeof body.from === "string" ? body.from.trim() : "";
+  const to = typeof body.to === "string" ? body.to.trim() : "";
+  if (!from || !to) return fail(res, 400, 'expected "from" and "to" tag ids');
+  try {
+    const tags = await dbStore.swapBoardTag(id, from, to);
+    json(res, 200, { tags });
+  } catch (error) {
+    tagFailure(res, error);
+  }
+}
+
+async function apiGroupTags(res, req, id) {
+  const access = await enterGroup(req, res, id);
+  if (!access) return;
+  const details = await dbStore.groupTagsForGroups([id]);
+  json(res, 200, { tags: details[id] || [] });
+}
+
+async function apiGroupTagAdd(res, req, id) {
+  const access = await enterGroup(req, res, id);
+  if (!access) return;
+  const body = await readJsonBody(req, res);
+  if (!body) return;
+  if (typeof body.tagId !== "string" || !body.tagId.trim()) {
+    return fail(res, 400, 'expected "tagId" to be a string');
+  }
+  try {
+    await dbStore.addGroupTag(id, body.tagId.trim());
+    const details = await dbStore.groupTagsForGroups([id]);
+    json(res, 200, { tags: details[id] || [] });
+  } catch (error) {
+    tagFailure(res, error);
+  }
+}
+
+async function apiGroupTagRemove(res, req, id, tagId) {
+  const access = await enterGroup(req, res, id);
+  if (!access) return;
+  try {
+    await dbStore.removeGroupTag(id, tagId);
+    const details = await dbStore.groupTagsForGroups([id]);
+    json(res, 200, { tags: details[id] || [] });
+  } catch (error) {
+    tagFailure(res, error);
+  }
 }
 
 /* -------------------------------------------------------------------- rooms */
@@ -1959,7 +2162,7 @@ function roomRecord(raw) {
 /** The room store; a missing or unreadable file reads as zero rooms. */
 async function readRoomStore() {
   try {
-    const { rooms, mtimeMs } = await store.getRoomStore();
+    const { rooms, mtimeMs } = await dbStore.getRoomStore();
     return { version: ROOMS_VERSION, rooms: rooms.map(roomRecord).filter(Boolean), mtimeMs };
   } catch (error) {
     log("rooms could not be read:", error?.message);
@@ -1968,7 +2171,7 @@ async function readRoomStore() {
 }
 
 async function writeRoomStore(rooms) {
-  await store.putRoomStore(rooms);
+  await dbStore.putRoomStore(rooms);
 }
 
 const memberView = (member) => ({ ...member });
@@ -2242,7 +2445,7 @@ async function catalogueEntries(boards, rooms, room) {
     }),
   );
   const entries = listed.concat(extra.filter(Boolean));
-  const details = await store.effectiveTagsForBoards(entries.map((entry) => entry.id));
+  const details = await dbStore.effectiveTagsForBoards(entries.map((entry) => entry.id));
   return entries.map((entry) => ({ ...entry, tagDetails: details[entry.id] || [] }));
 }
 
@@ -2305,11 +2508,21 @@ async function renderCatalogue(req, res, { manifest = false } = {}) {
     defaultRoomOf(visible) ||
     visible[0];
   const counts = await roomBoardCounts(rooms);
+  // The tag names and colours the room currently has, so the first paint can
+  // label a card's chips and open the manager without waiting for a request.
+  // The group names travel too: an inherited chip's tooltip reads "มาจากกลุ่ม
+  // <name>" before /api/groups has answered.
+  const roomGroups = (await readGroupStore()).groups.filter(
+    (group) => roomOfGroup(rooms, group)?.id === room.id,
+  );
   const catalogue = {
     rooms: visible.map((entry) =>
       roomView(entry, { role: roomRole(entry, req.user), boardCount: counts.get(entry.id) || 0 }),
     ),
     roomId: room.id,
+    tags: await dbStore.listTags(room.id),
+    groupNames: Object.fromEntries(roomGroups.map((group) => [group.id, group.name])),
+    canEditTags: roomRole(room, req.user) !== null,
     // the "no user system" wording and the room-management controls belong to
     // AUTH_MODE=none, not to every caller without an identity
     noneMode: AUTH_OFF,
@@ -2508,7 +2721,7 @@ async function apiRoomDelete(res, req, id) {
 
   // counts and delete are one transaction: a board cannot be filed here
   // between "is it empty" and "remove it"
-  const outcome = await store.transaction(() =>
+  const outcome = await dbStore.transaction(() =>
     withRoomsLock(async () => {
       const { rooms } = await readRoomStore();
       const index = rooms.findIndex((entry) => entry.id === id);
@@ -2649,7 +2862,7 @@ async function migrateRooms() {
   // The import creates the default room; this stays as the guard for a database
   // that somehow has boards but no room at all.
   if ((await readRoomStore()).rooms.length) return;
-  const summary = await store.transaction(() =>
+  const summary = await dbStore.transaction(() =>
     withRoomsLock(async () => {
       const { rooms: existing } = await readRoomStore();
       if (existing.length) return null; // another boot got there first
@@ -2706,7 +2919,7 @@ async function migrateRooms() {
  * boot that actually trimmed something logs.
  */
 async function migrateBoardGroups() {
-  const trimmed = await store.transaction(async () => {
+  const trimmed = await dbStore.transaction(async () => {
     const live = await liveGroupIds();
     let count = 0;
     for (const [id] of await listBoards()) {
@@ -2756,7 +2969,7 @@ async function migrateBoardGroups() {
 // room counts: a board naming a deleted room stays an admin-only orphan.
 
 async function migrateRoomlessBoards() {
-  return store.transaction(async () => {
+  return dbStore.transaction(async () => {
     const { rooms } = await readRoomStore();
     if (!rooms.length) return null;
     const home = defaultRoomOf(rooms) || rooms[0];
@@ -2791,7 +3004,7 @@ async function migrateRoomCategories() {
   const pending = store.groups.filter((group) => !roomIds.has(String(group.roomId || "")));
   if (!pending.length) return null;
 
-  return store.transaction(() =>
+  return dbStore.transaction(() =>
     withGroupsLock(async () => {
     const rooms = (await readRoomStore()).rooms;
     if (!rooms.length) return null;
@@ -3029,7 +3242,7 @@ async function apiList(res, req) {
   boards.sort((a, b) => b.updated - a.updated);
   // one query for the whole list: own tags plus inherited group tags, marked
   // by source, so the catalogue never needs a second request per card
-  const tagDetails = await store.effectiveTagsForBoards(boards.map((board) => board.id));
+  const tagDetails = await dbStore.effectiveTagsForBoards(boards.map((board) => board.id));
   for (const board of boards) board.tagDetails = tagDetails[board.id] || [];
   json(res, 200, { boards });
 }
@@ -3272,7 +3485,7 @@ async function apiPut(res, req, id) {
   }
   // An old client (or a test) may not know about epochs at all. A missing
   // header means "unknown", not generation 0: treating it as 0 would answer
-  // 409 to every write made after a restore. Its scene still merges by
+  // 409 to every write made after a redbStore. Its scene still merges by
   // element version, so leaving it out of the stale check is safe.
   const headerEpoch = req.headers["x-board-epoch"];
   const sentEpoch = Number(headerEpoch);
@@ -3361,7 +3574,7 @@ async function apiDelete(res, req, id) {
   }
   // the folder is gone, so the metadata row and its links must go with it;
   // otherwise a stale row keeps answering access checks and previews
-  await store.deleteBoardMeta(id);
+  await dbStore.deleteBoardMeta(id);
   log("deleted", id);
   scheduleGalleryRebuild();
   json(res, 200, { id, deleted: true });
@@ -3955,6 +4168,23 @@ async function handleRequest(req, res) {
       return fail(res, 405, "method not allowed");
     }
 
+    // per-room tags: the room owns its tag vocabulary, so CRUD lives under it
+    const roomTagMatch = path.match(/^\/api\/rooms\/([^/]+)\/tags\/([^/]+)$/);
+    if (roomTagMatch) {
+      const [, id, tagId] = roomTagMatch;
+      if (method === "PATCH") return await apiTagPatch(res, req, id, tagId);
+      if (method === "DELETE") return await apiTagDelete(res, req, id, tagId);
+      return fail(res, 405, "method not allowed");
+    }
+
+    const roomTagsMatch = path.match(/^\/api\/rooms\/([^/]+)\/tags$/);
+    if (roomTagsMatch) {
+      const id = roomTagsMatch[1];
+      if (method === "GET") return await apiRoomTags(res, req, id);
+      if (method === "POST") return await apiTagCreate(res, req, id);
+      return fail(res, 405, "method not allowed");
+    }
+
     const roomMatch = path.match(/^\/api\/rooms\/([^/]+)$/);
     if (roomMatch) {
       const id = roomMatch[1];
@@ -4007,6 +4237,34 @@ async function handleRequest(req, res) {
       return fail(res, 405, "method not allowed");
     }
 
+    // A board's tags are its own plus the ones its group carries. The swap
+    // route is declared before the DELETE shape so "swap" is never read as an
+    // id (it is a POST, but the ordering makes the intent obvious).
+    const boardTagSwapMatch = path.match(/^\/api\/boards\/([^/]+)\/tags\/swap$/);
+    if (boardTagSwapMatch) {
+      const id = boardTagSwapMatch[1];
+      if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
+      if (method === "POST") return await apiBoardTagSwap(res, req, id);
+      return fail(res, 405, "method not allowed");
+    }
+
+    const boardTagMatch = path.match(/^\/api\/boards\/([^/]+)\/tags\/([^/]+)$/);
+    if (boardTagMatch) {
+      const [, id, tagId] = boardTagMatch;
+      if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
+      if (method === "DELETE") return await apiBoardTagRemove(res, req, id, tagId);
+      return fail(res, 405, "method not allowed");
+    }
+
+    const boardTagsMatch = path.match(/^\/api\/boards\/([^/]+)\/tags$/);
+    if (boardTagsMatch) {
+      const id = boardTagsMatch[1];
+      if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
+      if (method === "GET") return await apiBoardTags(res, req, id);
+      if (method === "POST") return await apiBoardTagAdd(res, req, id);
+      return fail(res, 405, "method not allowed");
+    }
+
     const metaMatch = path.match(/^\/api\/boards\/([^/]+)\/meta$/);
     if (metaMatch) {
       const id = metaMatch[1];
@@ -4054,6 +4312,21 @@ async function handleRequest(req, res) {
     if (path === "/api/groups") {
       if (method === "GET") return await apiGroupsList(res, req);
       if (method === "POST") return await apiGroupCreate(res, req);
+      return fail(res, 405, "method not allowed");
+    }
+
+    const groupTagMatch = path.match(/^\/api\/groups\/([^/]+)\/tags\/([^/]+)$/);
+    if (groupTagMatch) {
+      const [, id, tagId] = groupTagMatch;
+      if (method === "DELETE") return await apiGroupTagRemove(res, req, id, tagId);
+      return fail(res, 405, "method not allowed");
+    }
+
+    const groupTagsMatch = path.match(/^\/api\/groups\/([^/]+)\/tags$/);
+    if (groupTagsMatch) {
+      const id = groupTagsMatch[1];
+      if (method === "GET") return await apiGroupTags(res, req, id);
+      if (method === "POST") return await apiGroupTagAdd(res, req, id);
       return fail(res, 405, "method not allowed");
     }
 
@@ -4349,12 +4622,12 @@ async function boot() {
   if (identity.warning) log(identity.warning); // a trusted range that also covers the LAN
   // one line so an operator can see the CSRF allowlist that is actually in force
   if (ALLOWED_ORIGINS.size) log(`origins ${[...ALLOWED_ORIGINS].join(" ")}`);
-  await store.init().catch((error) => {
+  await dbStore.init().catch((error) => {
     log("database unavailable:", error?.message);
     throw error;
   });
   // the old JSON sidecars are imported once, in one transaction, and only read
-  const imported = await store.importLegacy(DATA_DIR).catch((error) => {
+  const imported = await dbStore.importLegacy(DATA_DIR).catch((error) => {
     log("metadata import failed:", error?.message);
     throw error;
   });
@@ -4374,7 +4647,7 @@ async function boot() {
   server.listen(PORT, "0.0.0.0", () => {
     log(`boards server on :${PORT}`);
     log(`data   ${DATA_DIR}`);
-    log(`db     ${store.databaseUrlFor(DATA_DIR).replace(/\/\/[^/]*@/, "//***@")}`);
+    log(`db     ${dbStore.databaseUrlFor(DATA_DIR).replace(/\/\/[^/]*@/, "//***@")}`);
     log(`app    ${APP_DIR}`);
     log(`gallery ${GALLERY_DIR}` + (GALLERY_BUILD_AVAILABLE ? ` (rebuilds via ${GALLERY_BUILD})` : ""));
   });
