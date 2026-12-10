@@ -46,6 +46,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { brotliCompress, constants as zlib, gzip, gunzip } from "node:zlib";
 import { WebSocketServer } from "ws";
 import { createIdentity, decodeHeaderValue, isAnonymous } from "./identity.mjs";
+import { createOidc, validReturnTo } from "./oidc.mjs";
 import { mergeScene } from "./src/sceneMerge.js";
 
 const PORT = Number(process.env.PORT || 5002);
@@ -148,6 +149,9 @@ try {
  */
 const AUTH_OFF = identity.mode === "none";
 
+/* The OIDC routes exist only in oidc mode; the other modes never mount them. */
+const oidc = identity.oidc ? createOidc(identity) : null;
+
 /*
  * A browser puts Origin on a cross-site POST and on every WebSocket handshake;
  * another site must not be able to drive this one with the visitor's cookies.
@@ -201,17 +205,34 @@ function originAllowed(req) {
  */
 const IDENTITY_VARY = identity.headerNames.join(", ");
 
-/** GET /api/me: the resolved user, or the fact that nobody is signed in. */
-const meView = (user) =>
-  isAnonymous(user)
-    ? { anonymous: true }
-    : { id: user.id, name: user.name, email: user.email, roles: user.roles, source: user.source };
+/**
+ * GET /api/me: the resolved user, or the fact that nobody is signed in. Only
+ * oidc mode adds the two fields the client needs to offer login/logout; with
+ * AUTH_MODE=none or header the body stays exactly what it always was.
+ */
+const meView = (user) => {
+  const auth = identity.mode === "oidc" ? { authMode: identity.mode, loginUrl: identity.loginUrl } : {};
+  return isAnonymous(user)
+    ? { anonymous: true, ...auth }
+    : { id: user.id, name: user.name, email: user.email, roles: user.roles, source: user.source, ...auth };
+};
 
 /* ------------------------------------------------------------------ helpers */
 
 function send(res, code, body, headers = {}) {
   res.writeHead(code, { "X-Content-Type-Options": "nosniff", ...headers });
   res.end(body);
+}
+
+/** A browser redirect that must not be stored by any cache. */
+function redirect(res, location, headers = {}) {
+  res.writeHead(302, {
+    Location: location,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    ...headers,
+  });
+  res.end();
 }
 const json = (res, code, value) =>
   send(res, code, JSON.stringify(value), { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -2275,6 +2296,14 @@ async function renderCatalogue(req, res, { manifest = false } = {}) {
     noneMode: AUTH_OFF,
     canManage: roomRole(room, req.user) === "owner",
     me: isRealUser(req.user) ? { id: req.user.id, name: req.user.name || req.user.id } : null,
+    // the header's sign-in/sign-out control, and the client's 401 bounce; only
+    // oidc mode has either, and a signed-out visitor only sees a link when the
+    // gate is off (with AUTH_REQUIRED on this page is a 401 before it renders)
+    authMode: identity.mode === "oidc" ? "oidc" : null,
+    loginHref:
+      identity.mode === "oidc" && !isRealUser(req.user) && !identity.required && identity.loginUrl
+        ? `${identity.loginUrl}?${new URLSearchParams({ returnTo: pathOf(req) })}`
+        : null,
   };
   const built = await readCatalogueManifest();
   // The page changes when the build or the room store does; a board title only
@@ -3513,6 +3542,21 @@ const isBoardContent = (path) =>
   path === "/new/" ||
   BOARD_CONTENT_RE.test(path);
 
+/* The HTML shells that can redirect to a login page; the catalogue (/gallery)
+ * is a page too, but it is built from board data and stays a 401. */
+const PAGE_RE = /^\/(?:index\.html|new\/?|b\/[^/]+\/?)?$/;
+const isPagePath = (path) => PAGE_RE.test(path);
+
+/** The path+query a login should return to, from the raw request target. */
+function pathOf(req) {
+  try {
+    const url = new URL(req.url || "/", "http://localhost");
+    return validReturnTo(decodeURIComponent(url.pathname) + url.search) || "/";
+  } catch {
+    return "/";
+  }
+}
+
 async function handleRequest(req, res) {
   const method = req.method || "GET";
   let path = req.url || "/";
@@ -3541,6 +3585,22 @@ async function handleRequest(req, res) {
     // forget it, and only for methods that change something.
     if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS" && !originAllowed(req)) {
       return fail(res, 403, "cross-origin request refused");
+    }
+
+    // /auth/* stays reachable with AUTH_REQUIRED on — it is how a stranger
+    // becomes a user — and is routed before every identity gate below.
+    if (oidc && path.startsWith("/auth/")) {
+      await oidc.handle(req, res, url);
+      return;
+    }
+
+    /*
+     * With AUTH_REQUIRED in oidc mode a browser asking for a page is sent to
+     * the provider instead of being shown a bare 401; the API and the files
+     * keep answering 401 so fetch()/scripts see a real refusal, not a page.
+     */
+    if (identity.required && identity.mode === "oidc" && isAnonymous(user) && isPagePath(path) && (method === "GET" || method === "HEAD")) {
+      return redirect(res, `${identity.loginUrl}?${new URLSearchParams({ returnTo: pathOf(req) })}`);
     }
 
     if (path.startsWith("/api/") && identity.required && isAnonymous(user)) {

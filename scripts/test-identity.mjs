@@ -579,10 +579,10 @@ try {
   process.stdout.write("\nidentity tests — bad configuration\n");
 
   await step("an unknown AUTH_MODE refuses to start and names the allowed modes", async () => {
-    const bad = await startExpectingExit({ AUTH_MODE: "oidc" });
+    const bad = await startExpectingExit({ AUTH_MODE: "saml" });
     assert.equal(bad.code, 1);
-    assert.match(bad.text(), /AUTH_MODE="oidc" is not supported/);
-    assert.match(bad.text(), /none, header/);
+    assert.match(bad.text(), /AUTH_MODE="saml" is not supported/);
+    assert.match(bad.text(), /none, header, oidc/);
   });
 
   await step("a malformed AUTH_TRUSTED_PROXIES refuses to start", async () => {

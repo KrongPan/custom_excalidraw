@@ -12,23 +12,43 @@
  *                     AUTH_TRUSTED_PROXIES are believed. Anywhere else the
  *                     header is a lie the browser can write itself, so it is
  *                     ignored.
+ *   AUTH_MODE=oidc    the server is an OpenID Connect relying party. The user
+ *                     comes from a signed session cookie set by /auth/callback
+ *                     after the authorization-code + PKCE flow in oidc.mjs.
+ *                     Browsers send that cookie on the WebSocket handshake too,
+ *                     so HTTP and WS resolve the same person.
  *
- * A future `oidc` mode is one more resolver in MODES; nothing outside this
- * module changes for it, because server.mjs only ever calls resolveUser() and
- * reads { id, name, email, roles, source }.
+ * Every mode is one resolver in MODES; nothing outside this module changes for
+ * it, because server.mjs only ever calls resolveUser() and reads
+ * { id, name, email, roles, source }.
  *
- *   AUTH_MODE              none | header                (default none)
+ *   AUTH_MODE              none | header | oidc        (default none)
  *   AUTH_REQUIRED          1 = refuse anonymous /api/*  (default off)
  *   AUTH_TRUSTED_PROXIES   IP or CIDR list              (default 127.0.0.1,::1)
  *   AUTH_HEADER_ID         header with the user id      (default x-user-id)
  *   AUTH_HEADER_NAME       header with the display name (default x-user-name)
  *   AUTH_HEADER_EMAIL      header with the e-mail      (default x-user-email)
  *   AUTH_HEADER_ROLES      header with comma roles      (default x-user-roles)
+ *   OIDC_ISSUER            issuer URL, discovery is /  (required in oidc)
+ *   OIDC_CLIENT_ID         client id                   (required in oidc)
+ *   OIDC_CLIENT_SECRET     client secret               (optional: public client)
+ *   PUBLIC_URL             external base URL           (required in oidc)
+ *   OIDC_SCOPES            space-separated scopes      (default openid profile email)
+ *   SESSION_SECRET         HMAC key, >= 32 chars       (required in oidc)
+ *   SESSION_TTL            session lifetime            (default 8h)
+ *   OIDC_ROLES_CLAIM       dot path in the ID token    (default realm_access.roles)
+ *   OIDC_NAME_CLAIM        dot path in the ID token    (default name)
+ *
+ * The session cookie only carries id/name/email/roles/exp (and the id_token
+ * when it fits, for RP-initiated logout). It is HMAC-signed with
+ * SESSION_SECRET; a tampered or expired one resolves as anonymous.
  *
  * A user is { id, name, email, roles, source }; an anonymous caller is the
  * same shape with every field empty and source "none", so callers never have
  * to branch on null.
  */
+
+import { createHmac, timingSafeEqual } from "node:crypto";
 
 /* Field ceilings: a header is attacker-controlled text, so it is clipped
  * before it reaches a sidecar or a websocket frame. E-mail gets the RFC
@@ -212,6 +232,197 @@ function warningOf(config) {
   );
 }
 
+/* ------------------------------------------------------------ oidc session */
+
+/*
+ * The session cookie is a compact signed envelope, not a JWT: the server is
+ * both issuer and only verifier, so a JWT's algorithm negotiation would add
+ * attack surface without adding anything. HMAC-SHA256 over the payload, with
+ * SESSION_SECRET, is enough to make a cookie unforgeable; expiry is checked
+ * from `exp`, not trusted to the browser's Max-Age.
+ */
+export const SESSION_COOKIE = "boards_session";
+export const OIDC_STATE_COOKIE = "boards_oidc_state";
+const SESSION_SECRET_MIN = 32;
+const SESSION_TTL_DEFAULT = 8 * 60 * 60;
+const OIDC_STATE_TTL = 10 * 60;
+const OIDC_SCOPES_DEFAULT = "openid profile email";
+
+const hmacOf = (body, secret) => createHmac("sha256", secret).update(body).digest("base64url");
+
+/** One signed value: base64url(JSON) + "." + base64url(HMAC). */
+export function signValue(payload, secret) {
+  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  return `${body}.${hmacOf(body, secret)}`;
+}
+
+/**
+ * The payload of a value this server signed, or null. Length and shape are
+ * bounded before any crypto so a huge or malformed cookie costs almost
+ * nothing; the comparison itself is constant-time.
+ */
+export function verifyValue(token, secret) {
+  if (typeof token !== "string" || token.length === 0 || token.length > 8192) return null;
+  const dot = token.lastIndexOf(".");
+  if (dot <= 0 || dot === token.length - 1) return null;
+  const body = token.slice(0, dot);
+  const signature = token.slice(dot + 1);
+  if (!/^[A-Za-z0-9_-]+$/.test(body) || !/^[A-Za-z0-9_-]+$/.test(signature)) return null;
+  const given = Buffer.from(signature, "utf8");
+  const wanted = Buffer.from(hmacOf(body, secret), "utf8");
+  if (given.length !== wanted.length || !timingSafeEqual(given, wanted)) return null;
+  try {
+    const value = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One cookie from a Cookie header, or null. Values are not URL-decoded. */
+export function cookieFrom(headers, name) {
+  const raw = headers?.cookie;
+  if (typeof raw !== "string") return null;
+  for (const part of raw.split(";")) {
+    const equals = part.indexOf("=");
+    if (equals < 0) continue;
+    if (part.slice(0, equals).trim() === name) return part.slice(equals + 1).trim();
+  }
+  return null;
+}
+
+/** A Set-Cookie value with the flags this app always wants. */
+export function cookieHeader(name, value, { path = "/", maxAge, secure = false } = {}) {
+  let out = `${name}=${value}; Path=${path}; SameSite=Lax; HttpOnly`;
+  if (Number.isFinite(maxAge)) out += `; Max-Age=${Math.max(0, Math.floor(maxAge))}`;
+  if (secure) out += "; Secure";
+  return out;
+}
+
+/** "8h", "30m", "3600" -> seconds; throws on anything else. */
+function durationSeconds(raw, fallback, name) {
+  const text = String(raw ?? "").trim();
+  if (!text) return fallback;
+  const match = text.match(/^(\d+)([smhd])?$/i);
+  if (!match) throw new Error(`${name}="${text}" is not a duration like 8h, 30m or 3600`);
+  const unit = (match[2] || "s").toLowerCase();
+  const seconds = Number(match[1]) * { s: 1, m: 60, h: 3600, d: 86400 }[unit];
+  if (!Number.isSafeInteger(seconds) || seconds < 1) throw new Error(`${name}="${text}" is too short`);
+  if (seconds > 30 * 86400) throw new Error(`${name}="${text}" is longer than 30 days`);
+  return seconds;
+}
+
+/** An absolute http(s) issuer URL; a path is allowed (Keycloak realms). */
+function issuerUrl(raw, name) {
+  const text = String(raw ?? "").trim();
+  if (!text) throw new Error(`${name} is required when AUTH_MODE=oidc`);
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    throw new Error(`${name}="${text}" is not a URL`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error(`${name} must be http or https`);
+  if (url.search || url.hash) throw new Error(`${name} must not carry a query or a fragment`);
+  return text.replace(/\/+$/, "");
+}
+
+/** An absolute http(s) origin with no path/query/hash, or a config error. */
+function baseUrl(raw, name) {
+  const text = String(raw ?? "").trim();
+  if (!text) throw new Error(`${name} is required when AUTH_MODE=oidc`);
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    throw new Error(`${name}="${text}" is not a URL`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error(`${name} must be http or https`);
+  if (url.search || url.hash) throw new Error(`${name} must not carry a query or a fragment`);
+  if (url.pathname !== "/" && url.pathname !== "") throw new Error(`${name} must be an origin without a path`);
+  return text.replace(/\/+$/, "");
+}
+
+/** A dot path such as `realm_access.roles` or `resource_access.boards.roles`. */
+function claimPath(raw, fallback) {
+  const text = String(raw ?? "").trim() || fallback;
+  if (!/^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(text)) {
+    throw new Error(`OIDC claim path "${text}" is not a dot path like realm_access.roles`);
+  }
+  return text;
+}
+
+/** The value at one dot path inside the ID-token claims, or undefined. */
+export function claimAt(claims, path) {
+  let value = claims;
+  for (const key of String(path || "").split(".")) {
+    if (!value || typeof value !== "object") return undefined;
+    value = value[key];
+  }
+  return value;
+}
+
+/** A roles claim (array, or a comma string) as a clipped, deduplicated list. */
+export function roleListOf(value) {
+  const raw = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
+  const roles = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") continue;
+    const role = clip(entry, LIMITS.role);
+    if (role && !roles.includes(role)) roles.push(role);
+    if (roles.length >= LIMITS.roles) break;
+  }
+  return roles;
+}
+
+function oidcSettingsOf(env) {
+  const issuer = issuerUrl(env.OIDC_ISSUER, "OIDC_ISSUER");
+  const clientId = String(env.OIDC_CLIENT_ID ?? "").trim();
+  if (!clientId) throw new Error("OIDC_CLIENT_ID is required when AUTH_MODE=oidc");
+  const publicUrl = baseUrl(env.PUBLIC_URL, "PUBLIC_URL");
+  const sessionSecret = String(env.SESSION_SECRET ?? "");
+  if (sessionSecret.length < SESSION_SECRET_MIN) {
+    throw new Error(`SESSION_SECRET is required when AUTH_MODE=oidc and must be at least ${SESSION_SECRET_MIN} characters`);
+  }
+  const scopes = String(env.OIDC_SCOPES ?? "").trim() || OIDC_SCOPES_DEFAULT;
+  if (!scopes.split(/[\s,]+/).includes("openid")) {
+    throw new Error('OIDC_SCOPES must include "openid"');
+  }
+  const sessionTtl = durationSeconds(env.SESSION_TTL, SESSION_TTL_DEFAULT, "SESSION_TTL");
+  return {
+    issuer,
+    clientId,
+    clientSecret: String(env.OIDC_CLIENT_SECRET ?? "").trim() || null,
+    publicUrl,
+    scopes,
+    sessionSecret,
+    sessionTtl,
+    rolesClaim: claimPath(env.OIDC_ROLES_CLAIM, "realm_access.roles"),
+    nameClaim: claimPath(env.OIDC_NAME_CLAIM, "name"),
+    secure: publicUrl.startsWith("https:"),
+    redirectUri: `${publicUrl}/auth/callback`,
+    postLogoutRedirectUri: `${publicUrl}/`,
+  };
+}
+
+/** A live session payload as a user, or anonymous when invalid/expired. */
+function oidcUser(request, settings) {
+  const token = cookieFrom(request.headers, SESSION_COOKIE);
+  const payload = token ? verifyValue(token, settings.sessionSecret) : null;
+  if (!payload || payload.v !== 1) return anonymous();
+  const exp = Number(payload.exp);
+  if (!Number.isFinite(exp) || exp <= Math.floor(Date.now() / 1000)) return anonymous();
+  const id = clip(payload.id, LIMITS.id);
+  if (!id) return anonymous();
+  return {
+    id,
+    name: clip(payload.name, LIMITS.name) || null,
+    email: clip(payload.email, LIMITS.email) || null,
+    roles: roleListOf(payload.roles),
+    source: "oidc",
+  };
+}
+
 /* ----------------------------------------------------------------- resolvers */
 
 const anonymous = () => ({ id: null, name: null, email: null, roles: [], source: "none" });
@@ -251,6 +462,7 @@ function headerUser({ address, headers }, config) {
 const MODES = {
   none: () => anonymous,
   header: (config) => (request) => headerUser(request, config),
+  oidc: (config) => (request) => oidcUser(request, config.oidc),
 };
 
 export const AUTH_MODES = Object.freeze(Object.keys(MODES));
@@ -288,6 +500,7 @@ function configOf(env) {
     nameHeader: headerName(env.AUTH_HEADER_NAME, "x-user-name"),
     emailHeader: headerName(env.AUTH_HEADER_EMAIL, "x-user-email"),
     rolesHeader: headerName(env.AUTH_HEADER_ROLES, "x-user-roles"),
+    oidc: mode === "oidc" ? oidcSettingsOf(env) : null,
   };
 }
 
@@ -315,6 +528,10 @@ export function createIdentity(env = process.env) {
     headerNames: config.mode === "header" ? [config.idHeader, config.nameHeader, config.emailHeader, config.rolesHeader] : [],
     /** One line for the start-up log when the proxy list is too generous. */
     warning: warningOf(config),
+    /** Where the browser starts a login; null outside oidc mode. */
+    loginUrl: config.oidc ? "/auth/login" : null,
+    /** Everything the OIDC routes need; null outside oidc mode. */
+    oidc: config.oidc ? { ...config.oidc, stateTtl: OIDC_STATE_TTL, stateCookieName: OIDC_STATE_COOKIE, cookieName: SESSION_COOKIE } : null,
     resolveUser(req) {
       const address = req?.socket?.remoteAddress || "";
       return resolve({ address, headers: req?.headers || {} });
@@ -322,6 +539,9 @@ export function createIdentity(env = process.env) {
     /** One line for the boot log; says out loud who is believed. */
     describe() {
       if (config.mode === "none") return "auth none — every caller is anonymous";
+      if (config.mode === "oidc") {
+        return `auth oidc — ${config.oidc.issuer} (client ${config.oidc.clientId})${config.required ? ", required" : ""}`;
+      }
       const trusted = config.rules.length ? `headers from ${config.rules.map((rule) => rule.label).join(", ")}` : "no trusted proxy: the headers are never believed";
       return `auth ${config.mode} — ${trusted}${config.required ? ", required" : ""}`;
     },
