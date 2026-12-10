@@ -198,11 +198,129 @@ test.describe("table builder", () => {
     expect(after.right - after.left).toBeCloseTo(width, 0);
   });
 
-  test("header-row toggle is a known failure [known failing]", async () => {
-    test.fixme(true, "the table header checkbox does not apply a visible header style; kept as an explicit known failure rather than a silent skip");
+  test("turning the header row off and on repaints the first row", async ({ alicePage: page, api, runtime }) => {
+    const board = await api.createBoard({ name: unique("table"), roomId: runtime.room.id });
+    await api.renameBoard(board.id, "Table header toggle");
+    await openBoard(page, board.id);
+    const { panel, grid, geometry } = await insertTable(page);
+    const headerCells = async () =>
+      (await scene(page)).filter(
+        (element) =>
+          !element.isDeleted &&
+          element.type === "rectangle" &&
+          element.customData?.grid === grid &&
+          element.customData.r === 0,
+      );
+
+    const before = await headerCells();
+    expect(before.length).toBe(3);
+    expect(before.some((element) => element.backgroundColor !== "#ffffff")).toBe(true);
+
+    await clickCell(page, geometry.left + 30, geometry.top + 20);
+    const toggle = panel.getByLabel("แถวแรกเป็นหัวตาราง");
+    await expect(toggle).toBeChecked();
+    await toggle.uncheck();
+    await panel.getByRole("button", { name: /อัปเดตหัวตาราง/ }).click();
+    await waitSaved(page);
+    await waitScene(
+      page,
+      (elements) =>
+        elements
+          .filter((element) => !element.isDeleted && element.customData?.grid === grid && element.customData.r === 0)
+          .every((element) => element.backgroundColor === "#ffffff"),
+      "header row painted as body",
+    );
+
+    await clickCell(page, geometry.left + 30, geometry.top + 20);
+    await toggle.check();
+    await panel.getByRole("button", { name: /อัปเดตหัวตาราง/ }).click();
+    await waitSaved(page);
+    await waitScene(
+      page,
+      (elements) =>
+        elements
+          .filter((element) => !element.isDeleted && element.customData?.grid === grid && element.customData.r === 0)
+          .every((element) => element.backgroundColor !== "#ffffff"),
+      "header row painted again",
+    );
   });
 
-  test("changing a cell font is not supported by the table UI [not tested]", async () => {
-    test.skip(true, "TableBuilder has no font control on main; brief asks to mark the known failure, not invent a control");
+  test("keeps a label's font, size and alignment through update, row insert and resize", async ({ alicePage: page, api, runtime }) => {
+    const board = await api.createBoard({ name: unique("table"), roomId: runtime.room.id });
+    await api.renameBoard(board.id, "Table label style");
+    await openBoard(page, board.id);
+    const { panel, grid, geometry } = await insertTable(page);
+    const cell = (await scene(page)).find(
+      (element) =>
+        !element.isDeleted &&
+        element.type === "rectangle" &&
+        element.customData?.grid === grid &&
+        element.customData.r === 1 &&
+        element.customData.c === 0,
+    );
+    const point = await cellPoint(page, cell.x + cell.width / 2, cell.y + cell.height / 2);
+    await page.keyboard.press("Escape");
+    await page.mouse.dblclick(point.x, point.y);
+    const editor = page.locator("textarea").last();
+    await editor.waitFor({ state: "visible" });
+    await editor.fill("Styled lot");
+    await page.keyboard.press("Escape");
+    await settle(page);
+
+    let label = (await scene(page)).find((element) => element.type === "text" && element.text === "Styled lot");
+    expect(label).toBeTruthy();
+    // style through Excalidraw's own text panel, not a table control: the table
+    // panel has no font field and must not grow one just to satisfy a test
+    const labelPoint = await cellPoint(page, label.x + label.width / 2, label.y + label.height / 2);
+    await page.mouse.click(labelPoint.x, labelPoint.y);
+    const styles = page.locator("div.selected-shape-actions");
+    await expect(styles).toBeVisible();
+    await styles.locator('[data-testid="font-family-normal"]').click();
+    await styles.locator('label:has([data-testid="fontSize-large"])').click();
+    await styles.locator('label:has([data-testid="align-left"])').click();
+    await settle(page);
+
+    label = (await scene(page)).find((element) => element.type === "text" && element.text === "Styled lot");
+    expect(label.fontFamily).toBe(6);
+    expect(label.fontSize).toBe(28);
+    expect(label.textAlign).toBe("left");
+
+    // a table update rebuilds every cell; the label style has to travel with it
+    await clickCell(page, geometry.left + 30, geometry.top + 20);
+    await panel.getByRole("button", { name: /อัปเดตหัวตาราง/ }).click();
+    await waitSaved(page);
+    label = (await scene(page)).find((element) => element.type === "text" && element.text === "Styled lot");
+    expect(label.fontFamily).toBe(6);
+    expect(label.fontSize).toBe(28);
+    expect(label.textAlign).toBe("left");
+
+    // then add a row at the bottom edge and widen the table
+    await hoverGridEdge(page, "bottom", await tableGeometry(page, grid));
+    await page.locator('.grid-add-btn[aria-label="แทรกแถวหรือคอลัมน์ตรงเส้นนี้"]').click();
+    await waitScene(
+      page,
+      (elements) => elements.some((element) => !element.isDeleted && element.customData?.grid === grid && element.customData.r === 4),
+      "row inserted",
+    );
+    label = (await scene(page)).find((element) => element.type === "text" && element.text === "Styled lot");
+    expect(label.fontFamily).toBe(6);
+    expect(label.fontSize).toBe(28);
+    expect(label.textAlign).toBe("left");
+    const grown = await tableGeometry(page, grid);
+    const body = (await scene(page)).find(
+      (element) => !element.isDeleted && element.type === "rectangle" && element.customData?.grid === grid && element.customData.r === 1 && element.customData.c === 0,
+    );
+    const edge = await hoverGridEdge(page, "right", grown, body.y + body.height / 2);
+    await page.mouse.move(edge.x, edge.y);
+    await page.mouse.down();
+    await page.mouse.move(edge.x + 70, edge.y, { steps: 10 });
+    await page.mouse.up();
+    await waitSaved(page);
+
+    label = (await scene(page)).find((element) => element.type === "text" && element.text === "Styled lot");
+    expect(label).toBeTruthy();
+    expect(label.fontFamily).toBe(6);
+    expect(label.fontSize).toBe(28);
+    expect(label.textAlign).toBe("left");
   });
 });

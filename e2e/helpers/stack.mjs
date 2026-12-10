@@ -233,7 +233,12 @@ export async function startStack() {
   });
   logs.push(stdout, stderr);
 
-  const idp = await startMockOidc({ users: USERS });
+  // The tenant id in the path is what makes this issuer Entra-shaped: discovery,
+  // authorize, token, jwks and logout all live under /<tenant>/v2.0.
+  const idp = await startMockOidc({
+    users: USERS,
+    issuerPath: "/11111111-1111-1111-1111-111111111111/v2.0",
+  });
   const oidc = startServer({
     port: OIDC_PORT,
     baseUrl: OIDC_URL,
@@ -243,9 +248,11 @@ export async function startStack() {
     extraEnv: {
       AUTH_MODE: "oidc",
       AUTH_REQUIRED: "1",
-      OIDC_ISSUER: idp.origin,
+      OIDC_ISSUER: idp.issuer,
       OIDC_CLIENT_ID,
       OIDC_CLIENT_SECRET,
+      OIDC_ROLES_CLAIM: "roles",
+      OIDC_NAME_CLAIM: "name",
       SESSION_SECRET: TEST_SECRET,
     },
   });
@@ -255,7 +262,8 @@ export async function startStack() {
   const runtime = {
     appUrl: APP_URL,
     oidcUrl: OIDC_URL,
-    idpOrigin: idp.origin,
+    idpOrigin: idp.issuer,
+    idpBaseUrl: idp.origin,
     idpPort: Number(new URL(idp.origin).port),
     pids: { main: main.pid, oidc: oidc.pid },
     dataDir,

@@ -2459,6 +2459,14 @@ ${roomModals}
     boardsEl.innerHTML = nextBoards.innerHTML;
     const nextCount = doc.getElementById("count");
     if (nextCount) count.textContent = nextCount.textContent;
+    // the heading is part of the room view too: swapping only the grid left the
+    // previous room's name above the new room's boards
+    const nextTitle = doc.getElementById("room-title");
+    if (nextTitle) {
+      const heading = document.getElementById("room-title");
+      if (heading) heading.textContent = nextTitle.textContent;
+      document.title = doc.title;
+    }
     const nextEmpty = doc.getElementById("empty");
     if (nextEmpty) {
       empty.textContent = nextEmpty.textContent;

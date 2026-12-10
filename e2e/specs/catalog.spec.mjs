@@ -215,11 +215,12 @@ test.describe("catalogue and rooms", () => {
     await expect(carolPage.locator('a.room-row')).toHaveCount(0);
   });
 
-  test("switching rooms refreshes the room heading [known failing]", async ({ alicePage: page, runtime }) => {
-    test.fail(true, "gallery/page.mjs updates the board grid but leaves #room-title stale after an in-page room switch");
+  test("switching rooms refreshes the room heading and board count", async ({ alicePage: page, api, runtime }) => {
+    const boards = (await api.call("/api/boards")).data.boards.filter((board) => board.roomId === runtime.studio.id);
     await openCatalog(page, { room: runtime.room.id });
     await roomRow(page, runtime.studio.name).click();
     await expect(page).toHaveURL(new RegExp(`room=${runtime.studio.id}`));
     await expect(page.getByTestId("room-title")).toHaveText(runtime.studio.name);
+    await expect(page.getByTestId("board-count")).toHaveText(`${boards.length} กระดาน`);
   });
 });

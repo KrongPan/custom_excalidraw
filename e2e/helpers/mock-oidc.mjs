@@ -28,15 +28,27 @@ const cookie = (req, name) => {
   return "";
 };
 
-export async function startMockOidc({ users = {} } = {}) {
+export async function startMockOidc({ users = {}, issuerPath = "" } = {}) {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const kid = `e2e-${randomBytes(4).toString("hex")}`;
   const jwk = { ...(await exportJWK(publicKey)), kid, alg: "RS256", use: "sig" };
   const codes = new Map();
+  const prefix = issuerPath.replace(/\/+$/, "");
   const server = createServer(async (req, res) => {
     const url = new URL(req.url || "/", "http://mock.invalid");
-    const issuer = `http://127.0.0.1:${server.address().port}`;
-    if (url.pathname === "/.well-known/openid-configuration") {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const issuer = `${origin}${prefix}`;
+    // Entra publishes discovery and every endpoint under the tenant path, not
+    // at the origin root. Strip the same prefix the app was configured with.
+    const route = prefix
+      ? url.pathname === prefix
+        ? "/"
+        : url.pathname.startsWith(`${prefix}/`)
+          ? url.pathname.slice(prefix.length)
+          : null
+      : url.pathname;
+    if (!route) return json(res, 404, { error: "not_found" });
+    if (route === "/.well-known/openid-configuration") {
       return json(res, 200, {
         issuer,
         authorization_endpoint: `${issuer}/authorize`,
@@ -52,8 +64,8 @@ export async function startMockOidc({ users = {} } = {}) {
         scopes_supported: ["openid", "profile", "email"],
       });
     }
-    if (url.pathname === "/jwks") return json(res, 200, { keys: [jwk] });
-    if (url.pathname === "/__user") {
+    if (route === "/jwks") return json(res, 200, { keys: [jwk] });
+    if (route === "/__user") {
       const user = url.searchParams.get("user") || "alice";
       res.writeHead(302, {
         location: url.searchParams.get("returnTo") || "/",
@@ -61,7 +73,7 @@ export async function startMockOidc({ users = {} } = {}) {
       });
       return res.end();
     }
-    if (url.pathname === "/authorize") {
+    if (route === "/authorize") {
       const user = users[cookie(req, "mock_user")] || users.alice;
       if (!user) return json(res, 400, { error: "unknown_user" });
       if (url.searchParams.get("response_type") !== "code") return json(res, 400, { error: "unsupported_response_type" });
@@ -81,7 +93,7 @@ export async function startMockOidc({ users = {} } = {}) {
       res.writeHead(302, { location: target.toString(), "cache-control": "no-store" });
       return res.end();
     }
-    if (url.pathname === "/token" && req.method === "POST") {
+    if (route === "/token" && req.method === "POST") {
       const body = await form(req);
       const grant = codes.get(body.get("code"));
       if (!grant || grant.expires < Date.now()) return json(res, 400, { error: "invalid_grant" });
@@ -116,7 +128,7 @@ export async function startMockOidc({ users = {} } = {}) {
         id_token: idToken,
       });
     }
-    if (url.pathname === "/logout") {
+    if (route === "/logout") {
       const target = url.searchParams.get("post_logout_redirect_uri") || "/";
       res.writeHead(302, { location: target });
       return res.end();
@@ -129,6 +141,7 @@ export async function startMockOidc({ users = {} } = {}) {
   });
   return {
     origin: `http://127.0.0.1:${server.address().port}`,
+    issuer: `http://127.0.0.1:${server.address().port}${prefix}`,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }
