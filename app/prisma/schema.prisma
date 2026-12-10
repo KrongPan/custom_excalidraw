@@ -58,6 +58,8 @@ model Category {
   createdBy String?
   updatedBy String?
 
+  tagLinks GroupTag[]
+
   @@index([roomId])
   @@index([roomId, name])
 }
@@ -81,7 +83,51 @@ model Board {
   updatedBySoft Boolean @default(false)
   deletedAt   DateTime?
 
+  tagLinks BoardTag[]
+
   @@index([roomId])
+}
+
+/// A tag is a room's own label. Every room starts with ToDo / InProgress / Done,
+/// but a tag is ordinary: rename, recolour, reorder or delete it. Tags attach to
+/// boards and groups through the two join tables below, and a board inherits its
+/// group's tags.
+model Tag {
+  id        String   @id
+  roomId    String
+  name      String
+  color     String
+  order     Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  boardLinks BoardTag[]
+  groupLinks GroupTag[]
+
+  @@index([roomId, order])
+}
+
+/// Board ↔ tag. Deleting the board or the tag removes the pair.
+model BoardTag {
+  boardId String
+  tagId   String
+  board   Board  @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  tag     Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([boardId, tagId])
+  @@index([tagId])
+}
+
+/// Group ↔ tag. The Prisma model for a group is still Category; `groupId` is the
+/// public name the tag API uses. Deleting either side removes the pair.
+model GroupTag {
+  groupId String
+  tagId   String
+  group   Category @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  tag     Tag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, tagId])
+  @@index([tagId])
 }
 
 /// Board ↔ category join table. Today's UI keeps one category per board, but the

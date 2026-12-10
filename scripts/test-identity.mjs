@@ -295,6 +295,7 @@ try {
       title: "กระดานเก่า",
       subtitle: "",
       tags: [],
+      tagDetails: [],
       groupId: null,
       groupIds: [],
       roomId: anonRoom,

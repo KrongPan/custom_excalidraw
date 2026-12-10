@@ -1234,7 +1234,7 @@ async function liveGroupIds() {
  * []/[id] so cards built by the many-to-many release and older clients keep
  * reading a membership out of it.
  */
-function metaView(id, meta, { groupId = groupIdOf(meta), roomId } = {}) {
+function metaView(id, meta, { groupId = groupIdOf(meta), roomId, tagDetails = [] } = {}) {
   // the room the board sits in, as the caller resolved it (the default room
   // stands in for a board whose meta.json predates rooms)
   const filed = typeof meta?.roomId === "string" ? meta.roomId.trim() : "";
@@ -1242,7 +1242,10 @@ function metaView(id, meta, { groupId = groupIdOf(meta), roomId } = {}) {
     id,
     title: typeof meta?.title === "string" && meta.title ? meta.title : id,
     subtitle: typeof meta?.subtitle === "string" ? meta.subtitle : "",
+    // the legacy string array stays for clients that already read it; the new
+    // rows are additive and carry their own source (board or group)
     tags: Array.isArray(meta?.tags) ? meta.tags.map(String) : [],
+    tagDetails: Array.isArray(tagDetails) ? tagDetails : [],
     groupId: groupId || null,
     groupIds: groupId ? [groupId] : [],
     roomId: roomId || (ROOM_ID_RE.test(filed) ? filed : null),
@@ -1258,6 +1261,7 @@ async function apiMetaGet(res, req, id) {
     metaView(id, access.meta, {
       groupId: groupIdOf(access.meta, await liveGroupIds()),
       roomId: access.room?.id,
+      tagDetails: await store.getEffectiveTags(id),
     }),
   );
 }
@@ -1418,7 +1422,11 @@ async function apiMetaPatch(res, req, id) {
   );
   if (outcome?.missing !== undefined) return fail(res, 404, `group not found: ${outcome.missing}`);
 
-  const view = metaView(id, outcome.meta, { groupId: outcome.groupId, roomId: outcome.roomId });
+  const view = metaView(id, outcome.meta, {
+    groupId: outcome.groupId,
+    roomId: outcome.roomId,
+    tagDetails: await store.getEffectiveTags(id),
+  });
   broadcast(id, { type: "meta", ...view });
   log("meta", id, view.title, outcome.moved ? `→ ${outcome.roomId}` : "");
   scheduleGalleryRebuild();
@@ -2197,7 +2205,9 @@ async function catalogueEntries(boards, rooms, room) {
       }
     }),
   );
-  return listed.concat(extra.filter(Boolean));
+  const entries = listed.concat(extra.filter(Boolean));
+  const details = await store.effectiveTagsForBoards(entries.map((entry) => entry.id));
+  return entries.map((entry) => ({ ...entry, tagDetails: details[entry.id] || [] }));
 }
 
 const CATALOGUE_CACHE_LIMIT = 8;
@@ -2970,6 +2980,10 @@ async function apiList(res, req) {
     }
   }
   boards.sort((a, b) => b.updated - a.updated);
+  // one query for the whole list: own tags plus inherited group tags, marked
+  // by source, so the catalogue never needs a second request per card
+  const tagDetails = await store.effectiveTagsForBoards(boards.map((board) => board.id));
+  for (const board of boards) board.tagDetails = tagDetails[board.id] || [];
   json(res, 200, { boards });
 }
 

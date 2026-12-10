@@ -19,6 +19,7 @@
  */
 import { PrismaClient } from "@prisma/client";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomBytes } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -61,9 +62,11 @@ function open() {
 async function ensureSchema() {
   try {
     await prisma.$queryRawUnsafe('SELECT 1 FROM "Board" LIMIT 1');
+    // a database written before tags existed has Board but no Tag
+    await prisma.$queryRawUnsafe('SELECT 1 FROM "Tag" LIMIT 1');
     return;
   } catch {
-    /* fresh database: fall through to the migration runner */
+    /* fresh or older database: fall through to the migration runner */
   }
   const here = dirname(fileURLToPath(import.meta.url));
   const cli = join(here, "node_modules", "prisma", "build", "index.js");
@@ -87,6 +90,8 @@ export async function init() {
       // the timeout turns a writer collision into a retry instead of SQLITE_BUSY.
       await prisma.$queryRawUnsafe("PRAGMA journal_mode=WAL"); // PRAGMA answers with a row
       await prisma.$queryRawUnsafe("PRAGMA busy_timeout=5000");
+      // tag joins rely on ON DELETE CASCADE; SQLite leaves FKs off by default
+      await prisma.$queryRawUnsafe("PRAGMA foreign_keys=ON");
     }
     await prisma.$queryRawUnsafe("SELECT 1");
   })();
@@ -221,6 +226,8 @@ export async function putBoardMeta(id, meta) {
       const category = await db.category.findUnique({ where: { id: groupId } });
       if (category) await db.boardCategory.create({ data: { boardId: id, categoryId: groupId } });
     }
+    const saved = await db.board.findUnique({ where: { id }, select: { roomId: true } });
+    await pruneBoardTags(id, saved?.roomId);
   });
 }
 
@@ -229,6 +236,7 @@ export async function clearBoardMeta(id) {
   return transaction(async () => {
     const db = client();
     await db.boardCategory.deleteMany({ where: { boardId: id } });
+    await db.boardTag.deleteMany({ where: { boardId: id } });
     await db.board.updateMany({
       where: { id },
       data: {
@@ -307,7 +315,361 @@ export async function putGroupStore(groups) {
         // a write that did not touch this category must not move its timestamp
         update: { ...row, updatedAt },
       });
+      await pruneGroupTags(group.id, row.roomId);
     }
+  });
+}
+
+/* --------------------------------------------------------------------- tags */
+
+/* The three tags every room starts with. They are ordinary rows: rename,
+ * recolour, reorder or delete them like any later tag. */
+const DEFAULT_TAGS = [
+  { key: "todo", name: "ToDo", color: "slate" },
+  { key: "in_progress", name: "InProgress", color: "amber" },
+  { key: "done", name: "Done", color: "teal" },
+];
+
+const tagView = (row) => ({
+  id: row.id,
+  roomId: row.roomId,
+  name: row.name,
+  color: row.color,
+  order: row.order,
+  createdAt: row.createdAt.toISOString(),
+  updatedAt: row.updatedAt.toISOString(),
+});
+
+const TAG_ORDER = [{ order: "asc" }, { createdAt: "asc" }, { id: "asc" }];
+
+/** Deterministic ids let the migration and the import seed the same rows. */
+function defaultTagId(roomId, key) {
+  const match = /^room_([0-9a-f]{8})$/.exec(roomId);
+  const suffix = match ? match[1] : randomBytes(4).toString("hex");
+  return `tag_${suffix}_${key}`;
+}
+
+const newTagId = () => `tag_${randomBytes(4).toString("hex")}`;
+const tagName = (value) => {
+  if (typeof value !== "string") return null;
+  const name = [...value.trim()].slice(0, 40).join("");
+  return name || null;
+};
+const tagColor = (value) => {
+  if (typeof value !== "string") return null;
+  const color = value.trim().slice(0, 20);
+  return color || null;
+};
+
+/**
+ * Create any missing default tags for one room. Called when a room is created
+ * (store write or legacy import); calling it twice keeps the rows it already
+ * finds, so a rename or a deleted default is never resurrected.
+ */
+async function seedDefaultTags(roomId) {
+  const room = text(roomId, 200);
+  if (!room) return;
+  const db = client();
+  for (let order = 0; order < DEFAULT_TAGS.length; order += 1) {
+    const spec = DEFAULT_TAGS[order];
+    const id = defaultTagId(room, spec.key);
+    if (await db.tag.findUnique({ where: { id }, select: { id: true } })) continue;
+    await db.tag.create({ data: { id, roomId: room, name: spec.name, color: spec.color, order } });
+  }
+}
+
+/** Drop tag links that no longer belong to the board/group's room. */
+async function prunedLinkWhere(db, roomId) {
+  if (!roomId) return {};
+  const valid = await db.tag.findMany({ where: { roomId }, select: { id: true } });
+  return valid.length ? { tagId: { notIn: valid.map((row) => row.id) } } : {};
+}
+
+async function pruneBoardTags(boardId, roomId) {
+  const db = client();
+  const extra = await prunedLinkWhere(db, roomId);
+  await db.boardTag.deleteMany({ where: { boardId, ...extra } });
+}
+
+async function pruneGroupTags(groupId, roomId) {
+  const db = client();
+  const extra = await prunedLinkWhere(db, roomId);
+  await db.groupTag.deleteMany({ where: { groupId, ...extra } });
+}
+
+const byTagOrder = (a, b) =>
+  a.order - b.order ||
+  (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) ||
+  (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** Every tag in a room, in display order. */
+export async function listTags(roomId) {
+  const room = text(roomId, 200);
+  if (!room) return [];
+  const rows = await client().tag.findMany({ where: { roomId: room }, orderBy: TAG_ORDER });
+  return rows.map(tagView);
+}
+
+/** Add a tag at `order` (append when omitted), renumbering the room's list. */
+export async function createTag(roomId, input = {}) {
+  const room = text(roomId, 200);
+  if (!room) throw new Error("roomId is required");
+  const name = tagName(input?.name);
+  if (!name) throw new Error("tag name is required");
+  const color = tagColor(input?.color) || "slate";
+  const wantedOrder = input?.order;
+  return transaction(async () => {
+    const db = client();
+    if (!(await db.room.findUnique({ where: { id: room }, select: { id: true } }))) {
+      throw new Error(`unknown room ${room}`);
+    }
+    const siblings = await db.tag.findMany({ where: { roomId: room }, orderBy: TAG_ORDER });
+    let position = siblings.length;
+    if (wantedOrder !== undefined && wantedOrder !== null) {
+      if (!Number.isInteger(wantedOrder) || wantedOrder < 0) throw new Error("tag order must be a whole number");
+      position = Math.min(wantedOrder, siblings.length);
+    }
+    let id;
+    do {
+      id = newTagId();
+    } while (await db.tag.findUnique({ where: { id }, select: { id: true } }));
+    await db.tag.create({ data: { id, roomId: room, name, color, order: position } });
+    const ordered = [...siblings, { id }];
+    ordered.splice(position, 0, ordered.pop());
+    for (let at = 0; at < ordered.length; at += 1) {
+      await db.tag.update({ where: { id: ordered[at].id }, data: { order: at } });
+    }
+    return tagView(await db.tag.findUnique({ where: { id } }));
+  });
+}
+
+/** Rename, recolour or move one tag; `order` renumbers the room's list. */
+export async function updateTag(roomId, id, patch = {}) {
+  const room = text(roomId, 200);
+  const tagId = text(id, 200);
+  if (!room || !tagId) throw new Error("roomId and tag id are required");
+  return transaction(async () => {
+    const db = client();
+    const row = await db.tag.findFirst({ where: { id: tagId, roomId: room } });
+    if (!row) throw new Error(`unknown tag ${tagId}`);
+    const data = {};
+    if (Object.hasOwn(patch, "name")) {
+      const name = tagName(patch.name);
+      if (!name) throw new Error("tag name is required");
+      data.name = name;
+    }
+    if (Object.hasOwn(patch, "color")) {
+      const color = tagColor(patch.color);
+      if (!color) throw new Error("tag color is required");
+      data.color = color;
+    }
+    const moving = Object.hasOwn(patch, "order");
+    if (moving) {
+      if (!Number.isInteger(patch.order) || patch.order < 0) throw new Error("tag order must be a whole number");
+      const siblings = (await db.tag.findMany({ where: { roomId: room }, orderBy: TAG_ORDER })).filter(
+        (entry) => entry.id !== tagId,
+      );
+      const position = Math.min(patch.order, siblings.length);
+      const ordered = [...siblings];
+      ordered.splice(position, 0, row);
+      for (let at = 0; at < ordered.length; at += 1) {
+        await db.tag.update({
+          where: { id: ordered[at].id },
+          data: { ...(ordered[at].id === tagId ? data : {}), order: at },
+        });
+      }
+    } else if (Object.keys(data).length) {
+      await db.tag.update({ where: { id: tagId }, data });
+    }
+    return tagView(await db.tag.findUnique({ where: { id: tagId } }));
+  });
+}
+
+/**
+ * Remove a tag. Its board and group links go with it (ON DELETE CASCADE);
+ * counting them first lets the caller tell whether anything was in use.
+ */
+export async function deleteTag(roomId, id) {
+  const room = text(roomId, 200);
+  const tagId = text(id, 200);
+  if (!room || !tagId) throw new Error("roomId and tag id are required");
+  return transaction(async () => {
+    const db = client();
+    const row = await db.tag.findFirst({ where: { id: tagId, roomId: room } });
+    if (!row) throw new Error(`unknown tag ${tagId}`);
+    const [boardLinks, groupLinks] = await Promise.all([
+      db.boardTag.count({ where: { tagId } }),
+      db.groupTag.count({ where: { tagId } }),
+    ]);
+    await db.tag.delete({ where: { id: tagId } });
+    const remaining = await db.tag.findMany({ where: { roomId: room }, orderBy: TAG_ORDER });
+    for (let at = 0; at < remaining.length; at += 1) {
+      await db.tag.update({ where: { id: remaining[at].id }, data: { order: at } });
+    }
+    return { tag: tagView(row), removedBoardLinks: boardLinks, removedGroupLinks: groupLinks };
+  });
+}
+
+async function requireBoardTagRoom(db, boardId, tagId) {
+  const board = await db.board.findUnique({ where: { id: boardId }, select: { id: true, roomId: true } });
+  if (!board) throw new Error(`unknown board ${boardId}`);
+  const tag = await db.tag.findUnique({ where: { id: tagId } });
+  if (!tag) throw new Error(`unknown tag ${tagId}`);
+  if (!board.roomId || tag.roomId !== board.roomId) throw new Error(`tag ${tagId} belongs to another room`);
+  return { board, tag };
+}
+
+/** Put one of the room's tags on a board; adding twice is a no-op. */
+export async function addBoardTag(boardId, tagId) {
+  const board = text(boardId, 200);
+  const tag = text(tagId, 200);
+  if (!board || !tag) throw new Error("boardId and tagId are required");
+  return transaction(async () => {
+    const db = client();
+    const found = await requireBoardTagRoom(db, board, tag);
+    await db.boardTag.upsert({
+      where: { boardId_tagId: { boardId: board, tagId: tag } },
+      create: { boardId: board, tagId: tag },
+      update: {},
+    });
+    return tagView(found.tag);
+  });
+}
+
+/** Remove one tag from a board's own tags; removing a missing link is a no-op. */
+export async function removeBoardTag(boardId, tagId) {
+  const board = text(boardId, 200);
+  const tag = text(tagId, 200);
+  if (!board || !tag) throw new Error("boardId and tagId are required");
+  return transaction(async () => {
+    const db = client();
+    if (!(await db.board.findUnique({ where: { id: board }, select: { id: true } }))) {
+      throw new Error(`unknown board ${board}`);
+    }
+    return (await db.boardTag.deleteMany({ where: { boardId: board, tagId: tag } })).count > 0;
+  });
+}
+
+/** Put one of the room's tags on a group; a tag may only join its own room. */
+export async function addGroupTag(groupId, tagId) {
+  const group = text(groupId, 200);
+  const tag = text(tagId, 200);
+  if (!group || !tag) throw new Error("groupId and tagId are required");
+  return transaction(async () => {
+    const db = client();
+    const category = await db.category.findUnique({ where: { id: group }, select: { id: true, roomId: true } });
+    if (!category) throw new Error(`unknown group ${group}`);
+    const found = await db.tag.findUnique({ where: { id: tag } });
+    if (!found) throw new Error(`unknown tag ${tag}`);
+    if (!category.roomId || found.roomId !== category.roomId) throw new Error(`tag ${tag} belongs to another room`);
+    await db.groupTag.upsert({
+      where: { groupId_tagId: { groupId: group, tagId: tag } },
+      create: { groupId: group, tagId: tag },
+      update: {},
+    });
+    return tagView(found);
+  });
+}
+
+/** Remove one tag from a group; removing a missing link is a no-op. */
+export async function removeGroupTag(groupId, tagId) {
+  const group = text(groupId, 200);
+  const tag = text(tagId, 200);
+  if (!group || !tag) throw new Error("groupId and tagId are required");
+  return transaction(async () => {
+    const db = client();
+    if (!(await db.category.findUnique({ where: { id: group }, select: { id: true } }))) {
+      throw new Error(`unknown group ${group}`);
+    }
+    return (await db.groupTag.deleteMany({ where: { groupId: group, tagId: tag } })).count > 0;
+  });
+}
+
+/**
+ * Effective tags for a batch of boards: own tags first, then tags inherited
+ * from the board's group(s), each entry carrying `source` and `sourceId`.
+ * A tag already owned by the board is not repeated as inherited.
+ */
+export async function effectiveTagsForBoards(boardIds = []) {
+  const ids = [...new Set(boardIds.map((id) => text(id, 200)).filter(Boolean))];
+  if (!ids.length) return {};
+  const db = client();
+  const boards = await db.board.findMany({ where: { id: { in: ids } }, select: { id: true, roomId: true } });
+  const ownLinks = await db.boardTag.findMany({ where: { boardId: { in: ids } }, include: { tag: true } });
+  const groupLinks = await db.boardCategory.findMany({
+    where: { boardId: { in: ids } },
+    select: { boardId: true, categoryId: true },
+  });
+  const groupIds = [...new Set(groupLinks.map((link) => link.categoryId))];
+  const groupTags = groupIds.length
+    ? await db.groupTag.findMany({ where: { groupId: { in: groupIds } }, include: { tag: true } })
+    : [];
+  const groupTagsByGroup = new Map();
+  for (const link of groupTags) {
+    if (!groupTagsByGroup.has(link.groupId)) groupTagsByGroup.set(link.groupId, []);
+    groupTagsByGroup.get(link.groupId).push(link.tag);
+  }
+  const groupsByBoard = new Map();
+  for (const link of groupLinks) {
+    if (!groupsByBoard.has(link.boardId)) groupsByBoard.set(link.boardId, []);
+    groupsByBoard.get(link.boardId).push(link.categoryId);
+  }
+
+  const result = {};
+  for (const board of boards) {
+    const roomId = board.roomId;
+    const tags = new Map();
+    for (const link of ownLinks) {
+      if (link.boardId !== board.id) continue;
+      if (!roomId || link.tag.roomId !== roomId) continue;
+      tags.set(link.tag.id, { ...tagView(link.tag), source: "board", sourceId: board.id });
+    }
+    for (const groupId of groupsByBoard.get(board.id) || []) {
+      for (const tag of groupTagsByGroup.get(groupId) || []) {
+        if (!roomId || tag.roomId !== roomId || tags.has(tag.id)) continue;
+        tags.set(tag.id, { ...tagView(tag), source: "group", sourceId: groupId });
+      }
+    }
+    result[board.id] = [...tags.values()].sort(byTagOrder);
+  }
+  return result;
+}
+
+/** The board's own tags plus the tags inherited from its group(s). */
+export async function getEffectiveTags(boardId) {
+  const id = text(boardId, 200);
+  if (!id) return [];
+  const all = await effectiveTagsForBoards([id]);
+  return all[id] || [];
+}
+
+/**
+ * Swap one of a board's own tags for another tag in one transaction. An
+ * inherited tag is deliberately not swappable: changing the board would lie
+ * about the group, so the caller is told to edit the group instead.
+ */
+export async function swapBoardTag(boardId, fromTagId, toTagId) {
+  const board = text(boardId, 200);
+  const from = text(fromTagId, 200);
+  const to = text(toTagId, 200);
+  if (!board || !from || !to) throw new Error("boardId, fromTagId and toTagId are required");
+  if (from === to) throw new Error("fromTagId and toTagId are the same tag");
+  return transaction(async () => {
+    const db = client();
+    await requireBoardTagRoom(db, board, to);
+    const own = await db.boardTag.findUnique({ where: { boardId_tagId: { boardId: board, tagId: from } } });
+    if (!own) {
+      const inherited = (await getEffectiveTags(board)).find((tag) => tag.id === from && tag.source === "group");
+      if (inherited) throw new Error(`cannot swap inherited tag ${from}: it belongs to group ${inherited.sourceId}`);
+      throw new Error(`tag ${from} is not on the board`);
+    }
+    await db.boardTag.delete({ where: { boardId_tagId: { boardId: board, tagId: from } } });
+    await db.boardTag.upsert({
+      where: { boardId_tagId: { boardId: board, tagId: to } },
+      create: { boardId: board, tagId: to },
+      update: {},
+    });
+    return getEffectiveTags(board);
   });
 }
 
@@ -349,13 +711,23 @@ export async function putRoomStore(rooms) {
   return transaction(async () => {
     const db = client();
     const ids = rooms.map((room) => room.id);
+    // which ids already exist decides who gets starter tags: a room that is
+    // merely being renamed must not get a deliberately deleted tag back
+    const existing = new Set(
+      ids.length
+        ? (await db.room.findMany({ where: { id: { in: ids } }, select: { id: true } })).map((room) => room.id)
+        : [],
+    );
     if (ids.length) {
       await db.roomMember.deleteMany({ where: { roomId: { notIn: ids } } });
       await db.room.deleteMany({ where: { id: { notIn: ids } } });
+      await db.tag.deleteMany({ where: { roomId: { notIn: ids } } });
     } else {
       await db.roomMember.deleteMany({});
       await db.room.deleteMany({});
+      await db.tag.deleteMany({});
     }
+    for (const id of ids) if (!existing.has(id)) await seedDefaultTags(id);
     if (!ids.length) return;
     await db.roomMember.deleteMany({ where: { roomId: { in: ids } } });
     for (const room of rooms) {
@@ -675,6 +1047,8 @@ export async function importLegacy(dataDir) {
       await db.board.updateMany({ where: { OR: [{ roomId: null }, { roomId: "" }] }, data: { roomId: home.id } });
     }
     await scopeCategories();
+    // existing boards get no tags on import; the rooms still get their starters
+    for (const room of await db.room.findMany({ select: { id: true } })) await seedDefaultTags(room.id);
     await db.importMarker.create({ data: { id: IMPORT_MARKER } });
     return true;
   });

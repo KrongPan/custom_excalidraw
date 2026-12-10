@@ -213,3 +213,200 @@ test("DATABASE_URL wins over DATA_DIR", async () => {
   await store.close();
   delete process.env.DATABASE_URL;
 });
+
+const tagNames = (tags) => tags.map((tag) => tag.name);
+const tagNamed = (tags, name) => tags.find((tag) => tag.name === name);
+
+test("importing an empty DATA_DIR seeds the default room's tags", async () => {
+  const dir = await freshDir();
+  await boot(dir);
+  await store.importLegacy(dir);
+  const { rooms } = await store.getRoomStore();
+  const [room] = rooms;
+  assert.match(room.id, /^room_[0-9a-f]{8}$/);
+  assert.deepEqual(tagNames(await store.listTags(room.id)), ["ToDo", "InProgress", "Done"]);
+  await store.close();
+});
+
+test("every room starts with ToDo, InProgress and Done", async () => {
+  const dir = await freshDir();
+  await legacyFixture(dir);
+  await boot(dir);
+  await store.importLegacy(dir);
+
+  let tags = await store.listTags("room_aaaaaaaa");
+  assert.deepEqual(tagNames(tags), ["ToDo", "InProgress", "Done"]);
+  assert.deepEqual(tags.map((tag) => tag.color), ["slate", "amber", "teal"]);
+  assert.deepEqual(tags.map((tag) => tag.order), [0, 1, 2]);
+  // the import leaves old boards tagless
+  assert.deepEqual(await store.getEffectiveTags("board-a"), []);
+
+  // creating a room through the store seeds it too, and deleting a room takes
+  // its tags (and any links) with it
+  await store.putRoomStore([
+    { id: "room_bbbbbbbb", name: "ใหม่", color: "blue", everyone: false, members: [] },
+  ]);
+  assert.deepEqual(tagNames(await store.listTags("room_bbbbbbbb")), ["ToDo", "InProgress", "Done"]);
+  assert.deepEqual(await store.listTags("room_aaaaaaaa"), []);
+  await store.close();
+});
+
+test("a deleted starter tag stays deleted when the room is renamed", async () => {
+  const dir = await freshDir();
+  await boot(dir);
+  await store.putRoomStore([{ id: "room_abababab", name: "เก่า", members: [] }]);
+  const [todo] = await store.listTags("room_abababab");
+  await store.deleteTag("room_abababab", todo.id);
+  await store.putRoomStore([{ id: "room_abababab", name: "ใหม่", members: [] }]);
+  assert.deepEqual(tagNames(await store.listTags("room_abababab")), ["InProgress", "Done"]);
+  await store.close();
+});
+
+test("tags can be created, reordered, renamed and deleted", async () => {
+  const dir = await freshDir();
+  await boot(dir);
+  await store.putRoomStore([{ id: "room_cccccccc", name: "งาน", members: [] }]);
+  await store.putGroupStore([]);
+
+  const review = await store.createTag("room_cccccccc", { name: "  Review  ", color: "rose", order: 1 });
+  assert.equal(review.name, "Review");
+  assert.equal(review.color, "rose");
+  let tags = await store.listTags("room_cccccccc");
+  assert.deepEqual(tagNames(tags), ["ToDo", "Review", "InProgress", "Done"]);
+  assert.deepEqual(tags.map((tag) => tag.order), [0, 1, 2, 3]);
+
+  const moved = await store.updateTag("room_cccccccc", review.id, { name: "Reviewed", order: 3 });
+  assert.equal(moved.name, "Reviewed");
+  assert.equal(moved.order, 3);
+  tags = await store.listTags("room_cccccccc");
+  assert.deepEqual(tagNames(tags), ["ToDo", "InProgress", "Done", "Reviewed"]);
+  assert.deepEqual(tags.map((tag) => tag.order), [0, 1, 2, 3]);
+
+  const removed = await store.deleteTag("room_cccccccc", moved.id);
+  assert.equal(removed.tag.name, "Reviewed");
+  tags = await store.listTags("room_cccccccc");
+  assert.deepEqual(tagNames(tags), ["ToDo", "InProgress", "Done"]);
+  assert.deepEqual(tags.map((tag) => tag.order), [0, 1, 2]);
+
+  await assert.rejects(() => store.createTag("room_cccccccc", { name: "  " }), /name is required/);
+  await assert.rejects(() => store.updateTag("room_cccccccc", "tag_missing", { name: "x" }), /unknown tag/);
+  await store.close();
+});
+
+test("board tags and group tags combine, and moves retract inheritance", async () => {
+  const dir = await freshDir();
+  await boot(dir);
+  await store.putRoomStore([{ id: "room_dddddddd", name: "ห้อง", members: [] }]);
+  await store.putRoomStore([{ id: "room_dddddddd", name: "ห้อง", members: [] }, { id: "room_eeeeeeee", name: "อื่น", members: [] }]);
+  await store.putGroupStore([
+    { id: "grp_aaaaaaaa", roomId: "room_dddddddd", name: "กลุ่มหนึ่ง", color: "blue" },
+    { id: "grp_bbbbbbbb", roomId: "room_dddddddd", name: "กลุ่มสอง", color: "green" },
+  ]);
+
+  const roomTags = await store.listTags("room_dddddddd");
+  const todo = tagNamed(roomTags, "ToDo");
+  const inProgress = tagNamed(roomTags, "InProgress");
+  const done = tagNamed(roomTags, "Done");
+  // a board can carry many tags at once
+  await store.putBoardMeta("board-tags", { roomId: "room_dddddddd", groupId: "grp_aaaaaaaa" });
+  await store.addBoardTag("board-tags", todo.id);
+  await store.addBoardTag("board-tags", done.id);
+  await store.addGroupTag("grp_aaaaaaaa", inProgress.id);
+
+  let effective = await store.getEffectiveTags("board-tags");
+  assert.deepEqual(effective.map((tag) => tag.name), ["ToDo", "InProgress", "Done"]);
+  assert.equal(effective.find((tag) => tag.name === "ToDo").source, "board");
+  assert.equal(effective.find((tag) => tag.name === "InProgress").source, "group");
+  assert.equal(effective.find((tag) => tag.name === "InProgress").sourceId, "grp_aaaaaaaa");
+
+  // an own tag wins over the same tag inherited from the group
+  await store.addBoardTag("board-tags", inProgress.id);
+  effective = await store.getEffectiveTags("board-tags");
+  assert.equal(effective.filter((tag) => tag.id === inProgress.id).length, 1);
+  assert.equal(effective.find((tag) => tag.id === inProgress.id).source, "board");
+  await store.removeBoardTag("board-tags", inProgress.id);
+
+  // moving to a group without tags retracts the inherited one, own tags stay
+  await store.putBoardMeta("board-tags", { roomId: "room_dddddddd", groupId: "grp_bbbbbbbb" });
+  effective = await store.getEffectiveTags("board-tags");
+  assert.deepEqual(effective.map((tag) => tag.name), ["ToDo", "Done"]);
+  assert.ok(effective.every((tag) => tag.source === "board"));
+
+  // moving to another room retracts own tags that no longer belong there
+  await store.putBoardMeta("board-tags", { roomId: "room_eeeeeeee" });
+  assert.deepEqual(await store.getEffectiveTags("board-tags"), []);
+  await store.close();
+});
+
+test("swapBoardTag replaces an own tag and refuses inherited swaps", async () => {
+  const dir = await freshDir();
+  await boot(dir);
+  await store.putRoomStore([{ id: "room_ffffffff", name: "ห้อง", members: [] }]);
+  await store.putGroupStore([{ id: "grp_cccccccc", roomId: "room_ffffffff", name: "กลุ่ม", color: "blue" }]);
+  const tags = await store.listTags("room_ffffffff");
+  const todo = tagNamed(tags, "ToDo");
+  const inProgress = tagNamed(tags, "InProgress");
+  const done = tagNamed(tags, "Done");
+  await store.putBoardMeta("board-swap", { roomId: "room_ffffffff", groupId: "grp_cccccccc" });
+  await store.addBoardTag("board-swap", todo.id);
+  await store.addGroupTag("grp_cccccccc", inProgress.id);
+
+  const swapped = await store.swapBoardTag("board-swap", todo.id, done.id);
+  assert.deepEqual(swapped.map((tag) => tag.name), ["InProgress", "Done"]);
+  assert.equal(swapped.find((tag) => tag.name === "Done").source, "board");
+
+  await assert.rejects(
+    () => store.swapBoardTag("board-swap", inProgress.id, todo.id),
+    /inherited tag.*grp_cccccccc/,
+  );
+  await store.close();
+});
+
+test("a tag from another room never attaches to a board or group", async () => {
+  const dir = await freshDir();
+  await boot(dir);
+  await store.putRoomStore([
+    { id: "room_11111111", name: "หนึ่ง", members: [] },
+    { id: "room_22222222", name: "สอง", members: [] },
+  ]);
+  await store.putGroupStore([{ id: "grp_dddddddd", roomId: "room_11111111", name: "กลุ่ม", color: "blue" }]);
+  await store.putBoardMeta("board-room", { roomId: "room_11111111" });
+  const other = tagNamed(await store.listTags("room_22222222"), "ToDo");
+  await assert.rejects(() => store.addBoardTag("board-room", other.id), /another room/);
+  await assert.rejects(() => store.addGroupTag("grp_dddddddd", other.id), /another room/);
+  await assert.rejects(() => store.createTag("room_11111111", { name: "x", order: -1 }), /whole number/);
+  await store.close();
+});
+
+test("deleting a tag, group, board or room cascades its tag links", async () => {
+  const dir = await freshDir();
+  await boot(dir);
+  await store.putRoomStore([{ id: "room_33333333", name: "ห้อง", members: [] }]);
+  await store.putGroupStore([{ id: "grp_eeeeeeee", roomId: "room_33333333", name: "กลุ่ม", color: "blue" }]);
+  const tags = await store.listTags("room_33333333");
+  const todo = tagNamed(tags, "ToDo");
+  const done = tagNamed(tags, "Done");
+  const db = store.raw();
+
+  await store.putBoardMeta("board-cascade", { roomId: "room_33333333", groupId: "grp_eeeeeeee" });
+  await store.addBoardTag("board-cascade", todo.id);
+  await store.addGroupTag("grp_eeeeeeee", done.id);
+  assert.equal(await db.boardTag.count({ where: { boardId: "board-cascade" } }), 1);
+  assert.equal(await db.groupTag.count({ where: { groupId: "grp_eeeeeeee" } }), 1);
+
+  await store.deleteTag("room_33333333", todo.id);
+  assert.equal(await db.boardTag.count({ where: { tagId: todo.id } }), 0);
+
+  await store.putGroupStore([]);
+  assert.equal(await db.groupTag.count({ where: { groupId: "grp_eeeeeeee" } }), 0);
+
+  await store.deleteBoardMeta("board-cascade");
+  assert.equal(await db.boardTag.count({ where: { boardId: "board-cascade" } }), 0);
+
+  await store.putBoardMeta("board-roomy", { roomId: "room_33333333" });
+  await store.addBoardTag("board-roomy", done.id);
+  await store.putRoomStore([]);
+  assert.equal(await db.boardTag.count({ where: { boardId: "board-roomy" } }), 0);
+  assert.equal(await db.tag.count({ where: { roomId: "room_33333333" } }), 0);
+  await store.close();
+});

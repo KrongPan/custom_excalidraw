@@ -236,6 +236,7 @@ test("groups API", async (t) => {
       title: "Board in a group",
       subtitle: "",
       tags: [],
+      tagDetails: [],
       groupId: ids.groupA,
       groupIds: [ids.groupA],
       roomId: defaultRoom,

@@ -157,7 +157,16 @@ try {
   await step("GET meta falls back to the board id", async () => {
     const res = await api(`/api/boards/${id}/meta`);
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body, { id, title: id, subtitle: "", tags: [], groupId: null, groupIds: [], roomId: defaultRoom });
+    assert.deepEqual(res.body, {
+      id,
+      title: id,
+      subtitle: "",
+      tags: [],
+      tagDetails: [],
+      groupId: null,
+      groupIds: [],
+      roomId: defaultRoom,
+    });
   });
 
   await step("PATCH meta trims the title and persists it", async () => {
@@ -185,6 +194,7 @@ try {
       title: "Renamed",
       subtitle: "คำอธิบาย",
       tags: ["a", "b"],
+      tagDetails: [],
       groupId: null,
       groupIds: [],
       roomId: defaultRoom,
@@ -202,6 +212,7 @@ try {
       title: id,
       subtitle: "คำอธิบาย",
       tags: ["a", "b"],
+      tagDetails: [],
       groupId: null,
       groupIds: [],
       roomId: defaultRoom,
@@ -281,11 +292,33 @@ try {
       title: "Live rename",
       subtitle: "",
       tags: [],
+      tagDetails: [],
       groupId: null,
       groupIds: [],
       roomId: defaultRoom,
     });
     assert.ok(messages.includes("meta"));
+  });
+
+  await step("a board tag is exposed on the meta and list endpoints", async () => {
+    const db = new DatabaseSync(join(dataDir, "boards.db"));
+    let tag;
+    try {
+      tag = db.prepare('SELECT id, name, color, "order" FROM "Tag" WHERE roomId = ? ORDER BY "order" LIMIT 1').get(defaultRoom);
+      db.prepare('INSERT INTO "BoardTag" ("boardId", "tagId") VALUES (?, ?)').run(id, tag.id);
+    } finally {
+      db.close();
+    }
+    assert.equal(tag.name, "ToDo");
+    const meta = await api(`/api/boards/${id}/meta`);
+    assert.equal(meta.status, 200);
+    assert.deepEqual(meta.body.tagDetails, [
+      { id: tag.id, roomId: defaultRoom, name: "ToDo", color: "slate", order: 0, source: "board", sourceId: id, createdAt: meta.body.tagDetails[0].createdAt, updatedAt: meta.body.tagDetails[0].updatedAt },
+    ]);
+    const list = await api("/api/boards");
+    assert.equal(list.status, 200);
+    const board = list.body.boards.find((entry) => entry.id === id);
+    assert.deepEqual(board.tagDetails.map((entry) => entry.name), ["ToDo"]);
   });
 
   await step("the scene file is untouched by meta writes", async () => {
