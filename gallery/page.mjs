@@ -223,7 +223,7 @@ export function renderPage(entries, generatedAt, catalogue = null) {
   const roomRows = roomList
     .map((room) => {
       const on = room.id === roomId;
-      return `        <a class="room-row" href="/?room=${encodeURIComponent(room.id)}" data-room="${escapeHtml(room.id)}"${
+      return `        <a class="room-row" data-testid="room-row" href="/?room=${encodeURIComponent(room.id)}" data-room="${escapeHtml(room.id)}"${
         on ? ' aria-current="page"' : ""
       } title="${escapeHtml(room.name)} — ${room.boardCount} กระดาน">
           <span class="dot ${room.color}"></span>
@@ -345,7 +345,7 @@ ${roomRows}
       // data-elements is what the packer ranks a section's tiles by, so the big
       // tile goes to the busiest board in that section rather than to a board
       // that happens to clear a fixed threshold.
-      return `      <article class="card" data-slug="${escapeHtml(entry.slug)}" data-type="${type}" data-weight="${escapeHtml(
+      return `      <article class="card" data-testid="board-card" data-slug="${escapeHtml(entry.slug)}" data-type="${type}" data-weight="${escapeHtml(
         entry.weight || "small",
       )}" data-elements="${escapeHtml(String(entry.elements ?? 0))}" data-group="${escapeHtml(
         entry.groupId || "",
@@ -1690,8 +1690,8 @@ ${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
         ? `<button type="button" class="side-toggle" id="side-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="เปิดรายการห้อง" title="ห้อง"><span class="side-bars" aria-hidden="true"></span></button>
     `
         : ""
-    }<h1 id="room-title">${escapeHtml(roomTitle)}</h1>
-    <span class="count" id="count">${entries.length} กระดาน</span>
+    }<h1 id="room-title" data-testid="room-title">${escapeHtml(roomTitle)}</h1>
+    <span class="count" data-testid="board-count" id="count">${entries.length} กระดาน</span>
     <div class="type-filter" id="type-filter" role="group" aria-label="กรองตามชนิดกระดาน">
       <button type="button" class="type-btn" data-type="all" aria-pressed="true">ทั้งหมด</button>
       <button type="button" class="type-btn" data-type="excalidraw" aria-pressed="false">Excalidraw</button>
@@ -2459,6 +2459,14 @@ ${roomModals}
     boardsEl.innerHTML = nextBoards.innerHTML;
     const nextCount = doc.getElementById("count");
     if (nextCount) count.textContent = nextCount.textContent;
+    // the heading is part of the room view too: swapping only the grid left the
+    // previous room's name above the new room's boards
+    const nextTitle = doc.getElementById("room-title");
+    if (nextTitle) {
+      const heading = document.getElementById("room-title");
+      if (heading) heading.textContent = nextTitle.textContent;
+      document.title = doc.title;
+    }
     const nextEmpty = doc.getElementById("empty");
     if (nextEmpty) {
       empty.textContent = nextEmpty.textContent;
@@ -4149,6 +4157,7 @@ ${roomModals}
     const frag = document.createDocumentFragment();
     const all = document.createElement("button");
     all.className = "chip";
+    all.dataset.testid = "group-chip";
     all.type = "button";
     all.dataset.group = "all";
     all.setAttribute("aria-pressed", activeGroup === "all" ? "true" : "false");
@@ -4161,6 +4170,7 @@ ${roomModals}
     for (const group of groups) {
       const chip = document.createElement("button");
       chip.className = "chip";
+      chip.dataset.testid = "group-chip";
       chip.type = "button";
       chip.dataset.group = group.id;
       chip.setAttribute("aria-pressed", activeGroup === group.id ? "true" : "false");

@@ -18,3 +18,12 @@ app/dist/
 vendor/drawdb/dist/
 
 *.log
+
+# end-to-end run artefacts
+e2e/.runtime.json
+test-report/
+.scratch/
+.npm-cache/
+
+# Playwright browser binaries (installed per machine)
+.playwright-browsers/
