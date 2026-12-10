@@ -295,6 +295,7 @@ try {
       groupId: null,
       groupIds: [],
       roomId: anonRoom,
+      type: "excalidraw",
     });
     assert.equal((await api(anon.base, `/api/boards/${encodeURIComponent(anonId)}`, json("PUT", sceneOf(3)))).status, 200);
     assert.equal((await api(anon.base, `/api/boards/${encodeURIComponent(anonId)}/meta`, json("PATCH", { title: "เปลี่ยนชื่อ" }))).status, 200);

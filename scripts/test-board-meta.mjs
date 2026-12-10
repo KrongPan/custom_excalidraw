@@ -141,7 +141,7 @@ try {
   await step("GET meta falls back to the board id", async () => {
     const res = await api(`/api/boards/${id}/meta`);
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body, { id, title: id, subtitle: "", tags: [], groupId: null, groupIds: [], roomId: defaultRoom });
+    assert.deepEqual(res.body, { id, title: id, subtitle: "", tags: [], groupId: null, groupIds: [], roomId: defaultRoom, type: "excalidraw" });
   });
 
   await step("PATCH meta trims the title and persists the sidecar", async () => {
@@ -175,6 +175,7 @@ try {
       groupId: null,
       groupIds: [],
       roomId: defaultRoom,
+      type: "excalidraw",
     });
     const saved = JSON.parse(await readFile(join(dataDir, id, "meta.json"), "utf8"));
     // the hand-written sidecar above lost its roomId; the patch puts back the
@@ -193,6 +194,7 @@ try {
       groupId: null,
       groupIds: [],
       roomId: defaultRoom,
+      type: "excalidraw",
     });
     const saved = JSON.parse(await readFile(join(dataDir, id, "meta.json"), "utf8"));
     assert.deepEqual(saved, { subtitle: "คำอธิบาย", tags: ["a", "b"], roomId: defaultRoom });

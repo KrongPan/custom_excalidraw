@@ -47,7 +47,7 @@ import {
 } from "node:fs";
 import { renderPage } from "./page.mjs";
 import { spawn } from "node:child_process";
-import { basename, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
@@ -285,6 +285,16 @@ function runProcess(cmd, args) {
 
 async function renderThumbnail(scene, thumbPath) {
   const sceneAge = statSync(scene.path).mtimeMs;
+  // A drawDB board has no meaningful Excalidraw scene to render: the editor
+  // uploads its own PNG, which is the thumbnail this catalogue shows.
+  if (scene.meta && scene.meta.type === "drawdb") {
+    const preview = join(dirname(scene.path), "drawdb-preview.png");
+    if (existsSync(preview)) {
+      copyFileSync(preview, thumbPath);
+      return { ok: true, cached: false };
+    }
+    return { ok: false, cached: false, error: "drawDB preview not uploaded yet" };
+  }
   if (!FORCE && existsSync(thumbPath) && statSync(thumbPath).mtimeMs >= sceneAge) {
     return { ok: true, cached: true };
   }
@@ -464,6 +474,20 @@ async function main() {
       const file = join(THUMBS, `${scene.slug}.png`);
       const px = thumb ? pngSize(file) : null;
       const groupId = sceneGroupId(scene.meta);
+      const isDrawdb = scene.meta.type === "drawdb";
+      // The placeholder scene is only there so listBoards() finds the folder;
+      // show the real drawDB document's size/date when it exists.
+      let metaSize = info.size;
+      let metaUpdated = info.updated;
+      if (isDrawdb) {
+        try {
+          const diagram = statSync(join(dirname(scene.path), "drawdb.json"));
+          metaSize = diagram.size;
+          metaUpdated = diagram.mtimeMs;
+        } catch {
+          /* never saved yet */
+        }
+      }
       return {
         id: scene.id,
         slug: scene.slug,
@@ -485,12 +509,13 @@ async function main() {
         thumbHeight: px?.height || 0,
         // the bento span follows the scene itself, not the thumbnail bitmap:
         // every thumb is the same size, so it would weigh them all alike
-        weight: sceneWeight(info.elements, info.width, info.height),
-        size: info.size,
-        sizeLabel: formatBytes(info.size),
-        updated: info.updated,
+        weight: sceneWeight(isDrawdb ? 0 : info.elements, info.width, info.height),
+        size: metaSize,
+        sizeLabel: formatBytes(metaSize),
+        updated: metaUpdated,
         // who saved last, when meta.json remembers it (null for anonymous saves)
         updatedBy: typeof scene.meta.updatedBy?.name === "string" ? scene.meta.updatedBy.name : null,
+        type: isDrawdb ? "drawdb" : "excalidraw",
         // hint only: app/server.mjs re-reads the sidecar and decides per request
         roomId: typeof scene.meta.roomId === "string" ? scene.meta.roomId : "",
         thumb,
