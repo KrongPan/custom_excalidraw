@@ -59,6 +59,57 @@ const ROOM_COLORS = ["violet", "blue", "teal", "amber", "rose", "slate"];
 
 // JSON that is safe inside <script>: a board title must not be able to close
 // the tag or start a comment.
+// The same six names as the group palette: a tag chip and a group dot then
+// mean the same thing in both places, in light and dark.
+const TAG_COLOR_NAMES = ["violet", "blue", "teal", "amber", "rose", "slate"];
+// A small "group" glyph on an inherited tag; the chip's title carries the name.
+const TAG_GROUP_ICON =
+  '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M8.5 11a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z"/><path d="M2.5 19.4a6 6 0 0 1 12 0"/><path d="M16.2 5.2a3.2 3.2 0 0 1 0 6.2"/><path d="M17.4 13.8a6 6 0 0 1 4.1 5.6"/></svg>';
+
+function tagColorOf(value) {
+  return TAG_COLOR_NAMES.includes(value) ? value : "slate";
+}
+
+// One tag on a card: its colour is the background, and a tag inherited from
+// the board's group is drawn as an outline with a small group icon so the two
+// are distinguishable without relying on colour alone.
+function tagChipMarkup(tag, groupNames) {
+  const inherited = tag && tag.source === "group";
+  const color = tagColorOf(tag && tag.color);
+  const name = String((tag && tag.name) || "");
+  const groupName = (groupNames && groupNames[tag.sourceId]) || "กลุ่ม";
+  const title = inherited ? `มาจากกลุ่ม ${groupName}` : name;
+  return `<span class="tag-chip${inherited ? " inherited" : ""}" data-tag-id="${escapeHtml(
+    tag.id,
+  )}" data-name="${escapeHtml(name)}" data-color="${color}" data-source="${
+    inherited ? "group" : "board"
+  }"${inherited ? ` data-source-id="${escapeHtml(tag.sourceId || "")}"` : ""} title="${escapeHtml(
+    title,
+  )}">${inherited ? '<span class="tag-group-icon" aria-hidden="true">' + TAG_GROUP_ICON + "</span>" : ""}<span class="tag-name">${escapeHtml(
+    name,
+  )}</span></span>`;
+}
+
+function tagChipsMarkup(details, groupNames, { slug = "", limit = 3 } = {}) {
+  const list = (Array.isArray(details) ? details : []).filter(
+    (tag) => tag && typeof tag.id === "string" && tag.id && typeof tag.name === "string" && tag.name,
+  );
+  const shown = limit > 0 ? list.slice(0, limit) : list;
+  const rest = list.length - shown.length;
+  return `<div class="tag-chips" data-slug="${escapeHtml(slug)}">${shown
+    .map((tag) => tagChipMarkup(tag, groupNames))
+    .join("")}${
+    rest > 0
+      ? `<span class="tag-chip more" title="${escapeHtml(
+          list
+            .slice(limit)
+            .map((tag) => tag.name)
+            .join(", "),
+        )}">+${rest}</span>`
+      : ""
+  }</div>`;
+}
+
 function jsonForScript(value) {
   return JSON.stringify(value === undefined ? null : value)
     .replace(/</g, "\\u003c")
@@ -109,10 +160,32 @@ export function renderPage(entries, generatedAt, catalogue = null) {
     roomList[0] ||
     null;
   const roomId = activeRoom ? activeRoom.id : "";
+  /* The room's tag vocabulary and the names of its groups, both optional: the
+     build renders without a catalogue, and a deployment without tags simply
+     has none. */
+  const tagList = (Array.isArray(catalogue && catalogue.tags) ? catalogue.tags : [])
+    .filter((tag) => tag && typeof tag.id === "string" && tag.id && typeof tag.name === "string" && tag.name)
+    .map((tag) => ({
+      id: tag.id,
+      name: String(tag.name),
+      color: tagColorOf(tag.color),
+      order: Number.isFinite(tag.order) ? tag.order : 0,
+      boardCount: Number(tag.boardCount) || 0,
+      groupCount: Number(tag.groupCount) || 0,
+    }));
+  const groupNames = {};
+  if (catalogue && catalogue.groupNames && typeof catalogue.groupNames === "object") {
+    for (const [id, name] of Object.entries(catalogue.groupNames)) {
+      if (typeof name === "string" && name) groupNames[id] = name;
+    }
+  }
   // AUTH_MODE=none has one identity and no member list: the dialog says so
   // instead of pretending it can manage people
   const noneMode = Boolean(catalogue && catalogue.noneMode);
   const canManageRoom = Boolean(catalogue && catalogue.canManage);
+  // Tagging is working in a room, so any member may do it; deleting a tag is
+  // the owner's call (the server answers 403 otherwise).
+  const canEditTags = Boolean(catalogue && catalogue.canEditTags) || roomList.length === 0;
   const me =
     catalogue && catalogue.me && typeof catalogue.me.id === "string"
       ? { id: catalogue.me.id, name: String(catalogue.me.name || "") }
@@ -223,7 +296,7 @@ ${roomRows}
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="move-title" tabindex="-1">
     <h2 id="move-title">ย้ายกระดานไปห้องอื่น?</h2>
     <p id="move-detail"></p>
-    <p class="modal-hint">หมวดของกระดานนี้จะถูกล้าง เพราะหมวดเป็นของห้องเดิม</p>
+    <p class="modal-hint">กลุ่มของกระดานนี้จะถูกล้าง เพราะกลุ่มเป็นของห้องเดิม</p>
     <p class="modal-note" id="move-note" hidden></p>
     <div class="modal-actions">
       <button class="ghost" type="button" id="move-cancel">ยกเลิก</button>
@@ -238,8 +311,12 @@ ${roomRows}
 
   const cards = entries
     .map((entry, index) => {
-      const href = `/b/${encodeURIComponent(entry.slug)}`;
-      const download = `/scenes/${entry.slug}.excalidraw`;
+      const type = entry.type === "drawdb" ? "drawdb" : "excalidraw";
+      const href = `/${type === "drawdb" ? "d" : "b"}/${encodeURIComponent(entry.slug)}`;
+      const download =
+        type === "drawdb"
+          ? `/api/boards/${encodeURIComponent(entry.slug)}/diagram/export`
+          : `/scenes/${entry.slug}.excalidraw`;
       // The first row loads with the page; everything below waits for the
       // scroll. width/height are the PNG's own pixels, so a lazy thumb never
       // shifts the grid once it arrives.
@@ -251,12 +328,15 @@ ${roomRows}
       const preview = entry.thumb
         ? `<img src="/gallery/thumbs/${entry.slug}.png?${entry.mtime}" alt=""${size} loading="${eager ? "eager" : "lazy"}"${eager ? ' fetchpriority="high"' : ""}>`
         : `<span class="placeholder">ยังไม่มีภาพตัวอย่าง</span>`;
-      const bits = [
-        `${entry.elements} องค์ประกอบ`,
-        entry.frames ? `${entry.frames} เฟรม` : null,
-        `${entry.sizeLabel}`,
-        formatDay(entry.updated),
-      ].filter(Boolean);
+      const bits =
+        type === "drawdb"
+          ? ["แผนภาพฐานข้อมูล", entry.sizeLabel, formatDay(entry.updated)].filter(Boolean)
+          : [
+              `${entry.elements} องค์ประกอบ`,
+              entry.frames ? `${entry.frames} เฟรม` : null,
+              `${entry.sizeLabel}`,
+              formatDay(entry.updated),
+            ].filter(Boolean);
       // data-group/data-groups are only hints from meta.json; the server's
       // /api/groups answer wins once it arrives (see loadMembership below).
       // the board's one group; data-groups is only the first-paint hint
@@ -265,25 +345,34 @@ ${roomRows}
       // data-elements is what the packer ranks a section's tiles by, so the big
       // tile goes to the busiest board in that section rather than to a board
       // that happens to clear a fixed threshold.
-      return `      <article class="card" data-testid="board-card" data-slug="${escapeHtml(entry.slug)}" data-weight="${escapeHtml(
+      return `      <article class="card" data-testid="board-card" data-slug="${escapeHtml(entry.slug)}" data-type="${type}" data-weight="${escapeHtml(
         entry.weight || "small",
       )}" data-elements="${escapeHtml(String(entry.elements ?? 0))}" data-group="${escapeHtml(
         entry.groupId || "",
       )}" data-groups="${escapeHtml(groupHints.join(" "))}" data-search="${escapeHtml(
-        `${entry.title} ${entry.subtitle} ${entry.slug}`.toLowerCase(),
+        `${entry.title} ${entry.subtitle} ${entry.slug} ${type === "drawdb" ? "drawdb" : "excalidraw"}`.toLowerCase(),
       )}">
         <a class="shot" href="${href}" aria-label="เปิด ${escapeHtml(entry.title)}">${preview}</a>
         <div class="body">
-          <h2><a class="title-link" href="${href}">${escapeHtml(entry.title)}</a></h2>
+          <div class="card-head"><h2><a class="title-link" href="${href}">${escapeHtml(entry.title)}</a></h2><span class="type-badge" data-type="${type}" title="${type === "drawdb" ? "แผนภาพฐานข้อมูล" : "กระดาน Excalidraw"}">${type === "drawdb" ? "drawDB" : "Excalidraw"}</span></div>
           ${entry.subtitle ? `<p class="sub">${escapeHtml(entry.subtitle)}</p>` : ""}
           <p class="meta" title="${escapeHtml(metaTooltip(entry))}">${escapeHtml(bits.join(" · "))}</p>
+          ${tagChipsMarkup(entry.tagDetails, groupNames, { slug: entry.slug, limit: 3 })}
           <div class="picks">
+            <div class="tag-pick" hidden>
+              <button type="button" class="card-tags" data-slug="${escapeHtml(
+                entry.slug,
+              )}" aria-haspopup="true" aria-expanded="false" aria-label="tag ของ ${escapeHtml(
+                entry.title,
+              )}"><span class="lbl">tag</span><span class="chev">${ICON_CHEVRON}</span></button>
+              <div class="tag-menu" hidden></div>
+            </div>
             <div class="group-pick" hidden>
               <button type="button" class="card-group" data-slug="${escapeHtml(
                 entry.slug,
-              )}" aria-haspopup="true" aria-expanded="false" aria-label="หมวดของ ${escapeHtml(
+              )}" aria-haspopup="true" aria-expanded="false" aria-label="กลุ่มของ ${escapeHtml(
                 entry.title,
-              )}"><span class="lbl">ไม่มีหมวด</span><span class="chev">${ICON_CHEVRON}</span></button>
+              )}"><span class="lbl">ไม่มีกลุ่ม</span><span class="chev">${ICON_CHEVRON}</span></button>
               <div class="group-menu" hidden></div>
             </div>
             <div class="room-pick"${showRooms && roomList.length > 1 ? "" : " hidden"}>
@@ -542,6 +631,155 @@ try {
   }
   #group-new:hover { color: var(--ink); border-color: var(--line-strong); background: var(--surface-2); }
   #group-new:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  /* --- ดูตาม: group / tag / flat, then the two filter rows ---------------- */
+  #groupbar { flex-direction: column; align-items: stretch; gap: 7px; }
+  .bar-row { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
+  .bar-label { font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .bar-row .grow { flex: 1 1 0; min-width: 0; }
+  .groupby {
+    display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+    border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2);
+  }
+  .groupby-btn {
+    font: inherit; font-size: 11.5px; height: 23px; padding: 0 9px; cursor: pointer;
+    border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--muted);
+    white-space: nowrap;
+  }
+  .groupby-btn:hover { color: var(--ink); background: var(--surface-hover); }
+  .groupby-btn[aria-checked="true"] {
+    background: var(--surface); color: var(--ink); font-weight: 600;
+    border-color: var(--line-strong);
+  }
+  .groupby-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .tag-manage {
+    font: inherit; font-size: 11.5px; height: 26px; padding: 0 9px; cursor: pointer;
+    border: 1px dashed var(--line-strong); border-radius: var(--radius);
+    background: transparent; color: var(--muted); white-space: nowrap;
+  }
+  .tag-manage:hover { color: var(--ink); background: var(--surface-2); }
+  .tag-manage:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .tag-manage[hidden] { display: none; }
+  #tagbar[hidden] { display: none; }
+  #tag-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+  #tag-chips[hidden] { display: none; }
+  .tag-filter-chip {
+    display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px;
+    border-radius: var(--radius); cursor: pointer; white-space: nowrap; font: inherit; font-size: 11.5px;
+    border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
+  }
+  .tag-filter-chip:hover { background: var(--surface-hover); border-color: var(--line-strong); }
+  .tag-filter-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .tag-filter-chip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
+  .tag-filter-chip .tag-dot {
+    width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--tag, var(--g-slate));
+    box-shadow: 0 0 0 1px var(--line);
+  }
+  .tag-filter-chip .n { color: var(--muted); font-size: 11px; font-weight: 400; }
+  .tag-filter-chip[aria-pressed="true"] .n { color: var(--accent-text); }
+  /* --- tag chips on cards, list rows and bento tiles --------------------- */
+  .tag-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 7px 0 0; min-width: 0; }
+  .tag-chips:empty { display: none; }
+  .tag-chip {
+    --tag: var(--g-slate);
+    display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
+    padding: 1px 7px; border-radius: 999px; font-size: 10.5px; line-height: 1.6;
+    color: var(--ink);
+    border: 1px solid color-mix(in srgb, var(--tag) 42%, var(--line));
+    background: color-mix(in srgb, var(--tag) 15%, transparent);
+  }
+  .tag-chip .tag-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tag-chip[data-color="violet"] { --tag: var(--g-violet); }
+  .tag-chip[data-color="blue"] { --tag: var(--g-blue); }
+  .tag-chip[data-color="teal"] { --tag: var(--g-teal); }
+  .tag-chip[data-color="amber"] { --tag: var(--g-amber); }
+  .tag-chip[data-color="rose"] { --tag: var(--g-rose); }
+  .tag-chip[data-color="slate"] { --tag: var(--g-slate); }
+  .tag-chip.inherited {
+    background: transparent; border-style: dashed; color: var(--tag);
+    border-color: color-mix(in srgb, var(--tag) 52%, var(--line));
+  }
+  .tag-chip .tag-group-icon { display: inline-flex; align-items: center; flex: none; color: var(--muted); }
+  .tag-chip.more { color: var(--muted); border-style: dotted; background: transparent; }
+  /* --- the board's tag picker ------------------------------------------ */
+  .tag-pick { position: relative; min-width: 0; }
+  .tag-pick[hidden] { display: none; }
+  button.card-tags {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    width: 100%; min-width: 0; font: inherit; font-size: 11.5px; padding: 4px 7px;
+    border-radius: var(--radius); border: 1px solid var(--line-strong); cursor: pointer; text-align: left;
+    background: var(--surface); color: var(--muted);
+  }
+  button.card-tags:hover { border-color: var(--accent); color: var(--ink); }
+  button.card-tags:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
+  button.card-tags[aria-expanded="true"] { border-color: var(--accent); color: var(--ink); }
+  .card-tags .lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card-tags .chev { display: inline-flex; flex: none; transition: transform .14s ease; }
+  .card-tags[aria-expanded="true"] .chev { transform: rotate(180deg); }
+  .tag-menu {
+    display: flex; flex-direction: column; gap: 4px; margin-top: 5px; padding: 5px;
+    border: 1px solid var(--line-strong); border-radius: var(--radius);
+    background: var(--surface); min-width: 0;
+  }
+  .tag-menu[hidden] { display: none; }
+  .tag-search {
+    width: 100%; height: 28px; padding: 0 8px; font: inherit; font-size: 12px;
+    color: var(--ink); background: var(--surface-2);
+    border: 1px solid var(--line-strong); border-radius: 6px; outline: none;
+  }
+  .tag-search:focus { border-color: var(--accent); box-shadow: var(--ring); }
+  .tag-options { display: flex; flex-direction: column; gap: 1px; max-height: 190px; overflow: auto; overscroll-behavior: contain; }
+  .tag-option {
+    display: flex; align-items: center; gap: 7px; padding: 4px 6px; border-radius: 6px;
+    font-size: 11.5px; color: var(--ink); cursor: pointer; min-width: 0;
+  }
+  .tag-option:hover { background: var(--surface-hover); }
+  .tag-option input[type="checkbox"] {
+    width: 13px; height: 13px; margin: 0; flex: none; accent-color: var(--accent); cursor: pointer;
+  }
+  .tag-option input[type="checkbox"]:disabled { cursor: not-allowed; opacity: .7; }
+  .tag-option:has(input:disabled) { color: var(--muted); cursor: default; }
+  .tag-option .tag-dot {
+    width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--tag, var(--g-slate));
+    box-shadow: 0 0 0 1px var(--line);
+  }
+  .tag-option .opt-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tag-option .opt-from { flex: none; font-size: 10px; color: var(--muted); }
+  .tag-note { margin: 3px 2px 0; font-size: 10.5px; line-height: 1.45; color: var(--muted); }
+  .tag-note[hidden] { display: none; }
+  .tag-empty { padding: 6px; font-size: 11.5px; color: var(--muted); }
+  /* --- the group header carries the group's own tags --------------------- */
+  .sect-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; margin-left: 2px; }
+  .sect-tags .tag-chips { margin: 0; }
+  .sect-tag-pick { position: relative; display: inline-flex; }
+  .sect-tag-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+    height: 20px; padding: 0 6px; font: inherit; font-size: 10.5px; cursor: pointer;
+    border: 1px dashed var(--line-strong); border-radius: 999px;
+    background: transparent; color: var(--muted);
+  }
+  .sect-tag-btn:hover { color: var(--ink); background: var(--surface-2); }
+  .sect-tag-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .sect-tag-menu {
+    position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; width: min(270px, calc(100vw - 40px));
+    padding: 5px; border: 1px solid var(--line-strong); border-radius: var(--radius);
+    background: var(--surface); box-shadow: var(--shadow-pop); text-align: left;
+  }
+  .sect-tag-menu[hidden] { display: none; }
+  /* tag-mode frames reuse the group section shell; their heading is a tag */
+  .tag-sect-swatch { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--tag, var(--g-slate)); }
+  .board-section.drop-target {
+    outline: 2px dashed var(--accent); outline-offset: 6px; border-radius: var(--radius);
+    background: color-mix(in srgb, var(--accent) 5%, transparent);
+  }
+  .board-section.drop-target .sect-head h2 { color: var(--accent-text); }
+  .board-section.drop-target.drop-refused {
+    outline-color: var(--danger, #c0392b);
+    background: color-mix(in srgb, var(--danger, #c0392b) 6%, transparent);
+  }
+  .board-section.drop-target.drop-refused .sect-head h2 { color: var(--danger, #c0392b); }
+  .card.dragging { opacity: .45; }
+  .card[draggable="true"] { cursor: grab; }
+  .card[draggable="true"]:active { cursor: grabbing; }
   .dot {
     width: 8px; height: 8px; border-radius: 50%; flex: none;
     background: var(--g-slate); box-shadow: 0 0 0 1px var(--line);
@@ -558,7 +796,7 @@ try {
   .sect-head h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: .1px; }
   .sect-count { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
   .sect-head h2 + .sect-count { margin-right: 2px; }
-  /* หมวดหุบ/กางได้: ลูกศรหมุน 90° แล้วกริดของหมวดนั้นซ่อน แต่หัวข้อยังอยู่ */
+  /* กลุ่มหุบ/กางได้: ลูกศรหมุน 90° แล้วกริดของกลุ่มนั้นซ่อน แต่หัวข้อยังอยู่ */
   .sect-toggle {
     display: inline-flex; align-items: center; justify-content: center;
     width: 21px; height: 21px; padding: 0; margin-left: -3px; border-radius: 6px;
@@ -569,7 +807,7 @@ try {
   .sect-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .board-section[data-collapsed="1"] .sect-toggle { transform: rotate(-90deg); }
   .board-section[data-collapsed="1"] .grid { display: none; }
-  /* การค้นหาต้องโชว์ของที่เจอเสมอ แม้หมวดนั้นจะถูกหุบไว้ */
+  /* การค้นหาต้องโชว์ของที่เจอเสมอ แม้กลุ่มนั้นจะถูกหุบไว้ */
   #sections.searching .board-section[data-collapsed="1"] .grid { display: grid; }
   .sect-btn {
     font: inherit; font-size: 11px; padding: 3px 8px; cursor: pointer; border-radius: var(--radius);
@@ -578,7 +816,7 @@ try {
   .sect-btn:hover { color: var(--ink); border-color: var(--line-strong); background: var(--surface-hover); }
   .sect-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .sect-btn.danger:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-bg-hover); }
-  /* หมวดของกระดาน: a compact single-choice list. The trigger keeps the old
+  /* กลุ่มของกระดาน: a compact single-choice list. The trigger keeps the old
      .card-group class so existing selectors/CSS still find it; the menu sits in
      the card's flow, so on a 393px screen it can never poke out sideways or be
      clipped by the rounded card. */
@@ -856,6 +1094,48 @@ try {
   .iconbtn.danger { color: var(--danger); border-color: var(--line); background: var(--surface); }
   .iconbtn.danger:hover { border-color: var(--danger-line); background: var(--danger-bg-hover); }
   .iconbtn:disabled { opacity: .4; cursor: default; }
+  /* ------------------------------------------------------- board types ----- */
+  .type-filter {
+    display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+    border-radius: var(--radius); border: 1px solid var(--line); background: var(--surface-2);
+  }
+  .type-btn {
+    height: 24px; padding: 0 8px; cursor: pointer;
+    border: 1px solid transparent; border-radius: 4px;
+    background: transparent; color: var(--muted);
+    font: inherit; font-size: 11.5px;
+  }
+  .type-btn:hover { color: var(--ink); background: var(--surface-hover); }
+  .type-btn[aria-pressed="true"] { color: var(--ink); background: var(--accent-soft); border-color: var(--accent); }
+  .type-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .card-head h2 { min-width: 0; }
+  .type-badge {
+    flex: none; display: inline-block; padding: 1px 6px; vertical-align: 1px;
+    border: 1px solid var(--line); border-radius: 999px;
+    color: var(--muted); background: var(--surface-2);
+    font-size: 9.5px; font-weight: 550; letter-spacing: 0; white-space: nowrap;
+  }
+  .type-badge[data-type="drawdb"] { color: var(--g-teal); border-color: color-mix(in srgb, var(--g-teal) 45%, var(--line)); background: color-mix(in srgb, var(--g-teal) 12%, transparent); }
+  .type-badge[data-type="excalidraw"] { color: var(--g-violet); border-color: color-mix(in srgb, var(--g-violet) 40%, var(--line)); background: color-mix(in srgb, var(--g-violet) 10%, transparent); }
+
+  /* modal choice cards for "+ กระดานใหม่" */
+  .type-choices { display: grid; gap: 9px; margin: 14px 0 4px; }
+  .type-choice {
+    display: flex; align-items: center; gap: 12px; width: 100%; padding: 13px 14px;
+    border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer;
+    background: var(--surface); color: var(--ink); text-align: left;
+  }
+  .type-choice:hover { border-color: var(--accent); background: var(--surface-hover); }
+  .type-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .type-choice .glyph {
+    display: grid; place-items: center; width: 38px; height: 38px; flex: none;
+    border-radius: 10px; background: var(--accent-soft); color: var(--accent-text);
+  }
+  .type-choice strong { display: block; font-size: 13.5px; font-weight: 600; }
+  .type-choice span { display: block; margin-top: 1px; color: var(--muted); font-size: 11.5px; }
+  .type-choice:disabled { opacity: .5; cursor: default; }
+
   /* ------------------------------------------------------- view switch ----- */
   .view-switch {
     display: inline-flex; align-items: center; gap: 2px; padding: 2px;
@@ -905,7 +1185,7 @@ try {
      flip is delayed to the end of the close (see below) so the fade is seen */
   html[data-bar="folded"] #groupbar,
   header[data-bar="folded"] #groupbar { opacity: 0; visibility: hidden; }
-  /* ยังไม่มีหมวด: the bar holds the only way to create the first group, so a
+  /* ยังไม่มีกลุ่ม: the bar holds the only way to create the first group, so a
      saved fold must not hide it. The preference stays untouched and folds the
      bar again as soon as the first group exists. */
   html[data-bar-empty="1"] .group-wrap,
@@ -956,9 +1236,11 @@ try {
     grid-template-columns: minmax(0, 1fr) auto auto auto;
     grid-template-areas:
       "title meta pick actions"
-      "sub meta pick actions";
+      "sub meta pick actions"
+      "tags tags tags tags";
   }
   body[data-view="list"] .body h2 { grid-area: title; }
+  body[data-view="list"] .tag-chips { grid-area: tags; margin: 2px 0 0; }
   body[data-view="list"] .sub { grid-area: sub; }
   body[data-view="list"] .meta { grid-area: meta; max-width: none; }
   body[data-view="list"] .picks { grid-area: pick; margin-top: 0; min-width: 118px; max-width: 190px; }
@@ -1012,6 +1294,8 @@ try {
   }
   body[data-view="bento"] .card .sub,
   body[data-view="bento"] .card .meta { display: none; }
+  body[data-view="bento"] .card .tag-chips { grid-column: 1 / -1; grid-row: 3; margin: 4px 0 0; gap: 3px; }
+  body[data-view="bento"] .card .tag-chip { font-size: 9.5px; padding: 0 6px; }
   body[data-view="bento"] .card[data-weight="large"] .meta {
     display: block; grid-area: 2 / 1 / 3 / 3; margin-top: 3px; font-size: 10.5px;
   }
@@ -1247,6 +1531,46 @@ try {
   }
   .swatch input:checked + span { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--sw); }
   .swatch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 3px; }
+  /* --- จัดการ tag --------------------------------------------------------- */
+  .modal-card.tag-modal-card { width: min(560px, 100%); }
+  .tag-list { display: flex; flex-direction: column; gap: 5px; margin: 2px 0 14px; max-height: 42vh; overflow: auto; }
+  .tag-row {
+    display: flex; align-items: center; gap: 6px; min-width: 0;
+    padding: 5px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2);
+  }
+  .tag-row .tag-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--tag, var(--g-slate)); }
+  .tag-row input.tag-row-name {
+    flex: 1 1 100px; min-width: 0; height: 28px; padding: 0 7px; font: inherit; font-size: 12.5px;
+    color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong);
+    border-radius: 6px; outline: none;
+  }
+  .tag-row input.tag-row-name:focus { border-color: var(--accent); box-shadow: var(--ring); }
+  .tag-row select.tag-row-color {
+    flex: none; height: 28px; padding: 0 4px; font: inherit; font-size: 11.5px;
+    color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 6px;
+  }
+  .tag-row .tag-row-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+  .tag-row .tag-row-count { flex: none; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+  .tag-row button.tag-row-btn {
+    flex: none; width: 26px; height: 26px; padding: 0; font: inherit; font-size: 13px; line-height: 1;
+    cursor: pointer; border: 1px solid var(--line-strong); border-radius: 6px;
+    background: var(--surface); color: var(--muted);
+  }
+  .tag-row button.tag-row-btn:hover { color: var(--ink); background: var(--surface-hover); }
+  .tag-row button.tag-row-btn:disabled { opacity: .35; cursor: default; }
+  .tag-row button.tag-row-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .tag-row button.tag-row-del:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-bg-hover); }
+  .tag-row .tag-row-save[data-dirty="1"] { color: var(--accent-text); border-color: var(--accent); }
+  .tag-create {
+    display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px;
+    margin-top: 2px; padding-top: 12px; border-top: 1px solid var(--line);
+  }
+  .tag-create .field { flex: 1 1 150px; margin: 0; }
+  .tag-create .colors { flex: 1 1 auto; margin: 0; gap: 5px; align-items: center; }
+  .tag-create .colors legend { padding: 0 0 5px; }
+  .tag-create .swatch span { width: 19px; height: 19px; }
+  .tag-create .primary { height: 30px; flex: none; }
+  .tag-empty-row { padding: 10px 6px; font-size: 12px; color: var(--muted); }
   .dangerbtn {
     font: inherit; font-size: 12.5px; cursor: pointer; height: 30px; padding: 0 11px; border-radius: var(--radius);
     color: var(--accent-ink); background: var(--danger);
@@ -1298,13 +1622,15 @@ try {
     transform: translateX(-50%) translateY(8px);
     max-width: min(420px, calc(100% - 32px)); padding: 8px 12px; border-radius: var(--radius);
     font-size: 12.5px; line-height: 1.4; color: var(--toast-ink);
-    background: var(--toast-bg); border: 1px solid var(--line);
+    /* the background stays fully opaque from the first painted frame: a
+       translucent toast over a card is unreadable, especially for errors */
+    background: var(--toast-bg); border: 1px solid color-mix(in srgb, var(--toast-ink) 28%, var(--toast-bg));
     box-shadow: var(--shadow-pop);
-    opacity: 0; pointer-events: none;
-    transition: opacity .16s ease, transform .16s ease;
+    visibility: hidden; pointer-events: none;
+    transition: transform .16s ease;
   }
   #toast[hidden] { display: none; }
-  #toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #toast.on { visibility: visible; transform: translateX(-50%) translateY(0); }
   /* Touch targets: these controls keep their painted size but grow a
      transparent 40px hit area. ::before only, because .bar-toggle::after is
      the filter dot. Segments of the view switch grow vertically only — 40px
@@ -1366,9 +1692,14 @@ ${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
         : ""
     }<h1 id="room-title" data-testid="room-title">${escapeHtml(roomTitle)}</h1>
     <span class="count" data-testid="board-count" id="count">${entries.length} กระดาน</span>
+    <div class="type-filter" id="type-filter" role="group" aria-label="กรองตามชนิดกระดาน">
+      <button type="button" class="type-btn" data-type="all" aria-pressed="true">ทั้งหมด</button>
+      <button type="button" class="type-btn" data-type="excalidraw" aria-pressed="false">Excalidraw</button>
+      <button type="button" class="type-btn" data-type="drawdb" aria-pressed="false">drawDB</button>
+    </div>
     <span class="grow"></span>
     <input type="search" id="q" placeholder="ค้นหากระดาน…" aria-label="ค้นหากระดาน" autocomplete="off" spellcheck="false">
-    <button type="button" id="bar-toggle" class="bar-toggle" aria-expanded="true" aria-controls="groupbar" title="ย่อหมวดหมู่" aria-label="ย่อหมวดหมู่"${hasGroupHints ? "" : " hidden"}><span class="chev">${ICON_CHEVRON}</span></button>
+    <button type="button" id="bar-toggle" class="bar-toggle" aria-expanded="true" aria-controls="groupbar" title="ย่อกลุ่ม" aria-label="ย่อกลุ่ม"${hasGroupHints ? "" : " hidden"}><span class="chev">${ICON_CHEVRON}</span></button>
     <span id="bar-summary" class="bar-summary" hidden aria-live="polite"><span class="txt"></span></span>
     <div class="bar-actions">
       <div id="view-switch" class="view-switch" role="radiogroup" aria-label="รูปแบบการแสดงผล">
@@ -1383,8 +1714,24 @@ ${authBlock}    </div>
   <div id="groupwrap" class="group-wrap">
     <div class="group-clip">
       <div id="groupbar" hidden>
-        <div id="group-chips" role="group" aria-label="กรองตามหมวดหมู่"></div>
-        <button id="group-new" type="button">+ หมวดใหม่</button>
+        <div class="bar-row">
+          <span class="bar-label" id="groupby-label">ดูตาม</span>
+          <div id="groupby" class="groupby" role="radiogroup" aria-labelledby="groupby-label">
+            <button type="button" class="groupby-btn" data-groupby="group" role="radio" aria-checked="true" tabindex="0">กลุ่ม</button>
+            <button type="button" class="groupby-btn" data-groupby="tag" role="radio" aria-checked="false" tabindex="-1">Tag</button>
+            <button type="button" class="groupby-btn" data-groupby="none" role="radio" aria-checked="false" tabindex="-1">ไม่จัดกลุ่ม</button>
+          </div>
+          <span class="grow"></span>
+          <button id="tag-manage" class="tag-manage" type="button"${canEditTags ? "" : " hidden"}>จัดการ tag</button>
+        </div>
+        <div class="bar-row">
+          <div id="group-chips" role="group" aria-label="กรองตามกลุ่ม"></div>
+          <button id="group-new" type="button">+ กลุ่มใหม่</button>
+        </div>
+        <div class="bar-row" id="tagbar" hidden>
+          <span class="bar-label">tag</span>
+          <div id="tag-chips" role="group" aria-label="กรองตาม tag"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -1403,6 +1750,25 @@ ${cards}
 </main>
 <p class="empty" id="empty" hidden></p>
 <footer>อัปเดต ${escapeHtml(formatStamp(generatedAt))}</footer>
+  </div>
+</div>
+<div class="modal" id="type-modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="type-title" tabindex="-1">
+    <h2 id="type-title">สร้างกระดานใหม่</h2>
+    <p class="modal-hint">เลือกชนิดกระดานที่จะสร้างในห้องนี้</p>
+    <div class="type-choices">
+      <button type="button" class="type-choice" data-type="excalidraw">
+        <span class="glyph" aria-hidden="true">${ICON_PENCIL}</span>
+        <span><strong>Excalidraw</strong><span>วาดแผนภาพ อธิบายไอเดีย และทำ wireframe</span></span>
+      </button>
+      <button type="button" class="type-choice" data-type="drawdb">
+        <span class="glyph" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5.5" rx="7" ry="2.6"/><path d="M5 5.5v6c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-6"/><path d="M5 11.5v6c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-6"/></svg></span>
+        <span><strong>drawDB</strong><span>ออกแบบฐานข้อมูล ตาราง ความสัมพันธ์ และ SQL</span></span>
+      </button>
+    </div>
+    <div class="modal-actions">
+      <button class="ghost" type="button" id="type-cancel">ยกเลิก</button>
+    </div>
   </div>
 </div>
 <div class="modal" id="del-modal" hidden>
@@ -1438,14 +1804,14 @@ ${cards}
 </div>
 <div class="modal" id="group-modal" hidden>
   <form class="modal-card" id="group-form" role="dialog" aria-modal="true" aria-labelledby="group-modal-title" novalidate tabindex="-1">
-    <h2 id="group-modal-title">หมวดใหม่</h2>
-    <p id="group-modal-sub">ตั้งชื่อหมวดเพื่อจัดกลุ่มกระดานในหน้ารวมนี้</p>
+    <h2 id="group-modal-title">กลุ่มใหม่</h2>
+    <p id="group-modal-sub">ตั้งชื่อกลุ่มเพื่อจัดกระดานในหน้ารวมนี้</p>
     <label class="field" for="group-name">
-      <span>ชื่อหมวด</span>
+      <span>ชื่อกลุ่ม</span>
       <input id="group-name" maxlength="60" autocomplete="off" spellcheck="false" required>
     </label>
     <fieldset class="colors" id="group-colors">
-      <legend>สีของหมวด</legend>
+      <legend>สีของกลุ่ม</legend>
       <label class="swatch" title="ม่วง" style="--sw: var(--g-violet)"><input type="radio" name="group-color" value="violet" aria-label="ม่วง" checked><span></span></label>
       <label class="swatch" title="น้ำเงิน" style="--sw: var(--g-blue)"><input type="radio" name="group-color" value="blue" aria-label="น้ำเงิน"><span></span></label>
       <label class="swatch" title="เขียวน้ำทะเล" style="--sw: var(--g-teal)"><input type="radio" name="group-color" value="teal" aria-label="เขียวน้ำทะเล"><span></span></label>
@@ -1456,17 +1822,54 @@ ${cards}
     <p class="modal-note" id="group-note" hidden></p>
     <div class="modal-actions">
       <button class="ghost" type="button" id="group-cancel">ยกเลิก</button>
-      <button class="primary" type="submit" id="group-save">บันทึกหมวด</button>
+      <button class="primary" type="submit" id="group-save">บันทึกกลุ่ม</button>
     </div>
   </form>
 </div>
 <div class="modal" id="group-del-modal" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="group-del-title" tabindex="-1">
-    <h2 id="group-del-title">ลบหมวดนี้?</h2>
+    <h2 id="group-del-title">ลบกลุ่มนี้?</h2>
     <p id="group-del-detail"></p>
     <div class="modal-actions">
       <button class="ghost" type="button" id="group-del-cancel">ยกเลิก</button>
-      <button class="dangerbtn" type="button" id="group-del-confirm">ลบหมวด</button>
+      <button class="dangerbtn" type="button" id="group-del-confirm">ลบกลุ่ม</button>
+    </div>
+  </div>
+</div>
+<div class="modal" id="tag-modal" hidden>
+  <div class="modal-card tag-modal-card" role="dialog" aria-modal="true" aria-labelledby="tag-modal-title" tabindex="-1">
+    <h2 id="tag-modal-title">จัดการ tag</h2>
+    <p class="modal-hint" id="tag-modal-sub">tag ใช้ติดกระดานและกลุ่มในห้องนี้ — ลบแล้วจะหลุดจากทุกที่ที่ใช้อยู่</p>
+    <div class="tag-list" id="tag-list"></div>
+    <form class="tag-create" id="tag-form" novalidate>
+      <label class="field" for="tag-name-input">
+        <span>tag ใหม่</span>
+        <input id="tag-name-input" maxlength="40" autocomplete="off" spellcheck="false" placeholder="ชื่อ tag" required>
+      </label>
+      <fieldset class="colors" id="tag-color-new">
+        <legend>สีของ tag</legend>
+        <label class="swatch" title="ม่วง" style="--sw: var(--g-violet)"><input type="radio" name="tag-color" value="violet" aria-label="ม่วง"><span></span></label>
+        <label class="swatch" title="น้ำเงิน" style="--sw: var(--g-blue)"><input type="radio" name="tag-color" value="blue" aria-label="น้ำเงิน"><span></span></label>
+        <label class="swatch" title="เขียวน้ำทะเล" style="--sw: var(--g-teal)"><input type="radio" name="tag-color" value="teal" aria-label="เขียวน้ำทะเล"><span></span></label>
+        <label class="swatch" title="เหลืองอำพัน" style="--sw: var(--g-amber)"><input type="radio" name="tag-color" value="amber" aria-label="เหลืองอำพัน"><span></span></label>
+        <label class="swatch" title="ชมพู" style="--sw: var(--g-rose)"><input type="radio" name="tag-color" value="rose" aria-label="ชมพู"><span></span></label>
+        <label class="swatch" title="เทา" style="--sw: var(--g-slate)"><input type="radio" name="tag-color" value="slate" aria-label="เทา" checked><span></span></label>
+      </fieldset>
+      <button class="primary" type="submit" id="tag-create">เพิ่ม tag</button>
+    </form>
+    <p class="modal-note" id="tag-note" hidden></p>
+    <div class="modal-actions">
+      <button class="ghost" type="button" id="tag-close">ปิด</button>
+    </div>
+  </div>
+</div>
+<div class="modal" id="tag-del-modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="tag-del-title" tabindex="-1">
+    <h2 id="tag-del-title">ลบ tag นี้?</h2>
+    <p id="tag-del-detail"></p>
+    <div class="modal-actions">
+      <button class="ghost" type="button" id="tag-del-cancel">ยกเลิก</button>
+      <button class="dangerbtn" type="button" id="tag-del-confirm">ลบ tag</button>
     </div>
   </div>
 </div>
@@ -1480,10 +1883,13 @@ ${roomModals}
     roomId,
     noneMode,
     canManage: canManageRoom,
+    canEditTags,
     me: me ? { id: me.id, name: me.name } : null,
     authMode: authMode || "none",
     loginUrl: authMode ? "/auth/login" : null,
     rooms: roomList.map((room) => ({ ...room })),
+    tags: tagList,
+    groupNames,
   })};
   const q = document.getElementById("q");
   const boardsEl = document.getElementById("boards");
@@ -1492,18 +1898,23 @@ ${roomModals}
   const groupbar = document.getElementById("groupbar");
   const groupChips = document.getElementById("group-chips");
   const groupNew = document.getElementById("group-new");
+  const tagbar = document.getElementById("tagbar");
+  const tagChipsEl = document.getElementById("tag-chips");
+  const tagManage = document.getElementById("tag-manage");
+  const groupby = document.getElementById("groupby");
   const toastEl = document.getElementById("toast");
   const banner = document.getElementById("server-banner");
   const bannerText = banner.querySelector(".banner-text");
   const NO_BOARDS_TEXT = "ยังไม่มีกระดานในเซิร์ฟเวอร์นี้ — กด “+ กระดานใหม่” เพื่อเริ่ม";
   const NO_MATCH_TEXT = "ไม่พบกระดานที่ตรงกับชื่อนี้";
-  const NO_GROUP_TEXT = "ไม่มีกระดานในหมวดนี้ — เลือก “ทั้งหมด” หรือย้ายกระดานเข้าหมวดนี้";
+  const NO_GROUP_TEXT = "ไม่มีกระดานในกลุ่มนี้ — เลือก “ทั้งหมด” หรือย้ายกระดานเข้ากลุ่มนี้";
+  const NO_TAG_TEXT = "ไม่มีกระดานที่ใช้ tag นี้ — เลือก “ทั้งหมด” หรือติด tag ให้กระดานก่อน";
   // the page shows one room, so "empty" is empty here, not empty everywhere
   const ROOM_EMPTY_TEXT = "ห้องนี้ยังไม่มีกระดาน — กด “+ กระดานใหม่” เพื่อเริ่ม";
   const SERVER_DOWN_TEXT =
     "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — รายการที่เห็นคือชุดที่สร้างไว้ตอน build จึงอาจไม่ใช่ข้อมูลล่าสุด";
   const STALE_LIST_TEXT = "เซิร์ฟเวอร์ไม่ได้ส่งรายการกระดานมา — ยังแสดงชุดที่สร้างไว้แทน";
-  const GROUPS_DOWN_TEXT = "โหลดรายการหมวดไม่สำเร็จ — แสดงกระดานทั้งหมดโดยไม่แบ่งหมวด";
+  const GROUPS_DOWN_TEXT = "โหลดรายการกลุ่มไม่สำเร็จ — แสดงกระดานทั้งหมดโดยไม่แบ่งกลุ่ม";
 
   function showBanner(text) {
     bannerText.textContent = text;
@@ -1518,6 +1929,7 @@ ${roomModals}
     hideBanner();
     bootBoards();
     loadGroups();
+    loadTags();
   });
   banner.querySelector(".banner-close").addEventListener("click", hideBanner);
 
@@ -1531,7 +1943,9 @@ ${roomModals}
         : NO_BOARDS_TEXT
       : q.value.trim()
         ? NO_MATCH_TEXT
-        : NO_GROUP_TEXT;
+        : activeTag !== "all"
+          ? NO_TAG_TEXT
+          : NO_GROUP_TEXT;
     empty.hidden = shown.size !== 0;
   }
 
@@ -1542,6 +1956,7 @@ ${roomModals}
     pencil: ${JSON.stringify(ICON_PENCIL)},
     chevron: ${JSON.stringify(ICON_CHEVRON)},
     check: ${JSON.stringify(ICON_CHECK)},
+    group: ${JSON.stringify(TAG_GROUP_ICON)},
   };
   const COLORS = ["violet", "blue", "teal", "amber", "rose", "slate"];
   // same short months the builder uses, so a card added at runtime reads Thai
@@ -1554,10 +1969,40 @@ ${roomModals}
     return thaiDay(ms) + " " + new Date(ms).getFullYear();
   }
   const NONE_KEY = "__none__";
-  // กรองด้วยชิป: "all" = ทุกหมวด, otherwise a group id
+  // กรองด้วยชิป: "all" = ทุกกลุ่ม, otherwise a group id
   let activeGroup = "all";
+  // ชนิดกระดานไม่ขึ้นกับห้อง: ตัวกรองนี้คงอยู่เมื่อสลับห้อง
+  let activeType = "all";
   let groups = [];
-  /* board slug -> the one group it is filed under (a missing entry = ไม่มีหมวดหมู่).
+  /* The room's tag vocabulary, and every board's effective tags (own first,
+     then inherited from its group). Both are replaced from the API whenever the
+     room changes; the first paint seeds them from the server-rendered chips. */
+  let tags = Array.isArray(CATALOGUE.tags) ? CATALOGUE.tags.map((tag) => ({ ...tag })) : [];
+  const boardTags = new Map();
+  let tagsLoaded = Array.isArray(CATALOGUE.tags) && CATALOGUE.tags.length > 0;
+  let tagsSettled = tagsLoaded;
+  let activeTag = "all";
+  /* ดูตาม: "group" | "tag" | "none", remembered per room in localStorage. A
+     private-mode browser still switches; it just forgets on reload. */
+  const GROUPBY_KEY = "boards-group-by";
+  function readGroupBy(roomId) {
+    try {
+      const raw = window.localStorage.getItem(GROUPBY_KEY + ":" + roomId);
+      if (raw === "group" || raw === "tag" || raw === "none") return raw;
+    } catch (error) {
+      /* private mode */
+    }
+    return "group";
+  }
+  let groupBy = "group";
+  /* The one open tag picker: a board's, or a group header's. Like openMenu it
+     survives layout() so a background tick cannot close it on the user. */
+  let openTagPicker = null;
+  /* Drag state: the slug being dragged and the tag frame it came from. */
+  let dragState = null;
+  let tagDeleteTarget = null;
+  let tagBusy = false;
+  /* board slug -> the one group it is filed under (a missing entry = ไม่มีกลุ่ม).
      /api/groups + /api/boards groupId win over the data-group hint the build
      wrote into each card. */
   const membership = new Map();
@@ -1572,7 +2017,7 @@ ${roomModals}
      sections, and the menu must stay open under the pointer for the next tick. */
   let openMenu = null;
 
-  /* ซึ่งหมวดที่ผู้ใช้หุบไว้ — จำใน localStorage เพื่อให้เปิดหน้ามาแล้วยังหุบอยู่ */
+  /* ซึ่งกลุ่มที่ผู้ใช้หุบไว้ — จำใน localStorage เพื่อให้เปิดหน้ามาแล้วยังหุบอยู่ */
   const COLLAPSE_KEY = "boards-collapsed";
   const collapsed = (() => {
     try {
@@ -1601,8 +2046,8 @@ ${roomModals}
     const toggle = section.querySelector(".sect-toggle");
     if (toggle) {
       toggle.setAttribute("aria-expanded", on ? "false" : "true");
-      toggle.title = on ? "กางหมวดนี้" : "หุบหมวดนี้";
-      toggle.setAttribute("aria-label", (on ? "กางหมวด " : "หุบหมวด ") + (section.dataset.name || ""));
+      toggle.title = on ? "กางกลุ่มนี้" : "หุบกลุ่มนี้";
+      toggle.setAttribute("aria-label", (on ? "กางกลุ่ม " : "หุบกลุ่ม ") + (section.dataset.name || ""));
     }
   }
 
@@ -1640,7 +2085,7 @@ ${roomModals}
     return null;
   }
 
-  /* a board's group id, or "" when it is under ไม่มีหมวดหมู่. A stale id — the
+  /* a board's group id, or "" when it is under ไม่มีกลุ่ม. A stale id — the
      group was deleted elsewhere — also reads as none, never as a dangling row. */
   function groupOf(slug) {
     const raw = membership.get(slug);
@@ -1654,9 +2099,143 @@ ${roomModals}
     return n;
   }
 
+  /* ------------------------------------------------------------- tag state */
+  function tagById(id) {
+    for (const tag of tags) if (tag.id === id) return tag;
+    return null;
+  }
+
+  function groupNameOf(id) {
+    const group = id ? groupById(id) : null;
+    if (group) return group.name;
+    const fallback = CATALOGUE.groupNames && CATALOGUE.groupNames[id];
+    return typeof fallback === "string" && fallback ? fallback : "กลุ่ม";
+  }
+
+  function boardTagsOf(slug) {
+    return boardTags.get(slug) || [];
+  }
+
+  function hasTag(slug, tagId) {
+    return boardTagsOf(slug).some((tag) => tag.id === tagId);
+  }
+
+  function inheritedTagOf(slug, tagId) {
+    return boardTagsOf(slug).find((tag) => tag.id === tagId && tag.source === "group") || null;
+  }
+
+  function tagChipNode(tag) {
+    const chip = document.createElement("span");
+    const inherited = tag.source === "group";
+    chip.className = "tag-chip" + (inherited ? " inherited" : "");
+    chip.dataset.tagId = tag.id;
+    chip.dataset.name = tag.name;
+    chip.dataset.color = COLORS.includes(tag.color) ? tag.color : "slate";
+    chip.dataset.source = inherited ? "group" : "board";
+    if (inherited) chip.dataset.sourceId = tag.sourceId || "";
+    chip.title = inherited ? "มาจากกลุ่ม " + groupNameOf(tag.sourceId) : tag.name;
+    if (inherited) {
+      const icon = document.createElement("span");
+      icon.className = "tag-group-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.innerHTML = ICONS.group;
+      chip.appendChild(icon);
+    }
+    const name = document.createElement("span");
+    name.className = "tag-name";
+    name.textContent = tag.name;
+    chip.appendChild(name);
+    return chip;
+  }
+
+  function fillTagChips(box, list, limit) {
+    box.replaceChildren();
+    const shown = limit > 0 ? list.slice(0, limit) : list;
+    for (const tag of shown) box.appendChild(tagChipNode(tag));
+    const rest = list.length - shown.length;
+    if (rest > 0) {
+      const more = document.createElement("span");
+      more.className = "tag-chip more";
+      more.textContent = "+" + rest;
+      more.title = list.slice(shown.length).map((tag) => tag.name).join(", ");
+      box.appendChild(more);
+    }
+  }
+
+  function paintTagChips() {
+    for (const box of boardsEl.querySelectorAll(".tag-chips[data-slug]")) {
+      fillTagChips(box, boardTagsOf(box.dataset.slug), 3);
+    }
+  }
+
+  /* The first paint writes the chips as HTML. Reading them back means a room
+     switch keeps the tags of the room being shown before its API answers. */
+  function hydrateBoardTagsFromDom(root) {
+    boardTags.clear();
+    for (const box of root.querySelectorAll(".tag-chips[data-slug]")) {
+      const slug = box.dataset.slug;
+      if (!slug) continue;
+      const list = [];
+      for (const chip of box.querySelectorAll(".tag-chip[data-tag-id]")) {
+        if (!chip.dataset.name) continue;
+        list.push({
+          id: chip.dataset.tagId,
+          name: chip.dataset.name,
+          color: COLORS.includes(chip.dataset.color) ? chip.dataset.color : "slate",
+          source: chip.dataset.source === "group" ? "group" : "board",
+          sourceId: chip.dataset.sourceId || null,
+        });
+      }
+      boardTags.set(slug, list);
+    }
+  }
+
+  function upsertBoardTagLocal(slug, tag) {
+    const list = boardTagsOf(slug).slice();
+    if (!list.some((entry) => entry.id === tag.id)) {
+      list.push({ id: tag.id, name: tag.name, color: tag.color, source: "board", sourceId: null });
+    }
+    boardTags.set(slug, list);
+  }
+
+  function removeBoardTagLocal(slug, tagId) {
+    boardTags.set(
+      slug,
+      boardTagsOf(slug).filter((tag) => tag.id !== tagId),
+    );
+  }
+
+  function replaceBoardTagLocal(slug, fromId, toTag) {
+    const list = boardTagsOf(slug);
+    if (list.some((tag) => tag.id === toTag.id)) {
+      removeBoardTagLocal(slug, fromId);
+      return;
+    }
+    boardTags.set(
+      slug,
+      list.map((tag) =>
+        tag.id === fromId
+          ? { id: toTag.id, name: toTag.name, color: toTag.color, source: "board", sourceId: null }
+          : tag,
+      ),
+    );
+  }
+
+  function tagCountFor(tagId) {
+    let boards = 0;
+    let groupsUsed = 0;
+    for (const list of boardTags.values()) {
+      if (list.some((tag) => tag.id === tagId && tag.source === "board")) boards += 1;
+    }
+    for (const group of groups) {
+      if (Array.isArray(group.tagDetails) && group.tagDetails.some((tag) => tag.id === tagId)) groupsUsed += 1;
+    }
+    return { boards, groups: groupsUsed };
+  }
+
   function menuLabel(id) {
     const group = id ? groupById(id) : null;
-    return group ? group.name : "ไม่มีหมวด";
+    return group ? group.name : "ไม่มีกลุ่ม";
   }
 
   function dotFor(color) {
@@ -1708,6 +2287,9 @@ ${roomModals}
     const card = proto.cloneNode(true);
     card.dataset.section = sectionKey;
     card.hidden = false;
+    // Native HTML5 drag: no library, and every drop has a picker equivalent
+    // for touch and keyboard users, so drag stays an enhancement.
+    card.draggable = canEditTagsHere() && groupBy !== "none";
     return card;
   }
 
@@ -1719,6 +2301,7 @@ ${roomModals}
      step through history.replaceState without a reload. */
   let rooms = Array.isArray(CATALOGUE.rooms) ? CATALOGUE.rooms.slice() : [];
   let currentRoom = CATALOGUE.roomId || (rooms.length ? rooms[0].id : "");
+  groupBy = readGroupBy(currentRoom);
   const noneMode = Boolean(CATALOGUE.noneMode);
   const meId = CATALOGUE.me && CATALOGUE.me.id ? CATALOGUE.me.id : null;
   let roomBusySwitch = false;
@@ -1727,6 +2310,21 @@ ${roomModals}
      the answer would be a 403: the current room's role is already in the page.
      A page built with no rooms at all has no role to ask — keep the button. */
   function mayDeleteHere() {
+    if (noneMode || rooms.length === 0) return true;
+    const room = roomById(currentRoom);
+    return Boolean(room && room.role === "owner");
+  }
+
+  /* Tagging is part of working in a room: any member may create, rename,
+     recolour, reorder, and attach tags. Only deleting the tag itself is an
+     owner's call (the server enforces the same split). */
+  function canEditTagsHere() {
+    if (noneMode || rooms.length === 0) return true;
+    const room = roomById(currentRoom);
+    return Boolean(room && (room.role === "owner" || room.role === "member"));
+  }
+
+  function canDeleteTagsHere() {
     if (noneMode || rooms.length === 0) return true;
     const room = roomById(currentRoom);
     return Boolean(room && room.role === "owner");
@@ -1846,6 +2444,13 @@ ${roomModals}
     const nextBoards = doc.getElementById("boards");
     if (!nextBoards) throw new Error("no board area in the answer");
     currentRoom = id;
+    groupBy = readGroupBy(id);
+    tags = [];
+    boardTags.clear();
+    tagsLoaded = false;
+    tagsSettled = false;
+    activeTag = "all";
+    openTagPicker = null;
     closeDrawer(false);
     hideRoomPicks(false);
     hideMenus(false);
@@ -1874,9 +2479,13 @@ ${roomModals}
       if (hints.length) membership.set(card.dataset.slug, hints.slice(0, 1));
       else if (card.dataset.group) membership.set(card.dataset.slug, [card.dataset.group]);
     }
+    // the fresh markup carries the room's first-paint tag chips; read them
+    // before the API answers so the cards do not lose their tags on the swap
+    hydrateBoardTagsFromDom(boardsEl);
     // groups belong to a room, so the chips and sections are loaded again
     groups = [];
     groupsLoaded = false;
+    groupsSettled = false;
     activeGroup = "all";
     q.value = "";
     syncSidebar();
@@ -1914,7 +2523,7 @@ ${roomModals}
         adoptRoom(id, new DOMParser().parseFromString(text, "text/html"));
         return refreshRooms();
       })
-      .then(() => loadGroups())
+      .then(() => Promise.all([loadGroups(), loadTags()]))
       .then(() => {
         layout();
         applyFilter();
@@ -2409,7 +3018,7 @@ ${roomModals}
       roomDeleteBtn.setAttribute("data-armed", "1");
       roomDeleteBtn.textContent = "ยืนยันลบห้อง";
       roomDeleteArmed = setTimeout(disarmRoomDelete, 4000);
-      showRoomNote("กดอีกครั้งเพื่อลบห้องนี้ — กระดานและหมวดต้องว่างก่อน");
+      showRoomNote("กดอีกครั้งเพื่อลบห้องนี้ — กระดานและกลุ่มต้องว่างก่อน");
       return;
     }
     disarmRoomDelete();
@@ -2432,7 +3041,7 @@ ${roomModals}
         if (!ok) {
           showRoomNote(
             status === 409
-              ? "ห้องนี้ยังมีกระดานหรือหมวดอยู่ — ย้ายหรือลบให้หมดก่อนจึงจะลบห้องได้"
+              ? "ห้องนี้ยังมีกระดานหรือกลุ่มอยู่ — ย้ายหรือลบให้หมดก่อนจึงจะลบห้องได้"
               : status === 403
                 ? "เฉพาะเจ้าของห้องเท่านั้นที่ลบห้องได้"
                 : "ลบห้องไม่สำเร็จ",
@@ -2636,12 +3245,35 @@ ${roomModals}
     for (const trigger of boardsEl.querySelectorAll("button.card-group")) {
       trigger.setAttribute("aria-expanded", "false");
     }
+    for (const menu of boardsEl.querySelectorAll(".tag-menu")) menu.hidden = true;
+    for (const trigger of boardsEl.querySelectorAll("button.card-tags, .sect-tag-btn")) {
+      trigger.setAttribute("aria-expanded", "false");
+    }
+    openTagPicker = null;
     openMenu = null;
     if (refocus && state) {
       const card = boardsEl.querySelector('.card[data-slug="' + safeId(state.slug) + '"]');
       const trigger = card && card.querySelector("button.card-group");
       if (trigger) trigger.focus();
     }
+  }
+
+  function hideTagMenus(refocus) {
+    const state = openTagPicker;
+    openTagPicker = null;
+    for (const menu of boardsEl.querySelectorAll(".tag-menu")) menu.hidden = true;
+    for (const trigger of boardsEl.querySelectorAll("button.card-tags, .sect-tag-btn")) {
+      trigger.setAttribute("aria-expanded", "false");
+    }
+    if (!refocus || !state) return;
+    const selector =
+      state.kind === "board"
+        ? (state.section
+            ? '.board-section[data-group="' + safeId(state.section) + '"] .card[data-slug="' + safeId(state.id) + '"] button.card-tags'
+            : 'button.card-tags[data-slug="' + safeId(state.id) + '"]')
+        : '.sect-tag-btn[data-group="' + safeId(state.id) + '"][data-section="' + safeId(state.section || "") + '"]';
+    const trigger = boardsEl.querySelector(selector);
+    if (trigger) trigger.focus();
   }
 
   function openCardMenu(card, focusValue) {
@@ -2665,7 +3297,7 @@ ${roomModals}
   }
 
   /* Every copy gets its own trigger + menu; the label reads the one group name
-     or ไม่มีหมวด. Rebuilt whenever groups or membership change. */
+     or ไม่มีกลุ่ม. Rebuilt whenever groups or membership change. */
   function syncMenus() {
     for (const pick of boardsEl.querySelectorAll(".group-pick")) {
       const card = pick.closest(".card");
@@ -2678,7 +3310,7 @@ ${roomModals}
       const trigger = pick.querySelector("button.card-group");
       if (trigger) {
         trigger.dataset.slug = slug;
-        trigger.setAttribute("aria-label", "หมวดของ " + cardTitle(slug));
+        trigger.setAttribute("aria-label", "กลุ่มของ " + cardTitle(slug));
         trigger.setAttribute("aria-expanded", openMenu && openMenu.slug === slug ? "true" : "false");
         const lbl = trigger.querySelector(".lbl");
         if (lbl) lbl.textContent = menuLabel(own);
@@ -2691,8 +3323,8 @@ ${roomModals}
         const add = document.createElement("button");
         add.type = "button";
         add.className = "group-create";
-        add.textContent = "+ หมวดใหม่";
-        add.setAttribute("aria-label", "สร้างหมวดใหม่และใส่ " + cardTitle(slug) + " ไว้ในหมวด");
+        add.textContent = "+ กลุ่มใหม่";
+        add.setAttribute("aria-label", "สร้างกลุ่มใหม่และใส่ " + cardTitle(slug) + " ไว้ในกลุ่ม");
         frag.appendChild(add);
         menu.replaceChildren(frag);
         menu.hidden = !(openMenu && openMenu.slug === slug);
@@ -2713,13 +3345,13 @@ ${roomModals}
         label.appendChild(document.createTextNode(text));
         frag.appendChild(label);
       };
-      addRow("", "ไม่มีหมวด", !own);
+      addRow("", "ไม่มีกลุ่ม", !own);
       for (const group of groups) addRow(group.id, group.name, own === group.id);
       const add = document.createElement("button");
       add.type = "button";
       add.className = "group-create";
-      add.textContent = "+ หมวดใหม่";
-      add.setAttribute("aria-label", "สร้างหมวดใหม่และใส่ " + cardTitle(slug) + " ไว้ในหมวด");
+      add.textContent = "+ กลุ่มใหม่";
+      add.setAttribute("aria-label", "สร้างกลุ่มใหม่และใส่ " + cardTitle(slug) + " ไว้ในกลุ่ม");
       frag.appendChild(add);
       menu.replaceChildren(frag);
       menu.hidden = !(openMenu && openMenu.slug === slug);
@@ -2728,8 +3360,514 @@ ${roomModals}
     syncRoomPicks();
   }
 
+  /* ------------------------------------------------------------- tag picker */
+  /* A tag menu is a checkbox list, not a radio list: a board or a group can
+     carry many tags. Inherited tags are drawn checked and disabled, because the
+     only place they can change is the group — the note under the list says so. */
+  function tagListForScope(scope) {
+    if (!scope) return [];
+    if (scope.kind === "group") {
+      const group = groupById(scope.id);
+      return group && Array.isArray(group.tagDetails) ? group.tagDetails : [];
+    }
+    return boardTagsOf(scope.id);
+  }
+
+  function scopeHasTag(scope, tagId) {
+    return tagListForScope(scope).some((tag) => tag.id === tagId);
+  }
+
+  function fillTagMenu(menu, scope, query) {
+    menu.dataset.kind = scope.kind;
+    menu.dataset.id = scope.id;
+    menu.replaceChildren();
+    const search = document.createElement("input");
+    search.type = "search";
+    search.className = "tag-search";
+    search.placeholder = "ค้นหา tag";
+    search.setAttribute("aria-label", "ค้นหา tag");
+    search.value = query || "";
+    search.autocomplete = "off";
+    search.spellcheck = false;
+    const options = document.createElement("div");
+    options.className = "tag-options";
+    if (!tags.length) {
+      const none = document.createElement("div");
+      none.className = "tag-empty";
+      none.textContent = "ยังไม่มี tag ในห้องนี้ — สร้างได้ที่ “จัดการ tag”";
+      options.appendChild(none);
+    }
+    let inheritedCount = 0;
+    for (const tag of tags) {
+      const inherited = scope.kind === "board" ? inheritedTagOf(scope.id, tag.id) : null;
+      if (inherited) inheritedCount += 1;
+      const label = document.createElement("label");
+      label.className = "tag-option" + (inherited ? " disabled" : "");
+      label.dataset.tagOption = tag.id;
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.dataset.tagId = tag.id;
+      box.checked = scopeHasTag(scope, tag.id);
+      // the server refuses to unlink an inherited tag; the checkbox says so
+      box.disabled = Boolean(inherited);
+      if (inherited) box.title = "tag นี้มาจากกลุ่ม " + groupNameOf(inherited.sourceId);
+      box.setAttribute("aria-label", tag.name + (inherited ? " (มาจากกลุ่ม " + groupNameOf(inherited.sourceId) + ")" : ""));
+      label.appendChild(box);
+      const dot = document.createElement("span");
+      dot.className = "tag-dot";
+      dot.dataset.color = tag.color;
+      dot.style.setProperty("--tag", "var(--g-" + tag.color + ")");
+      dot.setAttribute("aria-hidden", "true");
+      label.appendChild(dot);
+      const name = document.createElement("span");
+      name.className = "opt-name";
+      name.textContent = tag.name;
+      label.appendChild(name);
+      if (inherited) {
+        const from = document.createElement("span");
+        from.className = "opt-from";
+        from.textContent = "จากกลุ่ม";
+        label.appendChild(from);
+      }
+      options.appendChild(label);
+    }
+    menu.appendChild(search);
+    menu.appendChild(options);
+    if (inheritedCount > 0) {
+      const note = document.createElement("p");
+      note.className = "tag-note";
+      note.textContent = "tag ที่มาจากกลุ่มแก้ได้ที่กลุ่มเท่านั้น — เปลี่ยนที่หัวกลุ่ม หรือเมนูกลุ่มของกระดาน";
+      menu.appendChild(note);
+    }
+    menu.hidden = false;
+    search.addEventListener("input", () => {
+      const needle = search.value.trim().toLowerCase();
+      if (openTagPicker) openTagPicker.query = search.value;
+      for (const option of options.querySelectorAll(".tag-option")) {
+        const text = (option.querySelector(".opt-name")?.textContent || "").toLowerCase();
+        option.hidden = Boolean(needle) && !text.includes(needle);
+      }
+    });
+    if (query) {
+      const needle = query.trim().toLowerCase();
+      for (const option of options.querySelectorAll(".tag-option")) {
+        const text = (option.querySelector(".opt-name")?.textContent || "").toLowerCase();
+        option.hidden = Boolean(needle) && !text.includes(needle);
+      }
+    }
+    return search;
+  }
+
+  function activePickerState(kind, id, section) {
+    return Boolean(
+      openTagPicker &&
+        openTagPicker.kind === kind &&
+        openTagPicker.id === id &&
+        (openTagPicker.section || "") === (section || ""),
+    );
+  }
+
+  function syncTagPickers() {
+    const allowed = canEditTagsHere() && tagsLoaded;
+    for (const pick of boardsEl.querySelectorAll(".tag-pick")) {
+      const card = pick.closest(".card");
+      if (!card) continue;
+      const slug = card.dataset.slug;
+      const section = card.dataset.section || "";
+      pick.hidden = !allowed;
+      const trigger = pick.querySelector("button.card-tags");
+      const menu = pick.querySelector(".tag-menu");
+      const open = allowed && activePickerState("board", slug, section);
+      if (trigger) {
+        trigger.setAttribute("aria-expanded", open ? "true" : "false");
+        trigger.setAttribute("aria-label", "tag ของ " + cardTitle(slug));
+        const lbl = trigger.querySelector(".lbl");
+        if (lbl) {
+          const count = boardTagsOf(slug).length;
+          lbl.textContent = count ? "tag (" + count + ")" : "tag";
+        }
+      }
+      if (!menu) continue;
+      if (open) {
+        fillTagMenu(menu, { kind: "board", id: slug }, openTagPicker.query || "");
+      } else {
+        menu.hidden = true;
+        menu.replaceChildren();
+      }
+    }
+    for (const pick of boardsEl.querySelectorAll(".sect-tag-pick")) {
+      const trigger = pick.querySelector(".sect-tag-btn");
+      const menu = pick.querySelector(".sect-tag-menu");
+      if (!trigger || !menu) continue;
+      const groupId = trigger.dataset.group;
+      const section = trigger.dataset.section || "";
+      pick.hidden = !allowed;
+      const open = allowed && activePickerState("group", groupId, section);
+      trigger.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) {
+        fillTagMenu(menu, { kind: "group", id: groupId }, openTagPicker.query || "");
+      } else {
+        menu.hidden = true;
+        menu.replaceChildren();
+      }
+    }
+  }
+
+  function focusTagSearch(kind, id, section) {
+    let menu = null;
+    if (kind === "board") {
+      const card = boardsEl.querySelector(
+        '.board-section[data-group="' + safeId(section || "") + '"] .card[data-slug="' + safeId(id) + '"]',
+      ) || boardsEl.querySelector('.card[data-slug="' + safeId(id) + '"]');
+      menu = card && card.querySelector(".tag-menu");
+    } else {
+      const trigger = boardsEl.querySelector(
+        '.sect-tag-btn[data-group="' + safeId(id) + '"][data-section="' + safeId(section || "") + '"]',
+      );
+      menu = trigger && trigger.closest(".sect-tag-pick")?.querySelector(".tag-menu");
+    }
+    const search = menu && menu.querySelector(".tag-search");
+    if (search) {
+      try { search.focus({ preventScroll: true }); } catch (error) { search.focus(); }
+      const end = search.value.length;
+      try { search.setSelectionRange(end, end); } catch (error) { /* search inputs vary */ }
+    }
+  }
+
+  function openTagPickerFor(kind, id, section, focusSearch) {
+    hideMenus(false);
+    openTagPicker = { kind, id, section: section || "", query: "", focus: Boolean(focusSearch) };
+    syncTagPickers();
+    if (focusSearch) focusTagSearch(kind, id, section);
+  }
+
+  function restoreOpenTagPicker() {
+    if (!openTagPicker) return;
+    // layout() already rebuilt the open menu through syncTagPickers(); this
+    // only puts the caret back where the user left it
+    if (openTagPicker.focus) focusTagSearch(openTagPicker.kind, openTagPicker.id, openTagPicker.section);
+  }
+
+  function snapshotTagState() {
+    const boards = new Map();
+    for (const [slug, list] of boardTags) boards.set(slug, list.map((tag) => ({ ...tag })));
+    const groupTags = new Map();
+    for (const group of groups) groupTags.set(group.id, (group.tagDetails || []).map((tag) => ({ ...tag })));
+    return { boards, groupTags };
+  }
+
+  function restoreTagState(snapshot) {
+    boardTags.clear();
+    for (const [slug, list] of snapshot.boards) boardTags.set(slug, list.map((tag) => ({ ...tag })));
+    for (const group of groups) {
+      const list = snapshot.groupTags.get(group.id);
+      group.tagDetails = list ? list.map((tag) => ({ ...tag })) : [];
+    }
+  }
+
+  function applyBoardTagsFromApi(slug, list) {
+    if (!Array.isArray(list)) return;
+    boardTags.set(
+      slug,
+      list.map((tag) => ({
+        id: tag.id,
+        name: tag.name,
+        color: COLORS.includes(tag.color) ? tag.color : "slate",
+        source: tag.source === "group" ? "group" : "board",
+        sourceId: tag.sourceId || null,
+      })),
+    );
+  }
+
+  function applyGroupTagsEverywhere(groupId, list) {
+    const group = groupById(groupId);
+    const clean = (Array.isArray(list) ? list : []).map((tag) => ({
+      id: tag.id,
+      name: tag.name,
+      color: COLORS.includes(tag.color) ? tag.color : "slate",
+      source: "board",
+      sourceId: null,
+    }));
+    if (group) group.tagDetails = clean.map((tag) => ({ ...tag }));
+    for (const slug of prototypes.keys()) {
+      if (groupOf(slug) !== groupId) continue;
+      const own = boardTagsOf(slug).filter((tag) => tag.source !== "group");
+      boardTags.set(
+        slug,
+        own.concat(clean.map((tag) => ({ ...tag, source: "group", sourceId: groupId }))),
+      );
+    }
+  }
+
+  function renderTagViews() {
+    syncBarChrome();
+    layout();
+    applyFilter();
+  }
+
+  function tagUrl(scope, tagId) {
+    if (scope.kind === "group") {
+      const base = "/api/groups/" + encodeURIComponent(scope.id) + "/tags";
+      return tagId ? base + "/" + encodeURIComponent(tagId) : base;
+    }
+    const base = "/api/boards/" + encodeURIComponent(scope.id) + "/tags";
+    return tagId ? base + "/" + encodeURIComponent(tagId) : base;
+  }
+
+  /* One checkbox is one write. The view changes first, the request follows, and
+     a refusal puts the earlier map back and says why. */
+  function commitTagToggle(box) {
+    const menu = box.closest(".tag-menu");
+    if (!menu || tagBusy) {
+      if (tagBusy) box.checked = !box.checked;
+      return;
+    }
+    const scope = { kind: menu.dataset.kind === "group" ? "group" : "board", id: menu.dataset.id };
+    const tag = tagById(box.dataset.tagId);
+    if (!tag) return;
+    const on = box.checked;
+    const snapshot = snapshotTagState();
+    const had = scopeHasTag(scope, tag.id);
+    if (scope.kind === "group") {
+      const current = (groupById(scope.id)?.tagDetails || []).slice();
+      const next = on
+        ? current.some((entry) => entry.id === tag.id)
+          ? current
+          : current.concat([{ ...tag }])
+        : current.filter((entry) => entry.id !== tag.id);
+      applyGroupTagsEverywhere(scope.id, next);
+    } else if (on) {
+      upsertBoardTagLocal(scope.id, tag);
+    } else {
+      removeBoardTagLocal(scope.id, tag.id);
+    }
+    renderTagViews();
+    tagBusy = true;
+    box.disabled = true;
+    const request = on
+      ? apiJson("POST", tagUrl(scope), { tagId: tag.id })
+      : apiJson("DELETE", tagUrl(scope, tag.id));
+    request
+      .then(({ ok, status, data }) => {
+        if (!ok) throw new Error(String(status));
+        if (scope.kind === "group") applyGroupTagsEverywhere(scope.id, data.tags || []);
+        else applyBoardTagsFromApi(scope.id, data.tags || []);
+        renderTagViews();
+        toast(on ? "ติด tag “" + tag.name + "” แล้ว" : "เอา tag “" + tag.name + "” ออกแล้ว");
+      })
+      .catch((error) => {
+        restoreTagState(snapshot);
+        renderTagViews();
+        const status = Number(error && error.message) || 0;
+        toast(
+          status === 409
+            ? "tag นี้มาจากกลุ่ม — เปลี่ยนที่กลุ่มเท่านั้น"
+            : "บันทึก tag ไม่สำเร็จ — คืนค่าเดิมแล้ว",
+          "error",
+        );
+        if (scope.kind === "group") void had;
+      })
+      .finally(() => {
+        tagBusy = false;
+      });
+  }
+
+  /* --------------------------------------------------- drag between frames */
+  /* A drag carries a board and the frame it started in. By กลุ่ม the frame is
+     the target group; by Tag it is the source tag, which is what the swap needs.
+     Inherited tags are never draggable: the board does not own the link, so the
+     only honest answer is to refuse and point at the group. */
+  function clearDropTargets() {
+    for (const section of boardsEl.querySelectorAll(".board-section.drop-target, .board-section.drop-refused")) {
+      section.classList.remove("drop-target", "drop-refused");
+    }
+    for (const card of boardsEl.querySelectorAll(".card.dragging")) card.classList.remove("dragging");
+  }
+
+  function dragFrame(event) {
+    return event.target.closest ? event.target.closest(".board-section") : null;
+  }
+
+  function frameTagOf(section) {
+    return section && section.dataset.sectionKind === "tag" ? section.dataset.tag || "" : "";
+  }
+
+  function canDropOnFrame(section) {
+    if (!dragState || !section) return false;
+    if (groupBy === "group") {
+      if (section.dataset.sectionKind === "tag") return false;
+      return (section.dataset.group || "") !== (dragState.frameKey || "");
+    }
+    if (groupBy === "tag") {
+      if (section.dataset.sectionKind !== "tag") return false;
+      return (section.dataset.group || "") !== (dragState.frameKey || "");
+    }
+    return false;
+  }
+
+  function dragRefusalText(inherited) {
+    if (!inherited) return "ย้าย tag ไม่ได้ — เปลี่ยนที่กลุ่มของกระดานแทน";
+    return "tag “" + inherited.name + "” มาจากกลุ่ม " + groupNameOf(inherited.sourceId) + " — เปลี่ยนที่กลุ่มเท่านั้น";
+  }
+
+  // A drop from a tag frame whose link belongs to the group can only be
+  // refused; the section still highlights, in the refusal colour, so the
+  // reason arrives on drop instead of the drag silently doing nothing.
+  function dragWouldRefuse() {
+    return Boolean(
+      dragState && groupBy === "tag" && dragState.tagId && inheritedTagOf(dragState.slug, dragState.tagId),
+    );
+  }
+
+  /* Move one board between groups. Membership is optimistic; the meta answer
+     brings the effective tags, because a new group may add inherited ones. */
+  function dropOnGroupFrame(slug, sectionKey) {
+    const nextId = sectionKey === NONE_KEY ? "" : sectionKey;
+    const before = groupOf(slug);
+    if ((before || "") === nextId) return;
+    const title = cardTitle(slug);
+    if (nextId) membership.set(slug, [nextId]);
+    else membership.delete(slug);
+    layout();
+    applyFilter();
+    apiJson("PATCH", "/api/boards/" + encodeURIComponent(slug) + "/meta", { groupId: nextId || null })
+      .then(({ ok, status, data }) => {
+        if (!ok) throw new Error(String(status));
+        if (Array.isArray(data.tagDetails)) applyBoardTagsFromApi(slug, data.tagDetails);
+        paintTagChips();
+        const group = nextId ? groupById(nextId) : null;
+        toast(group ? "ย้าย “" + title + "” ไป " + group.name + " แล้ว" : "ย้าย “" + title + "” ไปไม่มีกลุ่มแล้ว");
+      })
+      .catch((error) => {
+        if (before) membership.set(slug, [before]);
+        else membership.delete(slug);
+        layout();
+        applyFilter();
+        const status = Number(error && error.message) || 0;
+        toast(status === 404 ? "ไม่พบกลุ่มนี้แล้ว — คืนกระดานที่เดิม" : "ย้ายกลุ่มไม่สำเร็จ — คืนค่าเดิมแล้ว", "error");
+      });
+  }
+
+  /* Move one tag link for a board. An empty source is the drag that started in
+     ไม่มี tag (add), and an empty target means remove. Everything else is a
+     swap that leaves the board's other tags alone. */
+  function dropOnTagFrame(slug, fromTagId, toTagId) {
+    if (fromTagId === toTagId) return;
+    const inheritedSource = fromTagId ? inheritedTagOf(slug, fromTagId) : null;
+    if (inheritedSource) {
+      toast(dragRefusalText(inheritedSource), "error");
+      return;
+    }
+    const tag = toTagId ? tagById(toTagId) : null;
+    if (!tag && toTagId) return;
+    const snapshot = snapshotTagState();
+    if (fromTagId && toTagId) replaceBoardTagLocal(slug, fromTagId, tag);
+    else if (toTagId) upsertBoardTagLocal(slug, tag);
+    else removeBoardTagLocal(slug, fromTagId);
+    layout();
+    applyFilter();
+    const request = !toTagId
+      ? apiJson("DELETE", "/api/boards/" + encodeURIComponent(slug) + "/tags/" + encodeURIComponent(fromTagId))
+      : !fromTagId
+        ? apiJson("POST", "/api/boards/" + encodeURIComponent(slug) + "/tags", { tagId: toTagId })
+        : apiJson("POST", "/api/boards/" + encodeURIComponent(slug) + "/tags/swap", { from: fromTagId, to: toTagId });
+    request
+      .then(({ ok, status, data }) => {
+        if (!ok) throw new Error(String(status));
+        if (Array.isArray(data.tags)) applyBoardTagsFromApi(slug, data.tags);
+        paintTagChips();
+        toast(
+          !toTagId
+            ? "เอา tag ออกจาก “" + cardTitle(slug) + "” แล้ว"
+            : !fromTagId
+              ? "ติด tag “" + tag.name + "” แล้ว"
+              : "เปลี่ยน tag เป็น “" + tag.name + "” แล้ว",
+        );
+      })
+      .catch((error) => {
+        restoreTagState(snapshot);
+        layout();
+        applyFilter();
+        const status = Number(error && error.message) || 0;
+        toast(
+          status === 409
+            ? dragRefusalText(inheritedTagOf(slug, fromTagId))
+            : "บันทึก tag ไม่สำเร็จ — คืนค่าเดิมแล้ว",
+          "error",
+        );
+      });
+  }
+
+  boardsEl.addEventListener("dragstart", (event) => {
+    const card = event.target.closest && event.target.closest(".card");
+    if (!card || !canEditTagsHere() || groupBy === "none") return;
+    const section = card.closest(".board-section");
+    if (!section) return;
+    dragState = {
+      slug: card.dataset.slug,
+      frameKey: section.dataset.group || "",
+      tagId: frameTagOf(section),
+    };
+    card.classList.add("dragging");
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = "move";
+      try { event.dataTransfer.setData("text/plain", dragState.slug); } catch (error) { /* old browsers */ }
+    }
+  });
+
+  boardsEl.addEventListener("dragover", (event) => {
+    if (!dragState) return;
+    const section = dragFrame(event);
+    if (!section || !canDropOnFrame(section)) {
+      clearDropTargets();
+      return;
+    }
+    // preventDefault is what makes the section a drop zone at all
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    if (!section.classList.contains("drop-target")) {
+      clearDropTargets();
+      if (dragState) {
+        const source = boardsEl.querySelector('.card[data-slug="' + safeId(dragState.slug) + '"].dragging');
+        if (source) source.classList.add("dragging");
+      }
+      section.classList.add("drop-target");
+      if (dragWouldRefuse()) section.classList.add("drop-refused");
+    }
+  });
+
+  boardsEl.addEventListener("dragleave", (event) => {
+    const section = dragFrame(event);
+    if (!section) return;
+    const next = event.relatedTarget;
+    if (next && section.contains(next)) return;
+    section.classList.remove("drop-target");
+  });
+
+  boardsEl.addEventListener("drop", (event) => {
+    if (!dragState) return;
+    const section = dragFrame(event);
+    if (!section || !canDropOnFrame(section)) return;
+    event.preventDefault();
+    const state = dragState;
+    const refused = dragWouldRefuse();
+    dragState = null;
+    clearDropTargets();
+    if (refused) {
+      toast(dragRefusalText(inheritedTagOf(state.slug, state.tagId)), "error");
+      return;
+    }
+    if (groupBy === "group") dropOnGroupFrame(state.slug, section.dataset.group || "");
+    else if (groupBy === "tag") dropOnTagFrame(state.slug, state.tagId, frameTagOf(section));
+  });
+
+  boardsEl.addEventListener("dragend", () => {
+    dragState = null;
+    clearDropTargets();
+  });
+
   /* Choosing a row is the board's whole membership: one PATCH with groupId
-     (null for ไม่มีหมวด), the popover closes at once, and the card moves to its
+     (null for ไม่มีกลุ่ม), the popover closes at once, and the card moves to its
      new section. A failed write puts the membership back and says so. */
   function commitGroup(slug, nextId, message) {
     const before = groupOf(slug);
@@ -2743,7 +3881,7 @@ ${roomModals}
       .then(({ ok, status }) => {
         if (!ok) throw new Error(String(status));
         const group = nextId ? groupById(nextId) : null;
-        toast(message || (group ? "ตั้งหมวดของ “" + title + "” เป็น " + group.name : "ย้าย “" + title + "” ไปไม่มีหมวดหมู่แล้ว"));
+        toast(message || (group ? "ตั้งกลุ่มของ “" + title + "” เป็น " + group.name : "ย้าย “" + title + "” ไปไม่มีกลุ่มแล้ว"));
       })
       .catch((error) => {
         // put back what the server still holds, then re-render from it
@@ -2754,22 +3892,24 @@ ${roomModals}
         const status = Number(error && error.message) || 0;
         toast(
           status === 404
-            ? "ไม่พบหมวดหรือกระดานนี้แล้ว — ยังไม่ได้บันทึก"
-            : "บันทึกหมวดไม่สำเร็จ (เซิร์ฟเวอร์ไม่รับค่า)",
+            ? "ไม่พบกลุ่มหรือกระดานนี้แล้ว — ยังไม่ได้บันทึก"
+            : "บันทึกกลุ่มไม่สำเร็จ (เซิร์ฟเวอร์ไม่รับค่า)",
           "error",
         );
       });
   }
 
   /* ---------------------------------------------------------------- layout */
-  // Cards are laid out into one section per group plus a final "ไม่มีหมวดหมู่"
+  // Cards are laid out into one section per group plus a final "ไม่มีกลุ่ม"
   // section. A board is filed under exactly one group, so it appears in exactly
   // one section (or under __none__). The master nodes stay detached.
   function layout() {
     const slugs = [...prototypes.keys()];
-    /* no groups (backend without the API, or none created yet): keep the
+    const groupFrames = groupBy === "group" && groups.length > 0;
+    const tagFrames = groupBy === "tag" && tagsLoaded;
+    /* no frames (flat view, no groups, or the groups API is down): keep the
        original flat grid and its id, so the page looks untouched */
-    if (!groups.length) {
+    if (!groupFrames && !tagFrames) {
       const flat = document.createElement("div");
       flat.className = "grid";
       flat.id = "grid";
@@ -2785,83 +3925,166 @@ ${roomModals}
       boardsEl.replaceChildren(box);
       box.replaceChildren(flat);
       syncMenus();
+      syncTagPickers();
+      paintTagChips();
       renderChips();
+      renderTagFilterChips();
       restoreOpenMenu();
+      restoreOpenTagPicker();
       restoreOpenRoomPick();
       return;
     }
-    const keys = groups.map((group) => group.id).concat([NONE_KEY]);
-    const buckets = new Map();
-    for (const key of keys) buckets.set(key, []);
-    for (const slug of slugs) {
-      const own = groupOf(slug);
-      // a stale id (the group vanished behind this page's back) reads as none
-      if (own && buckets.has(own)) buckets.get(own).push(slug);
-      else buckets.get(NONE_KEY).push(slug);
-    }
     const frag = document.createDocumentFragment();
-    for (const key of keys) {
-      const group = groupById(key);
-      const section = document.createElement("section");
-      section.className = "board-section";
-      section.dataset.testid = "group-section";
-      section.dataset.group = key;
-      const label = group ? group.name : "ไม่มีหมวดหมู่";
-      section.dataset.name = label;
-      const head = document.createElement("div");
-      head.className = "sect-head";
-      head.appendChild(dotFor(group ? group.color : "slate"));
-      const name = document.createElement("h2");
-      name.className = "sect-name";
-      name.textContent = label;
-      head.appendChild(name);
-      const total = document.createElement("span");
-      total.className = "sect-count";
-      total.textContent = String(buckets.get(key).length);
-      head.appendChild(total);
-      if (group) {
-        const rename = document.createElement("button");
-        rename.className = "sect-btn";
-        rename.type = "button";
-        rename.dataset.act = "group-rename";
-        rename.dataset.group = group.id;
-        rename.textContent = "แก้ชื่อ";
-        rename.setAttribute("aria-label", "แก้ชื่อหมวด " + group.name);
-        head.appendChild(rename);
-        // a member works with the room's groups but does not delete them
-        if (mayDeleteHere()) {
-          const del = document.createElement("button");
-          del.className = "sect-btn danger";
-          del.type = "button";
-          del.dataset.act = "group-del";
-          del.dataset.group = group.id;
-          del.textContent = "ลบ";
-          del.setAttribute("aria-label", "ลบหมวด " + group.name);
-          head.appendChild(del);
+    if (groupFrames) {
+      const keys = groups.map((group) => group.id).concat([NONE_KEY]);
+      const buckets = new Map();
+      for (const key of keys) buckets.set(key, []);
+      for (const slug of slugs) {
+        const own = groupOf(slug);
+        // a stale id (the group vanished behind this page's back) reads as none
+        if (own && buckets.has(own)) buckets.get(own).push(slug);
+        else buckets.get(NONE_KEY).push(slug);
+      }
+      for (const key of keys) {
+        const group = groupById(key);
+        const section = document.createElement("section");
+        section.className = "board-section";
+        section.dataset.group = key;
+        section.dataset.sectionKind = "group";
+        const label = group ? group.name : "ไม่มีกลุ่ม";
+        section.dataset.name = label;
+        const head = document.createElement("div");
+        head.className = "sect-head";
+        head.appendChild(dotFor(group ? group.color : "slate"));
+        const name = document.createElement("h2");
+        name.className = "sect-name";
+        name.textContent = label;
+        head.appendChild(name);
+        const total = document.createElement("span");
+        total.className = "sect-count";
+        total.textContent = String(buckets.get(key).length);
+        head.appendChild(total);
+        if (group) {
+          head.appendChild(groupTagHead(group, key));
+          const rename = document.createElement("button");
+          rename.className = "sect-btn";
+          rename.type = "button";
+          rename.dataset.act = "group-rename";
+          rename.dataset.group = group.id;
+          rename.textContent = "แก้ชื่อ";
+          rename.setAttribute("aria-label", "แก้ชื่อกลุ่ม " + group.name);
+          head.appendChild(rename);
+          // a member works with the room's groups but does not delete them
+          if (mayDeleteHere()) {
+            const del = document.createElement("button");
+            del.className = "sect-btn danger";
+            del.type = "button";
+            del.dataset.act = "group-del";
+            del.dataset.group = group.id;
+            del.textContent = "ลบ";
+            del.setAttribute("aria-label", "ลบกลุ่ม " + group.name);
+            head.appendChild(del);
+          }
+        }
+        const toggle = document.createElement("button");
+        toggle.className = "sect-toggle";
+        toggle.type = "button";
+        toggle.dataset.act = "section-toggle";
+        toggle.dataset.group = key;
+        toggle.setAttribute("aria-expanded", "true");
+        toggle.title = "หุบกลุ่มนี้";
+        toggle.setAttribute("aria-label", "หุบกลุ่ม " + label);
+        toggle.innerHTML = ICONS.chevron;
+        head.prepend(toggle);
+        section.appendChild(head);
+        const gridBox = document.createElement("div");
+        gridBox.className = "grid";
+        gridBox.id = "grid-" + key;
+        toggle.setAttribute("aria-controls", gridBox.id);
+        for (const slug of buckets.get(key)) {
+          const card = cardCopy(slug, key);
+          if (card) gridBox.appendChild(card);
+        }
+        section.appendChild(gridBox);
+        applyCollapsed(section);
+        frag.appendChild(section);
+      }
+    } else {
+      /* ดูตาม Tag: one frame per tag the room has, plus ไม่มี tag. A board with
+         several effective tags appears in each of those frames on purpose. */
+      const keys = tags.map((tag) => "tag:" + tag.id);
+      const buckets = new Map();
+      for (const key of keys) buckets.set(key, []);
+      const noTagBoards = [];
+      for (const slug of slugs) {
+        const ids = [...new Set(boardTagsOf(slug).map((tag) => tag.id))].filter((id) => tagById(id));
+        if (!ids.length) {
+          noTagBoards.push(slug);
+          continue;
+        }
+        for (const id of ids) {
+          const key = "tag:" + id;
+          if (buckets.has(key)) buckets.get(key).push(slug);
         }
       }
-      const toggle = document.createElement("button");
-      toggle.className = "sect-toggle";
-      toggle.type = "button";
-      toggle.dataset.act = "section-toggle";
-      toggle.dataset.group = key;
-      toggle.setAttribute("aria-expanded", "true");
-      toggle.title = "หุบหมวดนี้";
-      toggle.setAttribute("aria-label", "หุบหมวด " + label);
-      toggle.innerHTML = ICONS.chevron;
-      head.prepend(toggle);
-      section.appendChild(head);
-      const gridBox = document.createElement("div");
-      gridBox.className = "grid";
-      gridBox.id = "grid-" + key;
-      toggle.setAttribute("aria-controls", gridBox.id);
-      for (const slug of buckets.get(key)) {
-        const card = cardCopy(slug, key);
-        if (card) gridBox.appendChild(card);
+      const sections = tags.map((tag) => ({
+        key: "tag:" + tag.id,
+        tag,
+        label: tag.name,
+        color: tag.color,
+        boards: buckets.get("tag:" + tag.id) || [],
+      }));
+      sections.push({ key: "__notag__", tag: null, label: "ไม่มี tag", color: "slate", boards: noTagBoards });
+      for (const item of sections) {
+        const section = document.createElement("section");
+        section.className = "board-section";
+        section.dataset.group = item.key;
+        section.dataset.sectionKind = "tag";
+        section.dataset.name = item.label;
+        if (item.tag) {
+          section.dataset.tag = item.tag.id;
+          section.dataset.tagColor = item.tag.color;
+        }
+        const head = document.createElement("div");
+        head.className = "sect-head";
+        const swatch = document.createElement("span");
+        swatch.className = "tag-sect-swatch";
+        swatch.dataset.color = item.color;
+        swatch.style.setProperty("--tag", "var(--g-" + item.color + ")");
+        swatch.setAttribute("aria-hidden", "true");
+        head.appendChild(swatch);
+        const name = document.createElement("h2");
+        name.className = "sect-name";
+        name.textContent = item.label;
+        head.appendChild(name);
+        const total = document.createElement("span");
+        total.className = "sect-count";
+        total.textContent = String(item.boards.length);
+        head.appendChild(total);
+        const toggle = document.createElement("button");
+        toggle.className = "sect-toggle";
+        toggle.type = "button";
+        toggle.dataset.act = "section-toggle";
+        toggle.dataset.group = item.key;
+        toggle.setAttribute("aria-expanded", "true");
+        toggle.title = "หุบกรอบนี้";
+        toggle.setAttribute("aria-label", "หุบกรอบ " + item.label);
+        toggle.innerHTML = ICONS.chevron;
+        head.prepend(toggle);
+        section.appendChild(head);
+        const gridBox = document.createElement("div");
+        gridBox.className = "grid";
+        gridBox.id = "grid-" + item.key.replace(/[^A-Za-z0-9_-]/g, "_");
+        toggle.setAttribute("aria-controls", gridBox.id);
+        for (const slug of item.boards) {
+          const card = cardCopy(slug, item.key);
+          if (card && item.tag) card.dataset.fromTag = item.tag.id;
+          if (card) gridBox.appendChild(card);
+        }
+        section.appendChild(gridBox);
+        applyCollapsed(section);
+        frag.appendChild(section);
       }
-      section.appendChild(gridBox);
-      applyCollapsed(section);
-      frag.appendChild(section);
     }
     let box = document.getElementById("sections");
     if (!box) {
@@ -2871,13 +4094,53 @@ ${roomModals}
     boardsEl.replaceChildren(box);
     box.replaceChildren(frag);
     syncMenus();
+    syncTagPickers();
+    paintTagChips();
     renderChips();
+    renderTagFilterChips();
     restoreOpenMenu();
+    restoreOpenTagPicker();
     restoreOpenRoomPick();
   }
 
+  /* A group header carries the group's own tags and (for people with rights)
+     the popover that edits them. The chips are the same shape cards use, so a
+     group tag and an inherited chip read as the same object. */
+  function groupTagHead(group, sectionKey) {
+    const wrap = document.createElement("div");
+    wrap.className = "sect-tags";
+    const chipBox = document.createElement("div");
+    chipBox.className = "tag-chips";
+    fillTagChips(chipBox, Array.isArray(group.tagDetails) ? group.tagDetails : [], 0);
+    wrap.appendChild(chipBox);
+    if (canEditTagsHere()) {
+      const pick = document.createElement("div");
+      pick.className = "sect-tag-pick";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "sect-tag-btn";
+      btn.dataset.act = "group-tags";
+      btn.dataset.group = group.id;
+      btn.dataset.section = sectionKey;
+      btn.setAttribute("aria-haspopup", "true");
+      btn.setAttribute("aria-expanded", "false");
+      btn.setAttribute("aria-label", "tag ของกลุ่ม " + group.name);
+      btn.textContent = "+ tag";
+      const menu = document.createElement("div");
+      menu.className = "tag-menu sect-tag-menu";
+      menu.dataset.kind = "group";
+      menu.dataset.id = group.id;
+      menu.dataset.section = sectionKey;
+      menu.hidden = true;
+      pick.appendChild(btn);
+      pick.appendChild(menu);
+      wrap.appendChild(pick);
+    }
+    return wrap;
+  }
+
   function renderChips() {
-    // zero groups: the bar keeps only the "+ หมวดใหม่" chip, so there is no
+    // zero groups: the bar keeps only the "+ กลุ่มใหม่" chip, so there is no
     // "ทั้งหมด" row to show and nothing to filter by
     if (!groups.length) {
       groupChips.replaceChildren();
@@ -2914,6 +4177,53 @@ ${roomModals}
     groupChips.replaceChildren(frag);
   }
 
+  function effectiveTagCount(tagId) {
+    let n = 0;
+    for (const slug of prototypes.keys()) if (hasTag(slug, tagId)) n += 1;
+    return n;
+  }
+
+  function renderTagFilterChips() {
+    if (!tags.length) {
+      tagbar.hidden = true;
+      tagChipsEl.replaceChildren();
+      return;
+    }
+    tagbar.hidden = false;
+    const frag = document.createDocumentFragment();
+    const all = document.createElement("button");
+    all.className = "tag-filter-chip";
+    all.type = "button";
+    all.dataset.tag = "all";
+    all.setAttribute("aria-pressed", activeTag === "all" ? "true" : "false");
+    all.textContent = "ทั้งหมด ";
+    const total = document.createElement("span");
+    total.className = "n";
+    total.textContent = String(prototypes.size);
+    all.appendChild(total);
+    frag.appendChild(all);
+    for (const tag of tags) {
+      const chip = document.createElement("button");
+      chip.className = "tag-filter-chip";
+      chip.type = "button";
+      chip.dataset.tag = tag.id;
+      chip.setAttribute("aria-pressed", activeTag === tag.id ? "true" : "false");
+      const dot = document.createElement("span");
+      dot.className = "tag-dot";
+      dot.dataset.color = tag.color;
+      dot.style.setProperty("--tag", "var(--g-" + tag.color + ")");
+      dot.setAttribute("aria-hidden", "true");
+      chip.appendChild(dot);
+      chip.appendChild(document.createTextNode(tag.name + " "));
+      const n = document.createElement("span");
+      n.className = "n";
+      n.textContent = String(effectiveTagCount(tag.id));
+      chip.appendChild(n);
+      frag.appendChild(chip);
+    }
+    tagChipsEl.replaceChildren(frag);
+  }
+
   /* ---------------------------------------------------------------- filter */
   function applyFilter() {
     const needle = q.value.trim().toLowerCase();
@@ -2924,9 +4234,12 @@ ${roomModals}
     for (const card of cards()) {
       const slug = card.dataset.slug;
       const hit = !needle || (searchText.get(slug) || "").includes(needle);
-      // a chip narrows to that group's own section
-      const inChip = activeGroup === "all" || (card.dataset.section || "") === activeGroup;
-      card.hidden = !hit || !inChip;
+      // chips filter by the board's membership, not by the frame it is drawn
+      // in: in tag mode the same board can sit in several frames
+      const inChip = activeGroup === "all" || groupOf(slug) === activeGroup;
+      const inTag = activeTag === "all" || hasTag(slug, activeTag);
+      const inType = activeType === "all" || (card.dataset.type || "excalidraw") === activeType;
+      card.hidden = !hit || !inChip || !inTag || !inType;
       if (!card.hidden) shown.add(slug);
     }
     for (const section of boardsEl.querySelectorAll(".board-section")) {
@@ -2941,7 +4254,7 @@ ${roomModals}
       const total = section.querySelector(".sect-count");
       if (total) total.textContent = String(visible);
     }
-    const scoped = Boolean(needle) || activeGroup !== "all";
+    const scoped = Boolean(needle) || activeGroup !== "all" || activeTag !== "all" || activeType !== "all";
     count.textContent = scoped
       ? shown.size + " จาก " + prototypes.size
       : prototypes.size + " กระดาน";
@@ -3148,7 +4461,7 @@ ${roomModals}
       del.setAttribute("aria-label", "ลบ " + name);
     }
     const pick = card.querySelector("button.card-group");
-    if (pick) pick.setAttribute("aria-label", "หมวดของ " + name);
+    if (pick) pick.setAttribute("aria-label", "กลุ่มของ " + name);
     const download = card.querySelector(".actions a[download]");
     if (download) download.setAttribute("aria-label", "ดาวน์โหลด " + name);
   }
@@ -3298,32 +4611,67 @@ ${roomModals}
     const folded = barFoldedState;
     document.documentElement.setAttribute("data-bar", folded ? "folded" : "open");
     if (headerEl) headerEl.dataset.bar = folded ? "folded" : "open";
+    const hasGroups = groups.length > 0;
+    const hasTags = tags.length > 0;
+    const hasBarContent = hasGroups || hasTags;
     if (barToggle) {
-      if (groupsSettled) barToggle.hidden = groups.length === 0;
+      if (groupsSettled && tagsSettled) barToggle.hidden = !hasBarContent;
       barToggle.setAttribute("aria-expanded", folded ? "false" : "true");
-      barToggle.title = folded ? "ขยายหมวดหมู่" : "ย่อหมวดหมู่";
+      barToggle.title = folded ? "ขยายตัวกรอง" : "ย่อตัวกรอง";
       barToggle.setAttribute("aria-label", barToggle.title);
       // a filter that is still on while its chips are hidden needs a hint dot
-      if (folded && activeGroup !== "all") barToggle.dataset.filter = "1";
+      const filtering = activeGroup !== "all" || activeTag !== "all";
+      if (folded && filtering) barToggle.dataset.filter = "1";
       else delete barToggle.dataset.filter;
     }
-    const filtered = folded && activeGroup !== "all" ? groupById(activeGroup) : null;
+    const filteredGroup = activeGroup !== "all" ? groupById(activeGroup) : null;
+    const filteredTag = activeTag !== "all" ? tagById(activeTag) : null;
     if (barSummary) {
       const label = barSummary.querySelector(".txt");
-      if (label) label.textContent = filtered ? "กรอง: " + filtered.name : "";
-      barSummary.hidden = !filtered;
+      const parts = [];
+      if (filteredGroup) parts.push(filteredGroup.name);
+      if (filteredTag) parts.push(filteredTag.name);
+      if (label) label.textContent = parts.length ? "กรอง: " + parts.join(" · ") : "";
+      barSummary.hidden = parts.length === 0;
     }
     // the bar now folds by collapsing its grid row, so it keeps its DOM: only
-    // "no groups at all" still removes it. inert keeps the chips out of the tab
-    // order and the a11y tree from the first frame of the close.
-    // An empty-but-loaded catalogue keeps the bar for its one child, the
-    // "+ หมวดใหม่" chip that creates the first group.
-    const hasGroups = groups.length > 0;
-    groupbar.hidden = !groupsLoaded;
+    // "nothing to filter at all" still removes it. inert keeps the chips out
+    // of the tab order and the a11y tree from the first frame of the close.
+    groupbar.hidden = !groupsLoaded && !tagsLoaded;
     groupChips.hidden = !hasGroups;
-    if (groupsLoaded && !hasGroups) document.documentElement.setAttribute("data-bar-empty", "1");
-    else document.documentElement.removeAttribute("data-bar-empty");
-    if (groupWrap) groupWrap.inert = folded && hasGroups;
+    if (tagbar) tagbar.hidden = !hasTags;
+    if (tagManage) tagManage.hidden = !canEditTagsHere();
+    updateGroupByButtons();
+    if ((groupsLoaded || tagsLoaded) && !hasBarContent) {
+      document.documentElement.setAttribute("data-bar-empty", "1");
+    } else {
+      document.documentElement.removeAttribute("data-bar-empty");
+    }
+    if (groupWrap) groupWrap.inert = folded && hasBarContent;
+  }
+
+  function updateGroupByButtons() {
+    if (!groupby) return;
+    for (const button of groupby.querySelectorAll("[data-groupby]")) {
+      const on = button.dataset.groupby === groupBy;
+      button.setAttribute("aria-checked", on ? "true" : "false");
+      button.tabIndex = on ? 0 : -1;
+    }
+  }
+
+  function setGroupBy(next, remember) {
+    if (next !== "group" && next !== "tag" && next !== "none") return;
+    groupBy = next;
+    if (remember) {
+      try {
+        localStorage.setItem(GROUPBY_KEY + ":" + currentRoom, next);
+      } catch (error) {
+        /* private mode: the choice still applies to this page */
+      }
+    }
+    syncBarChrome();
+    layout();
+    applyFilter();
   }
 
   function setBar(folded, remember) {
@@ -3371,10 +4719,22 @@ ${roomModals}
   }
 
   function groupErrorText(status) {
-    if (status === 409) return "มีชื่อหมวดนี้อยู่แล้ว";
-    if (status === 400) return "ชื่อหมวดไม่ถูกต้อง — ต้องไม่ว่างและไม่ยาวเกิน 60 ตัวอักษร";
-    if (status === 404) return "ไม่พบหมวดนี้แล้ว อาจถูกลบจากที่อื่น";
-    return "บันทึกหมวดไม่สำเร็จ";
+    if (status === 409) return "มีชื่อกลุ่มนี้อยู่แล้ว";
+    if (status === 400) return "ชื่อกลุ่มไม่ถูกต้อง — ต้องไม่ว่างและไม่ยาวเกิน 60 ตัวอักษร";
+    if (status === 404) return "ไม่พบกลุ่มนี้แล้ว อาจถูกลบจากที่อื่น";
+    return "บันทึกกลุ่มไม่สำเร็จ";
+  }
+
+  function normalizeTag(raw) {
+    if (!raw || typeof raw.id !== "string" || !raw.id) return null;
+    return {
+      id: raw.id,
+      name: String(raw.name || "").trim() || raw.id,
+      color: COLORS.includes(raw.color) ? raw.color : "slate",
+      order: Number.isFinite(raw.order) ? raw.order : 0,
+      boardCount: Number.isFinite(raw.boardCount) ? raw.boardCount : 0,
+      groupCount: Number.isFinite(raw.groupCount) ? raw.groupCount : 0,
+    };
   }
 
   function normalizeGroup(raw) {
@@ -3384,6 +4744,7 @@ ${roomModals}
       name: String(raw.name || "").trim() || raw.id,
       color: COLORS.includes(raw.color) ? raw.color : "slate",
       count: Number.isFinite(raw.count) ? raw.count : 0,
+      tagDetails: (Array.isArray(raw.tagDetails) ? raw.tagDetails : []).map(normalizeTag).filter(Boolean),
     };
   }
 
@@ -3410,6 +4771,42 @@ ${roomModals}
         groupsLoaded = false;
         showBanner(GROUPS_DOWN_TEXT);
         console.warn("boot: /api/groups failed", error);
+        syncBarChrome();
+        return false;
+      });
+  }
+
+  /* The room's tag vocabulary, with how many boards and groups use each one.
+     /api/rooms/<id>/tags is readable by anyone who can see the room; writing is
+     checked per request by the server. */
+  function loadTags() {
+    if (!currentRoom) {
+      tagsSettled = true;
+      syncBarChrome();
+      return Promise.resolve(false);
+    }
+    return fetch("/api/rooms/" + encodeURIComponent(currentRoom) + "/tags")
+      .then((res) => {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      })
+      .then((data) => {
+        if (!data || !Array.isArray(data.tags)) throw new Error("bad /api/rooms/:id/tags answer");
+        tags = data.tags.map(normalizeTag).filter(Boolean);
+        if (activeTag !== "all" && !tagById(activeTag)) activeTag = "all";
+        tagsLoaded = true;
+        tagsSettled = true;
+        syncBarChrome();
+        layout();
+        applyFilter();
+        return true;
+      })
+      .catch((error) => {
+        tagsSettled = true;
+        // a server-rendered vocabulary still labels chips and filters the view
+        tagsLoaded = tags.length > 0;
+        if (activeTag !== "all" && !tagById(activeTag)) activeTag = "all";
+        console.warn("boot: /api/rooms/:id/tags failed", error);
         syncBarChrome();
         return false;
       });
@@ -3463,6 +4860,44 @@ ${roomModals}
     });
   }
 
+  /* ดูตาม is a separate switch from card/list/bento: it changes how the same
+     filtered set is filed, not what is in it. A radio group gets the native
+     arrow keys because the three choices are one choice. */
+  groupby.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-groupby]");
+    if (!button || !groupby.contains(button)) return;
+    setGroupBy(button.dataset.groupby, true);
+  });
+
+  groupby.addEventListener("keydown", (event) => {
+    const button = event.target.closest("[data-groupby]");
+    if (!button) return;
+    const order = ["group", "tag", "none"];
+    let at = order.indexOf(button.dataset.groupby);
+    if (at < 0) at = 0;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") at = (at + 1) % order.length;
+    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") at = (at + order.length - 1) % order.length;
+    else if (event.key === "Home") at = 0;
+    else if (event.key === "End") at = order.length - 1;
+    else return;
+    event.preventDefault();
+    setGroupBy(order[at], true);
+    const next = groupby.querySelector('[data-groupby="' + order[at] + '"]');
+    if (next) next.focus();
+  });
+
+  tagChipsEl.addEventListener("click", (event) => {
+    const chip = event.target.closest(".tag-filter-chip");
+    if (!chip || !tagChipsEl.contains(chip)) return;
+    const next = chip.dataset.tag;
+    activeTag = next === "all" || tagById(next) ? next : "all";
+    layout();
+    applyFilter();
+    syncBarChrome();
+  });
+
+  tagManage.addEventListener("click", () => openTagManager(tagManage));
+
   groupChips.addEventListener("click", (event) => {
     const chip = event.target.closest(".chip");
     if (!chip || !groupChips.contains(chip)) return;
@@ -3470,6 +4905,18 @@ ${roomModals}
     activeGroup = next === "all" || groupById(next) ? next : "all";
     for (const other of groupChips.querySelectorAll(".chip")) {
       other.setAttribute("aria-pressed", other.dataset.group === activeGroup ? "true" : "false");
+    }
+    applyFilter();
+  });
+
+  const typeFilter = document.getElementById("type-filter");
+  typeFilter.addEventListener("click", (event) => {
+    const button = event.target.closest(".type-btn");
+    if (!button) return;
+    const next = button.dataset.type;
+    activeType = next === "excalidraw" || next === "drawdb" ? next : "all";
+    for (const other of typeFilter.querySelectorAll(".type-btn")) {
+      other.setAttribute("aria-pressed", other.dataset.type === activeType ? "true" : "false");
     }
     applyFilter();
   });
@@ -3506,13 +4953,13 @@ ${roomModals}
     groupEditId = group ? group.id : null;
     groupAssignSlug = group ? null : assignSlug || null;
     groupBusy = false;
-    groupTitle.textContent = group ? "แก้ชื่อหมวด" : "หมวดใหม่";
+    groupTitle.textContent = group ? "แก้ชื่อกลุ่ม" : "กลุ่มใหม่";
     groupSub.textContent = group
-      ? "เปลี่ยนชื่อหรือสีของหมวดนี้ — กระดานข้างในไม่ถูกย้าย"
+      ? "เปลี่ยนชื่อหรือสีของกลุ่มนี้ — กระดานข้างในไม่ถูกย้าย"
       : groupAssignSlug
-        ? "ตั้งชื่อหมวดแรก — กระดาน “" + cardTitle(groupAssignSlug) + "” จะถูกใส่ในหมวดนี้"
-        : "ตั้งชื่อหมวดเพื่อจัดกลุ่มกระดานในหน้ารวมนี้";
-    groupSave.textContent = group ? "บันทึกการแก้ไข" : "สร้างหมวด";
+        ? "ตั้งชื่อกลุ่มแรก — กระดาน “" + cardTitle(groupAssignSlug) + "” จะถูกใส่ในกลุ่มนี้"
+        : "ตั้งชื่อกลุ่มเพื่อจัดกระดานในหน้ารวมนี้";
+    groupSave.textContent = group ? "บันทึกการแก้ไข" : "สร้างกลุ่ม";
     groupNote.hidden = true;
     groupNote.textContent = "";
     groupName.value = group ? group.name : "";
@@ -3550,7 +4997,7 @@ ${roomModals}
     if (groupBusy) return;
     const name = groupName.value.trim();
     if (!name) {
-      showGroupNote("ชื่อหมวดต้องไม่ว่าง");
+      showGroupNote("ชื่อกลุ่มต้องไม่ว่าง");
       groupName.focus();
       return;
     }
@@ -3574,15 +5021,15 @@ ${roomModals}
           const old = groupById(editing);
           const keep = old ? old.name : editing;
           groups = groups.map((item) => (item.id === group.id ? group : item));
-          toast("แก้ชื่อหมวดเป็น “" + group.name + "” แล้ว" + (keep === group.name ? "" : ""));
+          toast("แก้ชื่อกลุ่มเป็น “" + group.name + "” แล้ว" + (keep === group.name ? "" : ""));
         } else {
           groups = groups.concat([group]);
           // from a board's popover the combined toast comes after the PATCH
-          if (!assignSlug) toast("สร้างหมวด “" + group.name + "” แล้ว");
+          if (!assignSlug) toast("สร้างกลุ่ม “" + group.name + "” แล้ว");
         }
         groupBusy = false;
         groupSave.disabled = false;
-        groupSave.textContent = editing ? "บันทึกการแก้ไข" : "สร้างหมวด";
+        groupSave.textContent = editing ? "บันทึกการแก้ไข" : "สร้างกลุ่ม";
         const trigger = groupModal._trigger;
         groupModal.hidden = true;
         syncModals();
@@ -3601,7 +5048,7 @@ ${roomModals}
           commitGroup(
             assignSlug,
             group.id,
-            "สร้างหมวด “" + group.name + "” แล้ว และใส่ “" + cardTitle(assignSlug) + "” ไว้ในหมวดนี้",
+            "สร้างกลุ่ม “" + group.name + "” แล้ว และใส่ “" + cardTitle(assignSlug) + "” ไว้ในกลุ่มนี้",
           );
         } else if (trigger && trigger.isConnected) {
           trigger.focus();
@@ -3610,8 +5057,8 @@ ${roomModals}
       .catch((err) => {
         groupBusy = false;
         groupSave.disabled = false;
-        groupSave.textContent = editing ? "บันทึกการแก้ไข" : "สร้างหมวด";
-        showGroupNote(err && err.message ? err.message : "บันทึกหมวดไม่สำเร็จ");
+        groupSave.textContent = editing ? "บันทึกการแก้ไข" : "สร้างกลุ่ม";
+        showGroupNote(err && err.message ? err.message : "บันทึกกลุ่มไม่สำเร็จ");
         groupName.focus();
       });
   });
@@ -3634,9 +5081,9 @@ ${roomModals}
     gdelBusy = false;
     const n = countIn(group.id);
     gdelDetail.textContent =
-      "ลบหมวด “" + group.name + "” — กระดาน " + n + " ใบจะย้ายไปอยู่ที่ “ไม่มีหมวดหมู่” และไม่ถูกลบ";
+      "ลบกลุ่ม “" + group.name + "” — กระดาน " + n + " ใบจะย้ายไปอยู่ที่ “ไม่มีกลุ่ม” และไม่ถูกลบ";
     gdelConfirm.disabled = false;
-    gdelConfirm.textContent = "ลบหมวด";
+    gdelConfirm.textContent = "ลบกลุ่ม";
     gdelModal.hidden = false;
     gdelModal._trigger = trigger || null;
     gdelConfirm.focus();
@@ -3662,7 +5109,7 @@ ${roomModals}
     apiJson("DELETE", "/api/groups/" + encodeURIComponent(group.id))
       .then(({ ok, status, data }) => {
         if (!ok) {
-          throw new Error(status === 403 ? "เฉพาะเจ้าของห้องที่ลบหมวดได้" : groupErrorText(status));
+          throw new Error(status === 403 ? "เฉพาะเจ้าของห้องที่ลบกลุ่มได้" : groupErrorText(status));
         }
         const moved = data && Number.isFinite(data.moved) ? data.moved : local;
         groups = groups.filter((item) => item.id !== group.id);
@@ -3678,7 +5125,7 @@ ${roomModals}
         if (activeGroup === group.id) activeGroup = "all";
         gdelBusy = false;
         gdelConfirm.disabled = false;
-        gdelConfirm.textContent = "ลบหมวด";
+        gdelConfirm.textContent = "ลบกลุ่ม";
         const trigger = gdelModal._trigger;
         gdelModal.hidden = true;
         syncModals();
@@ -3687,19 +5134,19 @@ ${roomModals}
         layout();
         applyFilter();
         // one group per board: every member of the deleted group lands under
-        // ไม่มีหมวดหมู่, so there is no "still in another group" to report
+        // ไม่มีกลุ่ม, so there is no "still in another group" to report
         const away = toNone || moved;
         toast(
-          "ลบหมวด “" + group.name + "” แล้ว · " +
-            (away ? "ย้าย " + away + " ใบไปไม่มีหมวดหมู่" : "ไม่มีกระดานถูกย้าย"),
+          "ลบกลุ่ม “" + group.name + "” แล้ว · " +
+            (away ? "ย้าย " + away + " ใบไปไม่มีกลุ่ม" : "ไม่มีกระดานถูกย้าย"),
         );
         if (trigger && trigger.isConnected) trigger.focus();
       })
       .catch((err) => {
         gdelBusy = false;
         gdelConfirm.disabled = false;
-        gdelConfirm.textContent = "ลบหมวด";
-        toast(err && err.message ? err.message : "ลบหมวดไม่สำเร็จ", "error");
+        gdelConfirm.textContent = "ลบกลุ่ม";
+        toast(err && err.message ? err.message : "ลบกลุ่มไม่สำเร็จ", "error");
       });
   });
 
@@ -3928,6 +5375,33 @@ ${roomModals}
   // sections, so the listener lives on the wrapper that never gets replaced
   boardsEl.addEventListener("click", (event) => {
     const target = event.target;
+    // tag chips are buttons, but a click on one opens a picker instead of the
+    // board: opening a board from here would make tagging a navigation
+    const cardTags = target.closest && target.closest("button.card-tags");
+    if (cardTags) {
+      event.preventDefault();
+      if (!canEditTagsHere() || !tagsLoaded) return;
+      const card = cardTags.closest(".card");
+      if (!card) return;
+      const slug = card.dataset.slug;
+      const section = card.dataset.section || "";
+      if (activePickerState("board", slug, section)) hideTagMenus(true);
+      else openTagPickerFor("board", slug, section, false);
+      return;
+    }
+    const groupTagTrigger = target.closest && target.closest(".sect-tag-btn");
+    if (groupTagTrigger) {
+      event.preventDefault();
+      if (!canEditTagsHere() || !tagsLoaded) return;
+      const groupId = groupTagTrigger.dataset.group || "";
+      const section = groupTagTrigger.dataset.section || "";
+      if (activePickerState("group", groupId, section)) hideTagMenus(true);
+      else openTagPickerFor("group", groupId, section, false);
+      return;
+    }
+    // a picker owns all of its clicks: the checkboxes write through change, and
+    // letting a click fall through would close the menu on its first use
+    if (target.closest && target.closest(".tag-menu")) return;
     const openTrigger = target.closest && target.closest("button.card-group");
     if (openTrigger) {
       const card = openTrigger.closest(".card");
@@ -3990,6 +5464,14 @@ ${roomModals}
     if (id) openDelete(id, btn);
   });
 
+  // a tag checkbox is one write; the menu is rebuilt by the optimistic redraw,
+  // so the listener has to be delegation rather than per-checkbox
+  boardsEl.addEventListener("change", (event) => {
+    const box = event.target;
+    if (!box || box.type !== "checkbox" || !box.closest(".tag-menu") || box.disabled) return;
+    commitTagToggle(box);
+  });
+
   // the radio group is the single-choice list, so the write happens on the
   // click that picks a row (a radio's change never fires for the current row)
   boardsEl.addEventListener("keydown", (event) => {
@@ -4009,9 +5491,14 @@ ${roomModals}
 
   // an outside click closes the menu; a click inside it (another tick) does not
   document.addEventListener("pointerdown", (event) => {
-    if (!openMenu) return;
-    if (event.target.closest && event.target.closest(".group-pick")) return;
-    hideMenus(false);
+    const insideGroup = event.target.closest && event.target.closest(".group-pick");
+    const insideTag =
+      event.target.closest &&
+      (event.target.closest(".tag-pick") ||
+        event.target.closest(".sect-tag-pick") ||
+        event.target.closest(".tag-menu"));
+    if (openMenu && !insideGroup) hideMenus(false);
+    if (openTagPicker && !insideTag) hideTagMenus(false);
   });
 
   groupNew.addEventListener("click", () => openGroupModal(null, groupNew));
@@ -4019,6 +5506,449 @@ ${roomModals}
   document.getElementById("del-cancel").addEventListener("click", closeDelete);
   modal.addEventListener("pointerdown", (event) => {
     if (event.target === modal) closeDelete();
+  });
+
+  /* -------------------------------------------------------- tag manager */
+  const TAG_COLOR_NAMES = {
+    violet: "ม่วง",
+    blue: "น้ำเงิน",
+    teal: "เขียวน้ำทะเล",
+    amber: "เหลืองอำพัน",
+    rose: "ชมพู",
+    slate: "เทา",
+  };
+  const tagModal = document.getElementById("tag-modal");
+  const tagForm = document.getElementById("tag-form");
+  const tagNameInput = document.getElementById("tag-name-input");
+  const tagColorNew = document.getElementById("tag-color-new");
+  const tagCreateBtn = document.getElementById("tag-create");
+  const tagNote = document.getElementById("tag-note");
+  const tagListEl = document.getElementById("tag-list");
+  const tagDelModal = document.getElementById("tag-del-modal");
+  const tagDelTitle = document.getElementById("tag-del-title");
+  const tagDelDetail = document.getElementById("tag-del-detail");
+  const tagDelConfirm = document.getElementById("tag-del-confirm");
+  let tagEditId = null;
+  let tagManagerBusy = false;
+  let tagDelBusy = false;
+
+  function pickedNewTagColor() {
+    const picked = tagColorNew.querySelector('input[name="tag-color"]:checked');
+    return picked && COLORS.includes(picked.value) ? picked.value : "slate";
+  }
+
+  function openTagManager(trigger) {
+    if (!canEditTagsHere()) return;
+    tagEditId = null;
+    tagNote.hidden = true;
+    tagNote.textContent = "";
+    tagNameInput.value = "";
+    tagModal.hidden = false;
+    tagModal._trigger = trigger || null;
+    renderTagManager();
+    loadTags().then(() => {
+      if (!tagModal.hidden) renderTagManager();
+    });
+    tagNameInput.focus();
+  }
+
+  function closeTagManager() {
+    if (tagManagerBusy) return;
+    const trigger = tagModal._trigger;
+    tagModal.hidden = true;
+    syncModals();
+    tagModal._trigger = null;
+    tagEditId = null;
+    if (trigger && trigger.isConnected) trigger.focus();
+  }
+
+  function showTagNote(text) {
+    tagNote.textContent = text;
+    tagNote.hidden = false;
+  }
+
+  function renderTagManager() {
+    tagListEl.replaceChildren();
+    if (!tags.length) {
+      const none = document.createElement("p");
+      none.className = "muted tag-empty";
+      none.textContent = "ห้องนี้ยังไม่มี tag";
+      tagListEl.appendChild(none);
+      return;
+    }
+    for (let at = 0; at < tags.length; at += 1) {
+      const tag = tags[at];
+      const row = document.createElement("div");
+      row.className = "tag-row";
+      row.dataset.tagId = tag.id;
+      if (tagEditId === tag.id) {
+        row.classList.add("editing");
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "tag-row-name";
+        input.value = tag.name;
+        input.maxLength = 40;
+        input.setAttribute("aria-label", "ชื่อ tag");
+        const select = document.createElement("select");
+        select.className = "tag-row-color";
+        select.setAttribute("aria-label", "สีของ tag");
+        for (const color of COLORS) {
+          const option = document.createElement("option");
+          option.value = color;
+          option.textContent = TAG_COLOR_NAMES[color];
+          option.selected = color === tag.color;
+          select.appendChild(option);
+        }
+        const save = document.createElement("button");
+        save.type = "button";
+        save.className = "tag-row-btn tag-row-save";
+        save.dataset.tagAct = "save";
+        save.textContent = "บันทึก";
+        const cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.className = "tag-row-btn tag-row-cancel";
+        cancel.dataset.tagAct = "cancel";
+        cancel.textContent = "ยกเลิก";
+        row.append(input, select, save, cancel);
+        tagListEl.appendChild(row);
+        continue;
+      }
+      const dot = document.createElement("span");
+      dot.className = "tag-dot";
+      dot.dataset.color = tag.color;
+      dot.style.setProperty("--tag", "var(--g-" + tag.color + ")");
+      dot.setAttribute("aria-hidden", "true");
+      const name = document.createElement("span");
+      name.className = "tag-row-title";
+      name.textContent = tag.name;
+      name.title = tag.name;
+      const usage = tagCountFor(tag.id);
+      const boards = Math.max(Number(tag.boardCount) || 0, usage.boards);
+      const groupsUsed = Math.max(Number(tag.groupCount) || 0, usage.groups);
+      const count = document.createElement("span");
+      count.className = "tag-row-count";
+      count.textContent = boards + " กระดาน · " + groupsUsed + " กลุ่ม";
+      const up = document.createElement("button");
+      up.type = "button";
+      up.className = "tag-row-btn tag-row-move";
+      up.dataset.tagAct = "up";
+      up.disabled = at === 0;
+      up.textContent = "↑";
+      up.title = "เลื่อนขึ้น";
+      up.setAttribute("aria-label", "เลื่อน tag " + tag.name + " ขึ้น");
+      const down = document.createElement("button");
+      down.type = "button";
+      down.className = "tag-row-btn tag-row-move";
+      down.dataset.tagAct = "down";
+      down.disabled = at === tags.length - 1;
+      down.textContent = "↓";
+      down.title = "เลื่อนลง";
+      down.setAttribute("aria-label", "เลื่อน tag " + tag.name + " ลง");
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "tag-row-btn tag-row-edit";
+      edit.dataset.tagAct = "edit";
+      edit.textContent = "แก้ไข";
+      row.append(dot, name, count, up, down, edit);
+      if (canDeleteTagsHere()) {
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "tag-row-btn tag-row-del";
+        del.dataset.tagAct = "del";
+        del.title = "ลบ tag";
+        del.setAttribute("aria-label", "ลบ tag " + tag.name);
+        del.innerHTML = ICONS.trash;
+        row.appendChild(del);
+      }
+      tagListEl.appendChild(row);
+    }
+  }
+
+  function saveTagEdit(row) {
+    const tag = tagById(row.dataset.tagId);
+    if (!tag || tagManagerBusy) return;
+    const input = row.querySelector(".tag-row-name");
+    const select = row.querySelector(".tag-row-color");
+    const name = input ? input.value.trim() : "";
+    const color = select && COLORS.includes(select.value) ? select.value : tag.color;
+    if (!name) {
+      showTagNote("ชื่อ tag ต้องไม่ว่าง");
+      if (input) input.focus();
+      return;
+    }
+    tagManagerBusy = true;
+    tagCreateBtn.disabled = true;
+    apiJson("PATCH", "/api/rooms/" + encodeURIComponent(currentRoom) + "/tags/" + encodeURIComponent(tag.id), {
+      name,
+      color,
+    })
+      .then(({ ok, status, data }) => {
+        if (!ok) throw new Error(String(status));
+        const fresh = normalizeTag(data && data.tag);
+        if (fresh) tags = tags.map((entry) => (entry.id === fresh.id ? fresh : entry));
+        tagEditId = null;
+        tagNote.hidden = true;
+        return loadTags();
+      })
+      .then(() => {
+        renderTagManager();
+        renderTagViews();
+        toast("บันทึก tag แล้ว");
+      })
+      .catch((error) => {
+        const status = Number(error && error.message) || 0;
+        showTagNote(status === 409 ? "มีชื่อ tag นี้อยู่แล้ว" : "บันทึก tag ไม่สำเร็จ");
+      })
+      .finally(() => {
+        tagManagerBusy = false;
+        tagCreateBtn.disabled = false;
+      });
+  }
+
+  function moveTag(tagId, delta) {
+    if (tagManagerBusy) return;
+    const at = tags.findIndex((tag) => tag.id === tagId);
+    const to = at + delta;
+    if (at < 0 || to < 0 || to >= tags.length) return;
+    tagManagerBusy = true;
+    apiJson("PATCH", "/api/rooms/" + encodeURIComponent(currentRoom) + "/tags/" + encodeURIComponent(tagId), {
+      order: to,
+    })
+      .then(({ ok, status }) => {
+        if (!ok) throw new Error(String(status));
+        return loadTags();
+      })
+      .then(() => {
+        renderTagManager();
+        renderTagViews();
+      })
+      .catch(() => showTagNote("จัดลำดับ tag ไม่สำเร็จ"))
+      .finally(() => {
+        tagManagerBusy = false;
+      });
+  }
+
+  function openTagDelete(tag, trigger) {
+    if (!tag || !canDeleteTagsHere()) return;
+    tagDeleteTarget = tag;
+    tagDelBusy = false;
+    tagDelConfirm.disabled = false;
+    tagDelConfirm.textContent = "ลบ tag";
+    tagDelTitle.textContent = "ลบ tag “" + tag.name + "” ?";
+    const usage = tagCountFor(tag.id);
+    tagDelDetail.textContent =
+      "ใช้กับ " + usage.boards + " กระดาน และ " + usage.groups + " กลุ่ม — การลบจะเอา tag นี้ออกจากทุกที่";
+    tagDelModal.hidden = false;
+    tagDelModal._trigger = trigger || null;
+    tagDelConfirm.focus();
+    // the server's counts are the truth; the local map can miss links made
+    // from another tab since this page loaded
+    fetch("/api/rooms/" + encodeURIComponent(currentRoom) + "/tags")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const fresh = data && Array.isArray(data.tags) ? data.tags.find((entry) => entry.id === tag.id) : null;
+        if (!fresh || tagDelModal.hidden || !tagDeleteTarget || tagDeleteTarget.id !== tag.id) return;
+        tagDelDetail.textContent =
+          "ใช้กับ " +
+          (fresh.boardCount || 0) +
+          " กระดาน และ " +
+          (fresh.groupCount || 0) +
+          " กลุ่ม — การลบจะเอา tag นี้ออกจากทุกที่";
+      })
+      .catch(() => {});
+  }
+
+  function closeTagDelete() {
+    if (tagDelBusy) return;
+    const trigger = tagDelModal._trigger;
+    tagDelModal.hidden = true;
+    syncModals();
+    tagDelModal._trigger = null;
+    tagDeleteTarget = null;
+    if (trigger && trigger.isConnected) trigger.focus();
+  }
+
+  tagListEl.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-tag-act]");
+    if (!button) return;
+    const row = button.closest(".tag-row");
+    if (!row) return;
+    const tag = tagById(row.dataset.tagId);
+    const act = button.dataset.tagAct;
+    if (act === "edit") {
+      tagEditId = row.dataset.tagId;
+      tagNote.hidden = true;
+      renderTagManager();
+      const input = tagListEl.querySelector(".tag-row-name");
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    } else if (act === "cancel") {
+      tagEditId = null;
+      renderTagManager();
+    } else if (act === "save") {
+      saveTagEdit(row);
+    } else if (act === "up" && tag) {
+      moveTag(tag.id, -1);
+    } else if (act === "down" && tag) {
+      moveTag(tag.id, 1);
+    } else if (act === "del" && tag) {
+      openTagDelete(tag, button);
+    }
+  });
+
+  tagListEl.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    const input = event.target.closest(".tag-row-name");
+    if (!input) return;
+    event.preventDefault();
+    const row = input.closest(".tag-row");
+    if (row) saveTagEdit(row);
+  });
+
+  tagForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (tagManagerBusy) return;
+    const name = tagNameInput.value.trim();
+    if (!name) {
+      showTagNote("ชื่อ tag ต้องไม่ว่าง");
+      tagNameInput.focus();
+      return;
+    }
+    tagManagerBusy = true;
+    tagCreateBtn.disabled = true;
+    tagNote.hidden = true;
+    apiJson("POST", "/api/rooms/" + encodeURIComponent(currentRoom) + "/tags", {
+      name,
+      color: pickedNewTagColor(),
+    })
+      .then(({ ok, status, data }) => {
+        if (!ok) throw new Error(String(status));
+        const fresh = normalizeTag(data && data.tag);
+        if (fresh && !tagById(fresh.id)) tags = tags.concat([fresh]);
+        tagNameInput.value = "";
+        return loadTags();
+      })
+      .then(() => {
+        renderTagManager();
+        renderTagViews();
+        toast("เพิ่ม tag แล้ว");
+        tagNameInput.focus();
+      })
+      .catch((error) => {
+        const status = Number(error && error.message) || 0;
+        showTagNote(status === 409 ? "มีชื่อ tag นี้อยู่แล้ว" : "เพิ่ม tag ไม่สำเร็จ");
+      })
+      .finally(() => {
+        tagManagerBusy = false;
+        tagCreateBtn.disabled = false;
+      });
+  });
+
+  tagDelConfirm.addEventListener("click", () => {
+    const tag = tagDeleteTarget;
+    if (!tag || tagDelBusy) return;
+    tagDelBusy = true;
+    tagDelConfirm.disabled = true;
+    tagDelConfirm.textContent = "กำลังลบ…";
+    apiJson("DELETE", "/api/rooms/" + encodeURIComponent(currentRoom) + "/tags/" + encodeURIComponent(tag.id))
+      .then(({ ok, status }) => {
+        if (!ok) throw new Error(String(status));
+        tags = tags.filter((entry) => entry.id !== tag.id);
+        for (const [slug, list] of boardTags) {
+          boardTags.set(slug, list.filter((entry) => entry.id !== tag.id));
+        }
+        for (const group of groups) {
+          if (!Array.isArray(group.tagDetails)) continue;
+          group.tagDetails = group.tagDetails.filter((entry) => entry.id !== tag.id);
+        }
+        if (activeTag === tag.id) activeTag = "all";
+        tagDelBusy = false;
+        tagDelConfirm.disabled = false;
+        tagDelConfirm.textContent = "ลบ tag";
+        tagDelModal.hidden = true;
+        syncModals();
+        tagDelModal._trigger = null;
+        tagDeleteTarget = null;
+        renderTagManager();
+        renderTagViews();
+        toast("ลบ tag “" + tag.name + "” แล้ว");
+      })
+      .catch((error) => {
+        tagDelBusy = false;
+        tagDelConfirm.disabled = false;
+        tagDelConfirm.textContent = "ลบ tag";
+        const status = Number(error && error.message) || 0;
+        tagDelDetail.textContent =
+          status === 403 ? "เฉพาะเจ้าของห้องเท่านั้นที่ลบ tag ได้" : "ลบ tag ไม่สำเร็จ";
+      });
+  });
+
+  document.getElementById("tag-close").addEventListener("click", closeTagManager);
+  document.getElementById("tag-del-cancel").addEventListener("click", closeTagDelete);
+  tagModal.addEventListener("pointerdown", (event) => {
+    if (event.target === tagModal) closeTagManager();
+  });
+  tagDelModal.addEventListener("pointerdown", (event) => {
+    if (event.target === tagDelModal) closeTagDelete();
+  });
+
+  /* ------------------------------------------------------- new board type */
+  const typeModal = document.getElementById("type-modal");
+  const newBoard = document.getElementById("new-board");
+  let typeBusy = false;
+
+  function openTypeModal() {
+    if (!typeModal.hidden || typeBusy) return;
+    typeModal.hidden = false;
+    typeModal._trigger = newBoard;
+    const card = typeModal.querySelector(".modal-card");
+    if (card) card.focus();
+  }
+
+  function closeTypeModal() {
+    if (typeModal.hidden) return;
+    typeModal.hidden = true;
+    const trigger = typeModal._trigger;
+    typeModal._trigger = null;
+    if (trigger && trigger.isConnected) trigger.focus();
+  }
+
+  // progressive enhancement: without JS the link still opens the Excalidraw
+  // editor, the only kind that existed before drawDB
+  newBoard.addEventListener("click", (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openTypeModal();
+  });
+
+  document.getElementById("type-cancel").addEventListener("click", closeTypeModal);
+  typeModal.addEventListener("pointerdown", (event) => {
+    if (event.target === typeModal) closeTypeModal();
+  });
+
+  typeModal.addEventListener("click", async (event) => {
+    const choice = event.target.closest(".type-choice");
+    if (!choice || typeBusy) return;
+    const type = choice.dataset.type === "drawdb" ? "drawdb" : "excalidraw";
+    typeBusy = true;
+    for (const button of typeModal.querySelectorAll(".type-choice")) button.disabled = true;
+    try {
+      const res = await fetch("/api/boards", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roomId: currentRoom || undefined, type }),
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const created = await res.json();
+      if (!created || !created.id) throw new Error("no board id");
+      location.href = "/" + (type === "drawdb" ? "d" : "b") + "/" + encodeURIComponent(created.id);
+    } catch (error) {
+      typeBusy = false;
+      for (const button of typeModal.querySelectorAll(".type-choice")) button.disabled = false;
+      toast("สร้างกระดานไม่สำเร็จ", "error");
+    }
   });
 
   /* ------------------------------------------------------------ modal trap */
@@ -4095,10 +6025,14 @@ ${roomModals}
     // Escape must still close the card menus it does have
     if (roomModal && !roomModal.hidden) closeRoomModal();
     else if (moveModal && !moveModal.hidden) closeMove();
+    else if (!typeModal.hidden) closeTypeModal();
     else if (!groupModal.hidden) closeGroupModal();
     else if (!gdelModal.hidden) closeGroupDelete();
     else if (!renameModal.hidden) closeRename();
     else if (!modal.hidden) closeDelete();
+    else if (tagDelModal && !tagDelModal.hidden) closeTagDelete();
+    else if (tagModal && !tagModal.hidden) closeTagManager();
+    else if (openTagPicker) hideTagMenus(true);
     else if (openMenu) hideMenus(true);
     else if (openRoomPick) hideRoomPicks(true);
     else if (drawerOpen()) closeDrawer(true);
@@ -4158,20 +6092,35 @@ ${roomModals}
         let added = 0;
         for (const board of boards) {
           if (known.has(board.id)) continue;
-          const href = "/b/" + encodeURIComponent(board.id);
+          const type = board.type === "drawdb" ? "drawdb" : "excalidraw";
+          const encoded = encodeURIComponent(board.id);
+          const href = "/" + (type === "drawdb" ? "d" : "b") + "/" + encoded;
+          const download =
+            type === "drawdb"
+              ? "/api/boards/" + encoded + "/diagram/export"
+              : "/scenes/" + encoded + ".excalidraw";
+          const shot =
+            type === "drawdb"
+              ? '<a class="shot" href="' + href + '"><img src="/preview/' + encoded + '.png" alt="" loading="lazy"></a>'
+              : '<a class="shot" href="' + href + '"><span class="placeholder">บันทึกบนเซิร์ฟเวอร์</span></a>';
+          const badge =
+            type === "drawdb"
+              ? '<span class="type-badge" data-type="drawdb" title="แผนภาพฐานข้อมูล">drawDB</span>'
+              : '<span class="type-badge" data-type="excalidraw" title="กระดาน Excalidraw">Excalidraw</span>';
           const card = document.createElement("article");
           card.className = "card";
           card.dataset.slug = board.id;
-          card.dataset.weight = weightFor(board.elements);
+          card.dataset.type = type;
+          card.dataset.weight = weightFor(type === "drawdb" ? 0 : board.elements);
           card.dataset.elements = String(board.elements ?? 0);
           card.dataset.group = "";
           card.dataset.groups = "";
-          card.dataset.search = (board.id + " " + (board.title || "")).toLowerCase();
+          card.dataset.search = (board.id + " " + (board.title || "") + " " + type).toLowerCase();
           card.innerHTML =
-            '<a class="shot" href="' + href + '"><span class="placeholder">บันทึกบนเซิร์ฟเวอร์</span></a>' +
-            '<div class="body"><h2><a class="title-link" href="' + href + '"></a></h2><p class="meta"></p>' +
+            shot +
+            '<div class="body"><div class="card-head"><h2><a class="title-link" href="' + href + '"></a></h2>' + badge + '</div><p class="meta"></p>' +
             '<div class="picks"><div class="group-pick" hidden><button type="button" class="card-group" aria-haspopup="true" aria-expanded="false">' +
-            '<span class="lbl">ไม่มีหมวด</span><span class="chev">' + ICONS.chevron + '</span></button>' +
+            '<span class="lbl">ไม่มีกลุ่ม</span><span class="chev">' + ICONS.chevron + '</span></button>' +
             '<div class="group-menu" hidden></div></div>' +
             '<div class="room-pick" hidden><button type="button" class="card-room" aria-haspopup="true" aria-expanded="false">' +
             '<span class="lbl">ย้ายห้อง</span><span class="chev">' + ICONS.chevron + '</span></button>' +
@@ -4190,9 +6139,11 @@ ${roomModals}
           const del = card.querySelector(".del");
           if (del) del.dataset.id = board.id;
           card.querySelector(".meta").textContent =
-            (board.elements ?? "?") + " องค์ประกอบ · " + fmtSize(board.bytes) + " · " + thaiDay(board.updated);
+            type === "drawdb"
+              ? "แผนภาพฐานข้อมูล · " + fmtSize(board.bytes) + " · " + thaiDay(board.updated)
+              : (board.elements ?? "?") + " องค์ประกอบ · " + fmtSize(board.bytes) + " · " + thaiDay(board.updated);
           card.querySelector(".meta").title = thaiDate(board.updated);
-          card.querySelector("a.iconbtn").href = "/scenes/" + encodeURIComponent(board.id) + ".excalidraw";
+          card.querySelector("a.iconbtn").href = download;
           paintCardTitle(card, board.id, board.title || board.id, board.subtitle || "");
           registerCard(card);
           added += 1;
@@ -4218,11 +6169,13 @@ ${roomModals}
     if (hints.length) membership.set(card.dataset.slug, hints.slice(0, 1));
     else if (card.dataset.group) membership.set(card.dataset.slug, [card.dataset.group]);
   }
+  hydrateBoardTagsFromDom(boardsEl);
   layout();
   applyFilter();
   syncSidebar();
   bootBoards();
   loadGroups();
+  loadTags();
 
 </script>
 </body>

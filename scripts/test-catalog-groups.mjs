@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Catalog check for the one-group (หมวดหมู่) UI and the dark/light theme.
+ * Catalog check for the one-group (กลุ่ม) UI and the dark/light theme.
  *
  * Builds a throwaway catalogue from three scenes, serves it from a stub API that
  * implements the documented one-group contract, and drives headless Chrome over
@@ -8,9 +8,9 @@
  *
  *   - a board holds at most one group (a single groupId, groupIds [] or [id])
  *   - the grid draws that board in exactly one section, and only in
- *     "ไม่มีหมวดหมู่" when it belongs to none
+ *     "ไม่มีกลุ่ม" when it belongs to none
  *   - the per-card trigger (button.card-group) opens a single-choice radio list
- *     ("ไม่มีหมวด", the room's groups, "+ หมวดใหม่"); choosing a row sends one
+ *     ("ไม่มีกลุ่ม", the room's groups, "+ กลุ่มใหม่"); choosing a row sends one
  *     PATCH {groupId} and closes the popover
  *   - a 404 from that PATCH puts the previous choice back and says so
  *   - a chip filters to its own section; search narrows to the matching card
@@ -189,7 +189,7 @@ function meanLuminance(png, region) {
 const SEEDS = [
   { id: "alpha-board", title: "แผนลูกค้า Alpha", subtitle: "deck ลูกค้า" },
   { id: "beta-board", title: "สรุปงาน Beta", subtitle: "งานภายใน" },
-  { id: "gamma-board", title: "ทดลอง Gamma", subtitle: "ยังไม่จัดหมวด" },
+  { id: "gamma-board", title: "ทดลอง Gamma", subtitle: "ยังไม่จัดกลุ่ม" },
 ];
 
 const G1 = "grp_aa11bb22";
@@ -419,7 +419,7 @@ function createStub(siteDir, slugs) {
           return json(res, 200, { group: groupJson(group) });
         }
         if (req.method === "DELETE") {
-          // one group per board: every member falls back to ไม่มีหมวดหมู่
+          // one group per board: every member falls back to ไม่มีกลุ่ม
           const moved = countOf(id);
           state.groups = state.groups.filter((item) => item.id !== id);
           for (const [boardId, ids] of [...state.membership.entries()]) {
@@ -755,7 +755,7 @@ const HELPERS = `
         hasPopup: btn ? btn.getAttribute("aria-haspopup") : null,
         pickHidden: card.querySelector(".group-pick") ? card.querySelector(".group-pick").hidden : null,
         menuHidden: menu ? menu.hidden : null,
-        // the rows of the single-choice list, "" being ไม่มีหมวด
+        // the rows of the single-choice list, "" being ไม่มีกลุ่ม
         values: radios.map(function (box) { return box.value; }),
         names: radios.map(function (box) { return box.getAttribute("aria-label"); }),
         checked: radios.filter(function (box) { return box.checked; }).map(function (box) { return box.value; }),
@@ -1045,7 +1045,7 @@ async function main() {
     const g2 = await cdp.evaluate(`__t.section(${JSON.stringify(G2)})`);
     check("sections: group two shows only beta", JSON.stringify(g2.unique) === JSON.stringify([SEEDS[1].id]), JSON.stringify(g2.unique));
     const none = await cdp.evaluate("__t.section('__none__')");
-    check("sections: no-group board sits only in ไม่มีหมวดหมู่", JSON.stringify(none.unique) === JSON.stringify([SEEDS[2].id]), JSON.stringify(none.unique));
+    check("sections: no-group board sits only in ไม่มีกลุ่ม", JSON.stringify(none.unique) === JSON.stringify([SEEDS[2].id]), JSON.stringify(none.unique));
     check("sections: a board in a group is absent from __none__", !none.cards.includes(SEEDS[0].id) && !none.cards.includes(SEEDS[1].id));
     check("sections: each heading count equals the cards it shows", [g1, g2, none].every((section) => section.count === section.cards.length), `${g1.count}/${g2.count}/${none.count}`);
 
@@ -1148,7 +1148,7 @@ async function main() {
     }
     check("trigger label: a group member reads the group name", labels[0].label === "ลูกค้า", labels[0].label);
     check("trigger label: the second group reads its own name", labels[1].label === "งานภายใน", labels[1].label);
-    check("trigger label: no group reads ไม่มีหมวด", labels[2].label === "ไม่มีหมวด", labels[2].label);
+    check("trigger label: no group reads ไม่มีกลุ่ม", labels[2].label === "ไม่มีกลุ่ม", labels[2].label);
     check(
       "trigger: every copy is an aria-haspopup button with a closed menu",
       labels.every((copy) => copy.hasPopup === "true" && copy.menuHidden === true && copy.expanded === "false" && copy.pickHidden === false),
@@ -1161,18 +1161,18 @@ async function main() {
     await cdp.waitFor("__t.visibleMenus().length === 1", { label: "menu opens" });
     const opened = await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)})`);
     check(
-      "menu: opening lists ไม่มีหมวด, one radio per group and a + หมวดใหม่ row",
+      "menu: opening lists ไม่มีกลุ่ม, one radio per group and a + กลุ่มใหม่ row",
       JSON.stringify(opened.values) === JSON.stringify(["", G1, G2]) &&
         opened.hasNone &&
         JSON.stringify(opened.checked) === JSON.stringify([G1]) &&
         opened.rows === 3 &&
         opened.create &&
-        opened.createText === "+ หมวดใหม่",
+        opened.createText === "+ กลุ่มใหม่",
       JSON.stringify([opened.values, opened.checked, opened.createText]),
     );
     check(
       "menu: every row is a radio of one group per card, and only the current row is marked",
-      JSON.stringify(opened.names) === JSON.stringify(["ไม่มีหมวด", "ลูกค้า", "งานภายใน"]) &&
+      JSON.stringify(opened.names) === JSON.stringify(["ไม่มีกลุ่ม", "ลูกค้า", "งานภายใน"]) &&
         JSON.stringify(opened.current) === JSON.stringify(["ลูกค้า"]),
       JSON.stringify([opened.names, opened.current]),
     );
@@ -1334,19 +1334,19 @@ await cdp.waitFor("__t.visibleMenus().length === 0", { label: "same row closes t
 check("same row: no PATCH is sent for a choice that is already stored", metaWrites().length === sameBefore, `${metaWrites().length - sameBefore} writes`);
 check("same row: the card stays where it was", JSON.stringify(membershipOf(SEEDS[0].id)) === JSON.stringify([G1]) && (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)})`)).length === 1);
 
-/* ------------------------------------- ไม่มีหมวด is a choice like any other */
+/* ------------------------------------- ไม่มีกลุ่ม is a choice like any other */
 await openMenuAt(G1, SEEDS[0].id);
 await cdp.click(boxSel(G1, SEEDS[0].id, ""));
 await until(() => membershipOf(SEEDS[0].id).length === 0, "alpha cleared");
 await cdp.waitFor(`__t.section("__none__").unique.includes(${JSON.stringify(SEEDS[0].id)}) && !__t.section(${JSON.stringify(G1)}).unique.includes(${JSON.stringify(SEEDS[0].id)})`, { label: "alpha moved to none" });
 const noneWrites = metaWrites().filter((entry) => entry.body && Object.prototype.hasOwnProperty.call(entry.body, "groupId"));
 check(
-  "ไม่มีหมวด: sends { groupId: null } and the board lands in ไม่มีหมวดหมู่",
+  "ไม่มีกลุ่ม: sends { groupId: null } and the board lands in ไม่มีกลุ่ม",
   noneWrites.length >= 1 && JSON.stringify(noneWrites[noneWrites.length - 1].body) === JSON.stringify({ groupId: null }),
   JSON.stringify(noneWrites[noneWrites.length - 1] && noneWrites[noneWrites.length - 1].body),
 );
 const alphaNone = await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, "__none__")`);
-check("ไม่มีหมวด: the card reads ไม่มีหมวด and ticks the first row", alphaNone.label === "ไม่มีหมวด" && alphaNone.noneChecked, JSON.stringify([alphaNone.label, alphaNone.checked]));
+check("ไม่มีกลุ่ม: the card reads ไม่มีกลุ่ม and ticks the first row", alphaNone.label === "ไม่มีกลุ่ม" && alphaNone.noneChecked, JSON.stringify([alphaNone.label, alphaNone.checked]));
 /* put alpha back in G1 for the rest of the run */
 await openMenuAt("__none__", SEEDS[0].id);
 await cdp.click(boxSel("__none__", SEEDS[0].id, G1));
@@ -1368,7 +1368,7 @@ check(
     (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).label`)) === "ลูกค้า",
   JSON.stringify(await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).map((copy) => [copy.section, copy.label])`)),
 );
-check("404: an error toast explains the write did not land", rejectToast.hidden === false && rejectToast.text.includes("ไม่พบหมวดหรือกระดานนี้แล้ว"), JSON.stringify(rejectToast));
+check("404: an error toast explains the write did not land", rejectToast.hidden === false && rejectToast.text.includes("ไม่พบกลุ่มหรือกระดานนี้แล้ว"), JSON.stringify(rejectToast));
 check("404: the failed card did not land in the other section", !(await cdp.evaluate(`__t.section(${JSON.stringify(G2)}).unique.includes(${JSON.stringify(SEEDS[0].id)})`)));
 
 /* ------------------------------------------------- chip filter with copies */
@@ -1457,8 +1457,8 @@ check("fold: unfolding shows the grid again", (await cdp.evaluate(`__t.section($
 await cdp.click("#group-new");
 await cdp.waitFor("document.getElementById('group-modal').hidden === false", { label: "group modal" });
 await cdp.click(`#group-colors input[value="amber"]`);
-await fillField("#group-name", "ทดสอบหมวดใหม่");
-check("create: dialog title and save label switch to the new-group copy", (await cdp.evaluate("__t.text('#group-modal-title')")) === "หมวดใหม่" && (await cdp.evaluate("__t.text('#group-save')")) === "สร้างหมวด");
+await fillField("#group-name", "ทดสอบกลุ่มใหม่");
+check("create: dialog title and save label switch to the new-group copy", (await cdp.evaluate("__t.text('#group-modal-title')")) === "กลุ่มใหม่" && (await cdp.evaluate("__t.text('#group-save')")) === "สร้างกลุ่ม");
 const postsBefore = requestLog().filter((entry) => entry.method === "POST" && entry.path === "/api/groups").length;
 await cdp.click("#group-save");
 await cdp.waitFor("__t.keys().length === 4", { label: "four sections" });
@@ -1466,12 +1466,12 @@ const created = await cdp.evaluate("__t.chips()");
 const g3chip = created[created.length - 1];
 const G3 = g3chip.key;
 const postWrites = requestLog().filter((entry) => entry.method === "POST" && entry.path === "/api/groups").slice(postsBefore);
-check("create: POST carries the name and the picked colour", postWrites.length === 1 && postWrites[0].body.name === "ทดสอบหมวดใหม่" && postWrites[0].body.color === "amber", JSON.stringify(postWrites[0] && postWrites[0].body));
+check("create: POST carries the name and the picked colour", postWrites.length === 1 && postWrites[0].body.name === "ทดสอบกลุ่มใหม่" && postWrites[0].body.color === "amber", JSON.stringify(postWrites[0] && postWrites[0].body));
 check("create: the new group gets a section and a chip", G3.startsWith("grp_") && (await cdp.evaluate(`__t.keys()[2] === ${JSON.stringify(G3)}`)) === true, G3);
 check("create: an empty new group shows zero cards in its heading", (await cdp.evaluate(`__t.section(${JSON.stringify(G3)}).count`)) === 0);
-check("create: the dialog closes and a toast confirms", (await cdp.evaluate("__t.modal('group-modal').hidden")) === true && (await cdp.evaluate("__t.toast().text")).includes("ทดสอบหมวดใหม่"));
+check("create: the dialog closes and a toast confirms", (await cdp.evaluate("__t.modal('group-modal').hidden")) === true && (await cdp.evaluate("__t.toast().text")).includes("ทดสอบกลุ่มใหม่"));
 check(
-  "create: every menu now offers the third group (ไม่มีหมวด + 3 rows)",
+  "create: every menu now offers the third group (ไม่มีกลุ่ม + 3 rows)",
   (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).rows`)) === 4 &&
     (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).values`)).includes(G3),
   JSON.stringify(await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).values`)),
@@ -1486,7 +1486,7 @@ await cdp.waitFor(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length === 1 && __
 const movedToG3 = await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)})`);
 check(
   "third group: the card is drawn once, in the new section, labelled with its name",
-  movedToG3.length === 1 && movedToG3[0].section === G3 && movedToG3[0].label === "ทดสอบหมวดใหม่",
+  movedToG3.length === 1 && movedToG3[0].section === G3 && movedToG3[0].label === "ทดสอบกลุ่มใหม่",
   JSON.stringify(movedToG3.map((copy) => [copy.section, copy.label])),
 );
 check("third group: the section count follows the move", (await cdp.evaluate(`__t.section(${JSON.stringify(G3)}).count`)) === 1);
@@ -1500,22 +1500,22 @@ await openMenuAt("__none__", SEEDS[2].id);
 await cdp.click(boxSel("__none__", SEEDS[2].id, G3));
 await until(() => JSON.stringify(membershipOf(SEEDS[2].id)) === JSON.stringify([G3]), "gamma only in G3");
 await cdp.waitFor(`!__t.section("__none__").unique.includes(${JSON.stringify(SEEDS[2].id)})`, { label: "gamma left none" });
-check("before delete: gamma sits only in the new group", (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[2].id)})`)).length === 1 && (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[2].id)}, ${JSON.stringify(G3)}).label`)) === "ทดสอบหมวดใหม่");
+check("before delete: gamma sits only in the new group", (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[2].id)})`)).length === 1 && (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[2].id)}, ${JSON.stringify(G3)}).label`)) === "ทดสอบกลุ่มใหม่");
 
 /* ------------------------------------------------------------ delete group */
 await closeMenus();
 await cdp.click(`${sectionSel(G3)} [data-act="group-del"]`);
 await cdp.waitFor("__t.modal('group-del-modal').hidden === false", { label: "group delete dialog" });
 const deleteNote = await cdp.evaluate("__t.text('#group-del-detail')");
-check("delete: the dialog counts the boards and explains where they go", deleteNote.includes("2 ใบ") && deleteNote.includes("ไม่มีหมวดหมู่") && deleteNote.includes("ไม่ถูกลบ"), deleteNote);
+check("delete: the dialog counts the boards and explains where they go", deleteNote.includes("2 ใบ") && deleteNote.includes("ไม่มีกลุ่ม") && deleteNote.includes("ไม่ถูกลบ"), deleteNote);
 await cdp.click("#group-del-confirm");
 await cdp.waitFor(`__t.keys().length === 3 && !__t.keys().includes(${JSON.stringify(G3)})`, { label: "group removed" });
 await cdp.waitFor(`__t.section("__none__").unique.includes(${JSON.stringify(SEEDS[2].id)})`, { label: "gamma to none" });
 const delToast = await cdp.evaluate("__t.toast()");
-check("delete: both members lose their only group and land in ไม่มีหมวดหมู่", JSON.stringify(membershipOf(SEEDS[0].id)) === "[]" && JSON.stringify(membershipOf(SEEDS[2].id)) === "[]", JSON.stringify([membershipOf(SEEDS[0].id), membershipOf(SEEDS[2].id)]));
-check("delete: the cards read ไม่มีหมวด afterwards", (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, "__none__").label`)) === "ไม่มีหมวด" && (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[2].id)}, "__none__").label`)) === "ไม่มีหมวด");
+check("delete: both members lose their only group and land in ไม่มีกลุ่ม", JSON.stringify(membershipOf(SEEDS[0].id)) === "[]" && JSON.stringify(membershipOf(SEEDS[2].id)) === "[]", JSON.stringify([membershipOf(SEEDS[0].id), membershipOf(SEEDS[2].id)]));
+check("delete: the cards read ไม่มีกลุ่ม afterwards", (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, "__none__").label`)) === "ไม่มีกลุ่ม" && (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[2].id)}, "__none__").label`)) === "ไม่มีกลุ่ม");
 check("delete: each board still has exactly one card", (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[0].id)}).length`)) === 1 && (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[2].id)}).length`)) === 1);
-check("delete: the toast reports both boards moved to ไม่มีหมวดหมู่", delToast.text.includes("ย้าย 2 ใบไปไม่มีหมวดหมู่"), delToast.text);
+check("delete: the toast reports both boards moved to ไม่มีกลุ่ม", delToast.text.includes("ย้าย 2 ใบไปไม่มีกลุ่ม"), delToast.text);
 
 /* restore alpha to G1 for the sections that follow */
 await closeMenus();
@@ -1546,7 +1546,7 @@ await cdp.waitFor("__t.modal('group-modal').hidden === false", { label: "second 
 await fillField("#group-name", "ลูกค้าใหม่");
 await cdp.click("#group-save");
 await cdp.waitFor("__t.note('group-note').hidden === false", { label: "duplicate note" });
-check("duplicate name: the 409 is reported inside the dialog", (await cdp.evaluate("__t.note('group-note').text")).includes("มีชื่อหมวดนี้อยู่แล้ว"));
+check("duplicate name: the 409 is reported inside the dialog", (await cdp.evaluate("__t.note('group-note').text")).includes("มีชื่อกลุ่มนี้อยู่แล้ว"));
 check("duplicate name: the dialog stays open for a correction", (await cdp.evaluate("__t.modal('group-modal').hidden")) === false);
 await cdp.click("#group-cancel");
 await cdp.waitFor("__t.modal('group-modal').hidden === true", { label: "dialog closed" });
@@ -1563,7 +1563,7 @@ check(
     (await cdp.evaluate(`__t.copies(${JSON.stringify(SEEDS[1].id)}).length`)) === 1,
   await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)}).label`),
 );
-check("legacy server: a no-group board still lands in ไม่มีหมวดหมู่", (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[2].id)}, "__none__").label`)) === "ไม่มีหมวด");
+check("legacy server: a no-group board still lands in ไม่มีกลุ่ม", (await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[2].id)}, "__none__").label`)) === "ไม่มีกลุ่ม");
 
 stub.state.mode = "none";
 await cdp.reload();

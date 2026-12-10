@@ -32,6 +32,8 @@ import {
   attachCellText,
   buildGrid,
   cellSpan,
+  cellTexts,
+  textStyle,
   healGrid,
   gridMetrics,
   isGridCell,
@@ -461,6 +463,15 @@ const REMOTE_HOLD_STEP = 200;
 /* 0.18 dropped `scrollToContent` for the viewport API. Reveal elements without
    touching the zoom — what `fitToContent: false` did — so a fresh table or a
    rebuilt class comes into view at the size the board is already at. */
+/** The scene as Excalidraw holds it, tombstones included. A table rebuild has to
+ * be committed against this, never against the live-only slice: updateScene
+ * replaces the whole scene, so passing 8 live cells silently deletes the
+ * tombstones of the previous generation and the next peer merge brings them
+ * back with higher versions, undoing whatever the user just did. */
+function withTombstones(api) {
+  return api?.getSceneElementsIncludingDeleted?.() ?? api.getSceneElements();
+}
+
 function revealElements(api, elements) {
   if (!api?.setViewport || !elements?.length) return;
   try {
@@ -590,6 +601,7 @@ export default function App() {
   // set while our own heal write is in flight, so its echo onChange does not
   // heal the same scene a second time
   const healEchoRef = useRef(false);
+  const sceneDirtyAtRef = useRef(0); // last moment any write reached the scene
   // the board generation this tab has seen; a restore bumps it so saves and
   // frames composed before it can be refused instead of undoing the restore
   const boardEpochRef = useRef(0);
@@ -1327,6 +1339,8 @@ export default function App() {
 
   const onChange = useCallback(
     (elements, appState, files) => {
+      // every write (Excalidraw's own included) marks the scene as moving
+      sceneDirtyAtRef.current = Date.now();
       // Which table is selected has to follow the scene from the first click, even
       // during the load burst: dropping those events left the panel saying "no
       // table" for a cell the person had just clicked. Only saving waits.
@@ -1968,13 +1982,13 @@ export default function App() {
       const cellIds = new Set(mine.filter((el) => isGridCell(el, meta.grid)).map((el) => el.id));
       // a cell's text is bound by containerId, not by customData: pick up both
       // shapes so older boards (whose text lost customData) migrate cleanly
-      const texts = new Map();
-      for (const el of all) {
-        if (el.type !== "text" || !el.text || !el.containerId) continue;
-        if (!cellIds.has(el.containerId)) continue;
-        const cellMeta = byId.get(el.containerId)?.customData;
-        if (cellMeta) texts.set(`${cellMeta.r}:${cellMeta.c}`, el.text);
-      }
+      // the label of every filled slot. Its style travels with it: a rebuild
+      // recreates the label element, and one that only got its string back came
+      // back in the default face, size, alignment and colour
+      const labels = cellTexts(
+        all.filter((el) => el.containerId && cellIds.has(el.containerId)),
+        byId,
+      );
       const staleText = new Set(
         all.filter((el) => el.type === "text" && el.containerId && cellIds.has(el.containerId)).map((el) => el.id),
       );
@@ -2025,59 +2039,78 @@ export default function App() {
         const { r: nr, c: nc } = el.customData;
         const source = map ? map(nr, nc) : [nr, nc];
         if (!source) continue;
-        const value = texts.get(`${source[0]}:${source[1]}`);
-        if (!value) continue;
+        const label = labels.get(`${source[0]}:${source[1]}`);
+        if (!label?.text) continue;
+        const value = label.text;
+        const style = textStyle(label);
         const { r, c } = el.customData;
         restored.push(
           attachCellText(el, value, {
             groupIds: el.groupIds ?? [],
             customData: { grid: meta.grid, r, c },
             id: `${el.id}-t`,
+            style,
           }),
         );
       }
       // Excalidraw's updateScene drops an element that is not *newer* than the
-      // one in the scene (version, then versionNonce). Fresh cells are born at
-      // version 1 while the live cells they replace have moved on through
-      // edits, so a plain rebuild would be silently ignored — the grid state
-      // said "4 columns" while the canvas kept three. Lift every rebuilt
-      // element past its live namesake.
-      const liveVersions = new Map();
-      for (const el of [...mine, ...all.filter((one) => staleText.has(one.id))]) {
-        liveVersions.set(el.id, el.version ?? 0);
-      }
+      // one in the scene (version, then versionNonce). A rebuild recycles ids by
+      // slot (`${grid}-r0c0`), so a slot the table used before is very likely to
+      // still have a tombstone — and that tombstone is usually *newer* than the
+      // fresh cell, because every rebuild lifts what it writes. A rebuild that
+      // ignored this was dropped by the store, which then kept the deleted copy
+      // as the truth for that id: the canvas showed a live cell the store had
+      // recorded as deleted, and the next undo restored a whole old generation.
+      // Lift every rebuilt element past *every* namesake in the scene.
+      // every id the scene knows, tombstones included: the store is built from
+      // exactly this list, so no rebuilt element may come in under one of them
+      const floors = new Map(all.map((el) => [el.id, el.version ?? 0]));
       const rebuilt = [...placed, ...restored].map((el) => ({
         ...el,
-        version: Math.max(el.version ?? 1, (liveVersions.get(el.id) ?? 0) + 1),
+        version: Math.max(el.version ?? 1, (floors.get(el.id) ?? 0) + 1),
         versionNonce: Math.floor(Math.random() * 2 ** 31),
         updated: Date.now(),
       }));
+      const rebuiltIds = new Set(rebuilt.map((el) => el.id));
 
       // Rebuild in place, not at the end of the scene: the frame must stay
       // below its cells (and the table below later elements), exactly like a
-      // freshly inserted grid.
+      // freshly inserted grid. Old generations are kept as tombstones instead
+      // of being dropped: an id that leaves the scene while the store still
+      // knows it can never be reconciled, and the next rebuild or peer merge
+      // brings it back at a stale version.
       const nextElements = [];
       let rebuiltPlaced = false;
       for (const el of all) {
-        if (el.customData?.grid === meta.grid || staleText.has(el.id)) {
-          if (!rebuiltPlaced) {
-            nextElements.push(...rebuilt);
-            rebuiltPlaced = true;
-          }
+        const isMine = el.customData?.grid === meta.grid || staleText.has(el.id);
+        if (!isMine) {
+          nextElements.push(el);
           continue;
         }
-        nextElements.push(el);
+        if (!rebuiltPlaced) {
+          nextElements.push(...rebuilt);
+          rebuiltPlaced = true;
+        }
+        // the rebuilt element replaces this slot in place
+        if (rebuiltIds.has(el.id)) continue;
+        if (el.isDeleted) {
+          // an older generation's tombstone: keep it, so its id (and its
+          // version) stay in the scene the store is built from
+          nextElements.push(el);
+          continue;
+        }
+        // a live element the rebuild no longer writes: tombstone it with a
+        // version above the live copy, otherwise the store sees no change and
+        // the deletion never reaches the undo stack
+        nextElements.push({
+          ...el,
+          isDeleted: true,
+          version: (el.version ?? 0) + 1,
+          versionNonce: Math.floor(Math.random() * 2 ** 31),
+          updated: Date.now(),
+        });
       }
       if (!rebuiltPlaced) nextElements.push(...rebuilt);
-      // pin the old generation's ids as tombstones when they are gone from the
-      // rebuild: a dropped track must stay dropped after a reload or a peer sync
-      const rebuiltIds = new Set(nextElements.filter((el) => el.customData?.grid === meta.grid).map((el) => el.id));
-      for (const el of all) {
-        if (el.customData?.grid !== meta.grid || el.isDeleted) continue;
-        if (rebuiltIds.has(el.id)) continue;
-        nextElements.push({ ...el, isDeleted: true });
-        rebuiltIds.add(el.id);
-      }
       api.updateScene({
         elements: nextElements,
         // a rebuild keeps no selection: ids are positional, so the old pick
@@ -2088,10 +2121,8 @@ export default function App() {
         captureUpdate: "IMMEDIATELY",
       });
       revealElements(api, rebuilt);
+      settleGridsSoon();
       const after = api.getSceneElements();
-      setTimeout(() => {
-        const later = api.getSceneElements().filter((el) => el.customData?.grid === meta.grid).length;
-      }, 600);
       setSelectedGrid(describeGrid(after, meta.grid));
       const saved = api.getSceneElementsIncludingDeleted?.() ?? after;
       queueSave(saved, api.getAppState(), api.getFiles());
@@ -2193,6 +2224,60 @@ export default function App() {
     [applyGrid, gridElements],
   );
 
+  /**
+   * Excalidraw re-centres a bound label itself whenever it believes the cell
+   * moved, and it does that after our write (an update inside the same tick is
+   * replayed from the scene it already held, and its own layout settle lands a
+   * beat later still). The repair therefore cannot be a single pass: sweep a few
+   * times, keep the last word, and stop as soon as nothing spills. Without it a
+   * row shrunk to its minimum keeps a label sized for the old height, and the
+   * next hydrate reads a text that hangs out of its cell. Every write is a
+   * repair (NEVER), so the sweep adds no undo step.
+   */
+  const settleTimersRef = useRef([]);
+  const settleGridsSoon = useCallback(() => {
+    for (const timer of settleTimersRef.current) clearTimeout(timer);
+    let retries = 0;
+    const repair = () => {
+      const api = apiRef.current;
+      // a new drag owns the next write: a repair now would cut that gesture out
+      if (!api || resizeDragRef.current) return;
+      // the scene is still moving (a pill click or Excalidraw's own layout is
+      // mid-write): wait for calm instead of writing over it
+      if (Date.now() - sceneDirtyAtRef.current < 220 && retries < 8) {
+        retries += 1;
+        settleTimersRef.current.push(setTimeout(repair, 160));
+        return;
+      }
+      // an open text editor owns the label under it: rewriting the element now
+      // left the editor holding the tail of the old value, and the next typing
+      // step landed on top of that tail
+      if (sceneIsBusy(api.getAppState()) && retries < 8) {
+        retries += 1;
+        settleTimersRef.current.push(setTimeout(repair, 160));
+        return;
+      }
+      const scene = api.getSceneElementsIncludingDeleted?.() ?? api.getSceneElements();
+      const grids = new Set(
+        scene.filter((el) => el.customData?.grid && !el.isDeleted).map((el) => el.customData.grid),
+      );
+      let healed = scene;
+      let touched = false;
+      for (const gridId of grids) {
+        const next = healGrid(healed, gridId);
+        if (next) {
+          healed = next;
+          touched = true;
+        }
+      }
+      if (!touched) return;
+      healEchoRef.current = true;
+      api.updateScene({ elements: healed, captureUpdate: "NEVER" });
+    };
+    settleTimersRef.current = [120, 260, 420, 620, 900].map((ms) => setTimeout(repair, ms));
+  }, []);
+  useEffect(() => () => settleTimersRef.current.forEach(clearTimeout), []);
+
   /* --------------------------------------------------- table row/column sizes */
 
   /**
@@ -2206,7 +2291,7 @@ export default function App() {
     (meta, axis, index, size, { base, rewrap = true, capture = "IMMEDIATELY", newerThan } = {}) => {
       const api = apiRef.current;
       if (!api || !meta?.grid) throw new Error("คลิกเลือกช่องในตารางก่อน");
-      const source = base ?? api.getSceneElements();
+      const source = base ?? withTombstones(api);
       const resize = axis === "row" ? resizeGridRow : resizeGridColumn;
       const result = resize(source, meta.grid, index, size, { rewrap });
       if (!result.changed) return null;
@@ -2226,9 +2311,12 @@ export default function App() {
         }));
       }
       api.updateScene({ elements: healed, captureUpdate: capture });
+      // the label Excalidraw re-centres right after this write is repaired once
+      // the drag is over; a preview must not be disturbed by it
+      if (capture === "IMMEDIATELY") settleGridsSoon();
       return result;
     },
-    [],
+    [settleGridsSoon],
   );
 
   /** Live feedback while a slider is dragged: never undoable, never saved. */
@@ -2244,7 +2332,7 @@ export default function App() {
           axis,
           index,
           epoch: sceneEpochRef.current,
-          elements: api.getSceneElements(),
+          elements: withTombstones(api),
         };
       }
       if (resizeFrameRef.current) return;
@@ -2278,7 +2366,7 @@ export default function App() {
       // the entry spans the whole drag. Replaying from the pre-drag scene keeps
       // the final size exact instead of the last preview's rounded one, and the
       // version lift below is what makes the store take these elements at all.
-      const liveVersions = new Map(api.getSceneElements().map((el) => [el.id, el.version]));
+      const liveVersions = new Map(withTombstones(api).map((el) => [el.id, el.version]));
       const result = applyResize(meta, axis, index, size, {
         base: sameDrag ? drag.elements : undefined,
         rewrap: true,
@@ -2323,7 +2411,7 @@ export default function App() {
       if (!api) throw new Error("editor ยังไม่พร้อม");
 
       const { elements: fresh } = buildGrid(spec);
-      const current = api.getSceneElements();
+      const current = withTombstones(api);
 
       let right = -Infinity;
       for (const el of current) {
@@ -2352,7 +2440,7 @@ export default function App() {
       const api = apiRef.current;
       if (!api) throw new Error("editor ยังไม่พร้อม");
       if (!meta?.grid) throw new Error("คลิกเลือก UML class ก่อน");
-      const result = updateClass(api.getSceneElements(), meta.grid, {
+      const result = updateClass(withTombstones(api), meta.grid, {
         ...spec,
         kind: "class",
       });
@@ -2390,7 +2478,7 @@ export default function App() {
         0,
         section === "fields" ? "+ field: type" : "+ method(type): type",
       );
-      const result = updateClass(api.getSceneElements(), grid, { [key]: lines });
+      const result = updateClass(withTombstones(api), grid, { [key]: lines });
       if (!result) return;
       const selectedElementIds = {};
       for (const el of result.elements) {
@@ -2417,7 +2505,7 @@ export default function App() {
       if (!spec) return;
       const selected = rows.filter((row) => row.grid === first.grid);
       const { fields, methods } = removeClassRows(spec, selected);
-      const result = updateClass(api.getSceneElements(), first.grid, { fields, methods });
+      const result = updateClass(withTombstones(api), first.grid, { fields, methods });
       if (!result) return;
       const selectedElementIds = {};
       for (const el of result.elements) {
@@ -2503,7 +2591,7 @@ export default function App() {
     const selectedElementIds = {};
     for (const el of placed) selectedElementIds[el.id] = true;
     api.updateScene({
-      elements: [...api.getSceneElements(), ...placed],
+      elements: [...withTombstones(api), ...placed],
       appState: { selectedElementIds },
       captureUpdate: "IMMEDIATELY",
     });

@@ -15,6 +15,7 @@ node_modules/
 
 # vite build output (rebuilt by the Dockerfile)
 app/dist/
+vendor/drawdb/dist/
 
 *.log
 

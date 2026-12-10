@@ -10,7 +10,8 @@ services:
     ports:
       - "5001:5002"
     volumes:
-      # one folder per board: <id>/scene.excalidraw + meta.json + history/{changes,daily}/*.excalidraw.gz
+      # one folder per board (<id>/scene.excalidraw + history/), plus
+      # /data/boards.db for all metadata; legacy .json files are left untouched
       - ./gallery/scenes:/data
       # catalogue page + previews: written at boot and refreshed after every save
       # (the server runs gallery/build.mjs --no-render; PNG previews come from the
