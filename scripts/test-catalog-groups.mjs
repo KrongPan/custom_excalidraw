@@ -796,6 +796,53 @@ const HELPERS = `
         menu: { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height },
       };
     },
+    previews: function () {
+      return Array.prototype.map.call(
+        document.querySelectorAll("#sections .card"),
+        function (card) {
+          var img = card.querySelector(".shot img");
+          var style = img ? getComputedStyle(img) : null;
+          var box = img ? img.getBoundingClientRect() : null;
+          return {
+            slug: card.dataset.slug,
+            opacity: style ? Number(style.opacity) : 0,
+            visibility: style ? style.visibility : "missing",
+            display: style ? style.display : "missing",
+            width: box ? box.width : 0,
+            height: box ? box.height : 0,
+            complete: !!(img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0),
+            naturalWidth: img ? img.naturalWidth : 0,
+          };
+        },
+      );
+    },
+    previewHit: function (index) {
+      var card = document.querySelectorAll("#sections .card")[index];
+      if (!card) return null;
+      var box = card.getBoundingClientRect();
+      var hit = document.elementFromPoint(box.left + 20, box.top + 20);
+      return {
+        tag: hit ? hit.tagName.toLowerCase() : null,
+        className: hit ? String(hit.className || "") : null,
+        insideShot: !!(hit && hit.closest && hit.closest(".shot")),
+      };
+    },
+    footerStart: function () {
+      var footer = document.querySelector("footer");
+      if (!footer) return null;
+      var range = document.createRange();
+      range.selectNodeContents(footer);
+      var box = range.getBoundingClientRect();
+      return { left: box.left, text: footer.textContent.trim() };
+    },
+    gridStart: function () {
+      var sections = Array.prototype.filter.call(
+        document.querySelectorAll("#sections .board-section"),
+        function (section) { return !section.hidden && section.querySelector(".card"); },
+      );
+      var grid = sections.length ? sections[0].querySelector(".grid") : document.querySelector("#grid");
+      return grid ? { left: grid.getBoundingClientRect().left } : null;
+    },
     overflow: function () {
       var el = document.documentElement;
       return { scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, scrollHeight: el.scrollHeight };
@@ -1001,6 +1048,86 @@ async function main() {
     check("sections: no-group board sits only in ไม่มีหมวดหมู่", JSON.stringify(none.unique) === JSON.stringify([SEEDS[2].id]), JSON.stringify(none.unique));
     check("sections: a board in a group is absent from __none__", !none.cards.includes(SEEDS[0].id) && !none.cards.includes(SEEDS[1].id));
     check("sections: each heading count equals the cards it shows", [g1, g2, none].every((section) => section.count === section.cards.length), `${g1.count}/${g2.count}/${none.count}`);
+
+    /* --------------------------------------------- previews and footer gutter */
+    // Every view paints a preview; bento is the risky one because its shot is
+    // an absolutely positioned negative-z child. Paint order is asserted with
+    // elementFromPoint, not just computed styles, so a preview hidden behind
+    // the card surface fails here even while its opacity/size look healthy.
+    const auditPreviews = async (label) => {
+      const previews = await cdp.evaluate("__t.previews()");
+      check(`${label}: all 3 tiles carry a preview`, previews.length === 3, JSON.stringify(previews.map((p) => p.slug)));
+      check(
+        `${label}: every preview is visible without hover`,
+        previews.length === 3 &&
+          previews.every((p) => p.opacity > 0 && p.visibility === "visible" && p.display !== "none" && p.width > 0 && p.height > 0 && p.complete),
+        JSON.stringify(previews),
+      );
+      const hits = [];
+      for (let index = 0; index < previews.length; index += 1) {
+        await cdp.evaluate(`(document.querySelectorAll("#sections .card")[${index}] || { scrollIntoView() {} }).scrollIntoView({ block: "center" })`);
+        await sleep(70);
+        hits.push(await cdp.evaluate(`__t.previewHit(${index})`));
+      }
+      check(`${label}: the preview is the painted surface`, previews.length === 3 && hits.every((hit) => hit && hit.insideShot), JSON.stringify(hits));
+    };
+    const auditFooter = async (label) => {
+      const footer = await cdp.evaluate("__t.footerStart()");
+      const grid = await cdp.evaluate("__t.gridStart()");
+      check(
+        `${label}: footer starts on the board grid's left edge`,
+        footer && grid && Math.abs(footer.left - grid.left) <= 1,
+        footer && grid ? `footer ${Math.round(footer.left)} / grid ${Math.round(grid.left)}` : "missing footer or grid",
+      );
+    };
+
+    await cdp.click('#view-switch .view-btn[data-view="bento"]');
+    await cdp.waitFor("document.body.dataset.view === 'bento'", { label: "bento view" });
+    await sleep(180);
+    await auditPreviews("bento 1440");
+    await auditFooter("bento 1440");
+    await cdp.evaluate("window.scrollTo(0, 0)");
+    await cdp.quiet();
+    const bentoLight = await cdp.screenshot(path.join(OUT, "bento-1440.png"));
+    check("bento 1440: screenshot captured", existsSync(bentoLight), bentoLight);
+
+    await cdp.viewport(375, 812);
+    await cdp.waitFor("window.innerWidth === 375", { label: "375 viewport" });
+    await sleep(220); // syncBento debounces a resize by 120ms
+    await auditPreviews("bento 375");
+    await auditFooter("bento 375");
+    await cdp.evaluate("window.scrollTo(0, 0)");
+    await cdp.quiet();
+    const bentoPhone = await cdp.screenshot(path.join(OUT, "bento-375.png"));
+    check("bento 375: screenshot captured", existsSync(bentoPhone), bentoPhone);
+
+    await cdp.viewport(1440, 900);
+    await cdp.waitFor("window.innerWidth === 1440", { label: "1440 viewport again" });
+    await sleep(220);
+    await cdp.click("#theme-toggle");
+    await cdp.waitFor("__t.theme().attr === 'dark'", { label: "bento dark" });
+    await sleep(80);
+    await auditPreviews("bento dark 1440");
+    await cdp.evaluate("window.scrollTo(0, 0)");
+    await cdp.quiet();
+    const bentoDark = await cdp.screenshot(path.join(OUT, "bento-dark.png"));
+    check("bento dark: screenshot captured", existsSync(bentoDark), bentoDark);
+    await cdp.click("#theme-toggle");
+    await cdp.waitFor("__t.theme().attr === 'light'", { label: "bento light again" });
+
+    /* card and list are not allowed to regress while bento gets the fix */
+    await cdp.click('#view-switch .view-btn[data-view="card"]');
+    await cdp.waitFor("document.body.dataset.view === 'card'", { label: "card view restored" });
+    await sleep(120);
+    await auditPreviews("card 1440");
+    await cdp.click('#view-switch .view-btn[data-view="list"]');
+    await cdp.waitFor("document.body.dataset.view === 'list'", { label: "list view" });
+    await sleep(120);
+    await auditPreviews("list 1440");
+    await cdp.click('#view-switch .view-btn[data-view="card"]');
+    await cdp.waitFor("document.body.dataset.view === 'card'", { label: "card view" });
+    await cdp.evaluate("localStorage.removeItem('boards-view')");
+    await sleep(100);
 
     /* ----------------------------------------------------------------- chips */
     const chips = await cdp.evaluate("__t.chips()");

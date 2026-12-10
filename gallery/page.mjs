@@ -510,7 +510,7 @@ try {
   a.auth-link:hover { background: var(--surface-hover); border-color: var(--line-strong); color: var(--accent-text); }
   /* the main column carries the gutter: the sidebar sits flush to the viewport
      edge, the boards start where its border ends */
-  #boards { padding: 18px 22px 0; }
+  #boards { padding: 18px var(--gutter) 0; }
   .grid {
     display: grid; gap: 15px;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -627,7 +627,9 @@ try {
   /* the room rail beside the boards: one link per room, the active one filled
      with the accent wash; on a phone the same rail slides in as a drawer */
   .shell { display: flex; align-items: stretch; min-height: 100vh; }
-  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  /* the column gutter: the board grid and the footer both read it, so the
+     timestamp starts on the same line as the first card at every width */
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; --gutter: 22px; }
   .side {
     flex: none; width: 240px; padding: 14px 12px 18px;
     position: sticky; top: 0; align-self: flex-start;
@@ -778,6 +780,11 @@ try {
     display: flex; flex-direction: column; overflow: hidden;
     background: var(--surface);
     border: 1px solid var(--line); border-radius: var(--radius-card);
+    /* A card is always its own stacking context. The bento preview is a
+       negative-z child painted above the card's surface; without this, that
+       only happened during :hover, when transform created a stacking context,
+       so the picture looked hover-revealed and stayed hidden on touch. */
+    isolation: isolate;
     transition: border-color .14s ease, transform .14s ease;
   }
   /* .card sets display:flex, which would otherwise override the hidden attribute
@@ -1121,7 +1128,8 @@ try {
     /* the field keeps its own fill, so a card scrolling underneath the bar can
        never read through the search box */
     input[type="search"] { background: var(--surface); }
-    #boards { padding: 14px 14px 0; }
+    .main { --gutter: 14px; }
+    #boards { padding: 14px var(--gutter) 0; }
     #groupbar {
       max-width: none; margin: 0 0 18px; padding: 8px 14px;
       border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
@@ -1266,7 +1274,7 @@ try {
   }
   .holdbtn .lbl { position: relative; }
   .holdbtn:disabled { cursor: default; }
-  footer { margin: 26px 0 0; color: var(--muted); font-size: 11px; }
+  footer { margin: 26px 0 0; padding: 0 var(--gutter); color: var(--muted); font-size: 11px; }
   .empty { margin: 38px 0; color: var(--muted); font-size: 13px; }
   /* shown only when the catalogue and the server disagree: the static cards
      stay put and this banner explains why they may be stale */
