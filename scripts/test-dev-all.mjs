@@ -179,9 +179,15 @@ async function buildFixtureSource(base) {
 
 async function main() {
   tmp = await mkdtemp(join(tmpdir(), "dev-all-test-"));
-  if (!existsSync(SOURCE)) {
+  // a fresh worktree has the folder but no boards in it; the fixture keeps the
+  // copy/mtime/thumbnail checks runnable there instead of asserting on nothing
+  const hasBoards = await readdir(SOURCE, { withFileTypes: true }).then(
+    (entries) => entries.some((entry) => entry.isDirectory() && !entry.name.startsWith(".")),
+    () => false,
+  );
+  if (!hasBoards) {
     SOURCE = await buildFixtureSource(join(tmp, "scenes"));
-    process.stdout.write(`  · no gallery/scenes here, using a fixture source at ${SOURCE}\n`);
+    process.stdout.write(`  · no boards in gallery/scenes here, using a fixture source at ${SOURCE}\n`);
   }
   const home = join(tmp, "home");
   await mkdir(home, { recursive: true });

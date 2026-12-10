@@ -1,8 +1,9 @@
 # custom_excalidraw — self-hosted Excalidraw boards
 
-แอปกระดานที่รันใน Docker แล้ว **เก็บกระดานเป็นไฟล์บนเซิร์ฟเวอร์ของเราเอง** ไม่ใช่ localStorage ของเบราว์เซอร์
+แอปกระดานที่รันใน Docker แล้ว **เก็บเนื้อกระดานเป็นไฟล์บนเซิร์ฟเวอร์ของเราเอง** ไม่ใช่ localStorage ของเบราว์เซอร์
 เปิดหน้า catalog เพื่อดู/สร้าง/จัดกลุ่มกระดาน แล้วเข้าแก้ทีละใบ — กระดานมีสองชนิด: **Excalidraw** (`/b/<id>`) สำหรับวาดแผนภาพ
 และ **drawDB** (`/d/<id>`) สำหรับออกแบบฐานข้อมูล/ตาราง/SQL; ทั้งคู่บันทึกอัตโนมัติทันทีที่มีการแก้
+ข้อมูลกำกับกระดาน (ห้อง/กลุ่ม/แท็ก/ชนิด) เก็บใน SQLite ผ่าน Prisma
 
 ```
 http://localhost:5001          # catalog + ตัวแก้ไข อยู่ origin เดียวกัน
@@ -14,24 +15,24 @@ http://localhost:5001          # catalog + ตัวแก้ไข อยู่
 
 **กระดานและ catalog**
 
-- กระดาน 1 ใบ = 1 โฟลเดอร์บนดิสก์ (`gallery/scenes/<id>/`) — ไม่มีฐานข้อมูล, ย้ายเครื่อง = คัดลอกโฟลเดอร์
+- กระดาน 1 ใบ = 1 โฟลเดอร์บนดิสก์ (`gallery/scenes/<id>/`) — เนื้อกระดานเป็นไฟล์ ส่วนข้อมูลกำกับอยู่ใน `boards.db`; ย้ายเครื่อง = คัดลอกทั้งโฟลเดอร์ data
 - หน้าแรกเป็น catalog การ์ดกระดาน พร้อมรูปพรีวิว, ช่องค้นหา (ชื่อ/คำอธิบาย/แท็ก) และปุ่ม `+ กระดานใหม่`
-- **กระดาน 2 ชนิด**: การ์ดติดป้าย `Excalidraw`/`drawDB`, กรองด้วย chip ชนิดกระดานได้ และ `+ กระดานใหม่` เปิด dialog ให้เลือกชนิดก่อนสร้าง (ชนิดเก็บใน `meta.json` เป็น `type`; กระดานเก่าที่ไม่มีฟิลด์นี้นับเป็น Excalidraw)
-- จัดหมวดหมู่กระดานได้ (ชื่อ + สี) — **หนึ่งกระดานอยู่ได้หมวดเดียว** จึงปรากฏใต้หมวดเดียวเสมอ (ไม่มีหมวด = อยู่ใต้ “ไม่มีหมวดหมู่”); เลือกหมวดใหม่จากเมนูบนการ์ด (ยิง PATCH ครั้งเดียวต่อการเปลี่ยนแล้วเมนูปิด)
-- แต่ละหมวดหุบ/กางได้ จำสถานะไว้ในเบราว์เซอร์; ค้นหาสลับกับ chip หมวดได้ (ผลคือส่วนตัดกัน)
-- **ห้อง (rooms)**: กระดานและหมวดถูกจัดเป็นห้อง — เห็นเฉพาะของห้องที่ตัวเองอยู่; พอเปิด `AUTH_MODE=header` ทุกทางเข้าถูกกรองด้วยห้องเดียวกัน (API, ดาวน์โหลด `/scenes/…`, รูปพรีวิว, หน้า `/b/<id>`, WebSocket) — กระดานของห้องอื่นตอบ `404` เหมือนไม่มีอยู่ ไม่ใช่ `403`; คำขอที่ไม่มีตัวตนเห็นเฉพาะห้อง `everyone`
+- **กระดาน 2 ชนิด**: การ์ดติดป้าย `Excalidraw`/`drawDB`, กรองด้วย chip ชนิดกระดานได้ และ `+ กระดานใหม่` เปิด dialog ให้เลือกชนิดก่อนสร้าง (ชนิดเก็บในฐานข้อมูลเป็น `type`; กระดานเก่านับเป็น Excalidraw)
+- จัดกลุ่มกระดานได้ (ชื่อ + สี) — **หนึ่งกระดานอยู่ได้กลุ่มเดียว** จึงปรากฏใต้กลุ่มเดียวเสมอ (ไม่มีกลุ่ม = อยู่ใต้หัวข้อ “ไม่มีกลุ่ม”); เลือกกลุ่มใหม่จากเมนูบนการ์ด (ยิง PATCH ครั้งเดียวต่อการเปลี่ยนแล้วเมนูปิด)
+- แต่ละกลุ่มหุบ/กางได้ จำสถานะไว้ในเบราว์เซอร์; ค้นหาสลับกับ chip กลุ่มได้ (ผลคือส่วนตัดกัน)
+- **ห้อง (rooms)**: กระดานและกลุ่มถูกจัดเป็นห้อง — เห็นเฉพาะของห้องที่ตัวเองอยู่; พอเปิด `AUTH_MODE=header` ทุกทางเข้าถูกกรองด้วยห้องเดียวกัน (API, ดาวน์โหลด `/scenes/…`, รูปพรีวิว, หน้า `/b/<id>`, WebSocket) — กระดานของห้องอื่นตอบ `404` เหมือนไม่มีอยู่ ไม่ใช่ `403`; คำขอที่ไม่มีตัวตนเห็นเฉพาะห้อง `everyone`
   - ห้อง `ทั่วไป` ตอน start ครั้งแรกเป็นห้องแบบ `everyone` — ทุกคนที่ล็อกอินเห็นหมด จึงไม่มีใครเสียกระดานเดิมตอนเปิดใช้ตัวตน; เปลี่ยนเป็นห้องธรรมดาได้ด้วย `PATCH {"everyone":false}`
   - สร้างห้องไหนก็เป็นเจ้าของห้องนั้นทันที; เพิ่ม/ถอดสมาชิก, เปลี่ยนชื่อ, ลบห้อง ทำได้เฉพาะเจ้าของห้อง และห้องต้องเหลือเจ้าของอย่างน้อย 1 คน (ลบตัวเองคนสุดท้าย = 409)
-  - ย้ายกระดานข้ามห้องได้ (`PATCH /api/boards/<id>/meta {"roomId":"…"}`) — ต้องเห็นทั้งห้องเก่าและห้องใหม่ และการย้ายจะถอดหมวดของกระดานออก เพราะหมวดเป็นของห้อง
+  - ย้ายกระดานข้ามห้องได้ (`PATCH /api/boards/<id>/meta {"roomId":"…"}`) — ต้องเห็นทั้งห้องเก่าและห้องใหม่ และการย้ายจะถอดกลุ่มของกระดานออก เพราะกลุ่มเป็นของห้อง
   - **หน้า catalog เป็นของทีละห้อง**: chip ข้างหัวเรื่องบอกห้องที่กำลังดูอยู่ เปิดเมนูแล้วเห็นทุกห้องที่ตัวเองเข้าถึงพร้อมจำนวนกระดาน สลับห้องได้ทันที (ไม่โหลดหน้าใหม่) และจำห้องไว้ใน `localStorage["boards-room"]` กับ `?room=<id>` — เปิดลิงก์ `?room=` ตรง ๆ ได้ ส่วน `+ กระดานใหม่` พาเข้าห้องที่กำลังดูอยู่
   - เมนู “จัดการห้องนี้” เปิด dialog เปลี่ยนชื่อ/สี, ดูรายชื่อสมาชิก, เพิ่มด้วย user id, เปลี่ยนเจ้าของ/สมาชิก, เอาออก, ออกจากห้อง และลบห้อง (ห้องต้องว่างก่อน; ปุ่มลบกดสองครั้ง) — เฉพาะเจ้าของห้อง
-  - การ์ดมีปุ่ม “ย้ายห้อง” เปิดรายการห้องอื่นที่เห็น แล้วยืนยันอีกครั้ง (บอกด้วยว่าหมวดของกระดานจะถูกล้าง)
+  - การ์ดมีปุ่ม “ย้ายห้อง” เปิดรายการห้องอื่นที่เห็น แล้วยืนยันอีกครั้ง (บอกด้วยว่ากลุ่มของกระดานจะถูกล้าง)
   - หน้า catalog ที่เสิร์ฟออกไปมีแค่กระดานของห้องนั้น — ชื่อ/พรีวิว/จำนวนของห้องอื่นไม่ถูกส่งไปเลย ไม่ใช่แค่ซ่อนด้วย CSS
   - `AUTH_MODE=none` = ไม่มีตัวตน ไม่มีการกันห้อง: เห็นทุกห้องและสลับได้ทุกห้อง โดย dialog บอกไว้ตรง ๆ ว่า “ยังไม่ได้เชื่อมระบบผู้ใช้ — ทุกคนเห็นทุกห้อง”
-  - สมาชิกทุกคนสร้าง/แก้/ย้ายกระดานในห้องได้ตามปกติ แต่ **ลบกระดานหรือลบหมวดเป็นสิทธิ์ของเจ้าของห้อง** (API ตอบ `403`) การ์ดของสมาชิกจึงไม่มีปุ่มลบ และ dialog ลบจะบอกว่าเฉพาะเจ้าของเท่านั้นถ้าสิทธิ์เพิ่งเปลี่ยน
+  - สมาชิกทุกคนสร้าง/แก้/ย้ายกระดานในห้องได้ตามปกติ แต่ **ลบกระดานหรือลบกลุ่มเป็นสิทธิ์ของเจ้าของห้อง** (API ตอบ `403`) การ์ดของสมาชิกจึงไม่มีปุ่มลบ และ dialog ลบจะบอกว่าเฉพาะเจ้าของเท่านั้นถ้าสิทธิ์เพิ่งเปลี่ยน
 - **สลับมุมมองได้ 3 แบบ** จากปุ่มที่แถวหัวเรื่อง — `การ์ด` (กริดการ์ดแนวตั้ง), `แถว` (แถวเต็มความกว้าง อ่านชื่อ/ขนาดง่าย) และ `bento` (กริดผสม: ใบที่เนื้อหาเยอะ/ผืนใหญ่กว่าได้ช่อง 2×2, ผืนกว้างได้ 2 คอลัมน์, ผืนสูงได้ 2 แถว ใบเล็กได้ 1 ช่อง) — ขนาดช่องคิดจากจำนวน element และสัดส่วนภาพของแต่ละกระดาน (คำนวณตอน build) และจำโหมดที่เลือกไว้ใน `localStorage["boards-view"]` โดยใช้ก่อนเฟรมแรก
-- **พับแถบหมวดหมู่** ด้วยปุ่มที่มุมขวาของหัวเรื่อง: พับแล้วเหลือหัวเรื่องแถวเดียว ความสูง 56px (จากเดิมที่บวมได้ทั้งจอเมื่อหมวดเยอะ) จำสถานะใน `localStorage["boards-bar"]`; ถ้ากำลังกรองด้วย chip อยู่จะมีจุดบอกว่าซ่อนฟิลเตอร์ไว้ และกดแล้วกางกลับมาเห็นชิปพร้อมสถานะเดิม
-- เปลี่ยนชื่อ/คำอธิบาย/หมวดจากหน้ารวมที่เดียว — คนที่เปิดกระดานอยู่เห็นชื่อใหม่ทันที
+- **พับแถบกลุ่ม** ด้วยปุ่มที่มุมขวาของหัวเรื่อง: พับแล้วเหลือหัวเรื่องแถวเดียว ความสูง 56px (จากเดิมที่บวมได้ทั้งจอเมื่อกลุ่มเยอะ) จำสถานะใน `localStorage["boards-bar"]`; ถ้ากำลังกรองด้วย chip อยู่จะมีจุดบอกว่าซ่อนฟิลเตอร์ไว้ และกดแล้วกางกลับมาเห็นชิปพร้อมสถานะเดิม
+- เปลี่ยนชื่อ/คำอธิบาย/กลุ่มจากหน้ารวมที่เดียว — คนที่เปิดกระดานอยู่เห็นชื่อใหม่ทันที
 - ลบกระดานเป็นแบบ **กดค้าง 1.1 วินาที** ใน dialog ยืนยัน (กันเผลอกด)
 - ธีม light/dark ทั้งหน้า catalog และหน้าแก้ไข (จำค่าต่อกระดาน / ต่อเบราว์เซอร์, ไม่กระพริบตอนโหลด)
 
@@ -214,7 +215,9 @@ app/                    # ตัวแอป (React + @excalidraw/excalidraw 0.1
   src/GridResizeControl.jsx # ลากเส้นแบ่งช่องเพื่อยืดแถว/คอลัมน์
   src/HistoryPanel.jsx  # แผงประวัติ + การกู้คืน
   src/tools/LassoTool.jsx
-  server.mjs            # node:http API + WebSocket ต่อกระดาน + static (dependency เดียว: ws)
+  server.mjs            # node:http API + WebSocket ต่อกระดาน + static
+  db.mjs                # ชั้นเก็บ metadata เดียวของแอป (Prisma + SQLite/Postgres) — ที่เดียวที่ import @prisma/client
+  prisma/schema.prisma  # โมเดล ผู้ใช้/ห้อง/สมาชิก/กลุ่ม/กระดาน/join/ประวัติ + migrations
   identity.mjs          # ชั้นระบุตัวผู้ใช้ (pluggable ตาม AUTH_MODE) — ใช้ทั้ง HTTP และ WebSocket
   oidc.mjs              # เส้นทาง /auth/login, /auth/callback, /auth/logout (openid-client + PKCE + session cookie)
   drawdbBoards.mjs      # เก็บ/อ่าน diagram ของ drawDB แบบมีเวอร์ชัน + พรีวิว + snapshot
@@ -223,7 +226,10 @@ app/                    # ตัวแอป (React + @excalidraw/excalidraw 0.1
 vendor/drawdb/          # drawDB fork (AGPL-3.0) + hosted bridge ใน src/host/hosted.js
 gallery/
   scenes/               # ← กระดานทั้งหมด (<id>/scene.excalidraw) ไดเรกทอรีเดียวกับที่ API อ่าน/เขียน
-    .groups.json        # หมวดหมู่กระดาน (ชื่อ+สี) ไฟล์เดียว — ไม่ถูกนับเป็นกระดาน
+    boards.db           # ฐานข้อมูล metadata (ผู้ใช้/ห้อง/กลุ่ม/ชื่อกระดาน/ชนิด+version drawDB/ประวัติ) — สร้างเองตอน start
+    .groups.json        # ของเก่า: อ่านครั้งเดียวตอน import แล้วไม่ถูกเขียนอีก
+    .rooms.json         # ของเก่า: เหมือน .groups.json
+    <id>.meta.json      # ของเก่า: เหมือน .groups.json (คงไว้ให้ rollback ได้)
   build.mjs             # สแกน scenes/<id>/ -> พรีวิว PNG + catalog (index.html)
   site/                 # ผลลัพธ์ของ build.mjs (ไม่ commit)
 docker/entrypoint.sh    # ตอน start: migrate กระดานรุ่นแบน + เขียน catalog
@@ -240,13 +246,12 @@ scripts/                # CLI สร้างตาราง, migrate, watch-pre
 ```
 gallery/scenes/<id>/
   scene.excalidraw               ← กระดาน Excalidraw (JSON มาตรฐานของ Excalidraw)
-  meta.json                      ← ชื่อ/คำอธิบาย/กลุ่ม/ชนิด (`type`) + ผู้สร้าง/ผู้แก้ล่าสุด (ไม่มีก็ได้)
-  history/index.json             ← ใครเป็นคนเซฟที่ทำให้เกิด snapshot แต่ละไฟล์ (ไม่มีก็ได้)
+  (metadata: ชื่อ/คำอธิบาย/กลุ่ม/แท็ก/ห้อง/ชนิด + ผู้สร้าง/ผู้แก้ อยู่ในฐานข้อมูล ไม่ใช่ไฟล์)
   history/changes/<เวลา ISO>.excalidraw.gz  ← สำเนาก่อนถูกเขียนทับ (ทุก 30 ครั้งที่เซฟ)
   history/daily/<วันที่>.excalidraw.gz      ← สำเนาสุดท้ายของแต่ละวัน (เก็บ 30 วัน)
 
   # เฉพาะกระดาน drawDB (แทน scene.excalidraw)
-  drawdb.json                    ← `{version, updatedAt, updatedBy, diagram}` เอกสารเดียวที่ editor อ่าน/เขียน
+  drawdb.json                    ← `{updatedAt, updatedBy, diagram}` เอกสารเดียวที่ editor อ่าน/เขียน; เลข `version` สำหรับ optimistic lock อยู่ในฐานข้อมูล
   drawdb-preview.png             ← พรีวิวที่ editor อัปโหลด (ใช้บนการ์ด catalog)
   history/drawdb-changes/*.json.gz  ← snapshot ห่างกัน ≥30 วินาที (เก็บ 50 ชุด)
   history/drawdb-daily/*.json.gz    ← snapshot ชั่วโมงละไฟล์ (เก็บ 30 วัน)
@@ -258,18 +263,33 @@ gallery/scenes/<id>/
 - `HISTORY_KEEP=0` = ปิด history ทั้งหมด (ไม่เขียนอะไรใต้ `history/` เลย)
 - เซิร์ฟเวอร์ **แปลงไฟล์ history รุ่นแบนตอน start ครั้งเดียว** (รันซ้ำได้): ไฟล์ใหม่สุดของแต่ละวัน → `daily/` (ไม่เกิน `HISTORY_DAYS` วัน), ที่เหลือใหม่สุด → `changes/` (ไม่เกิน `HISTORY_KEEP` ชุด) แล้วลบไฟล์เดิมที่เหลือทิ้ง; ปิดด้วย `HISTORY_MIGRATE=0`; สรุปหนึ่งบรรทัดต่อกระดานลง log
   (วันของแต่ละ snapshot ดูจาก **mtime ของไฟล์** — คัดลอกข้อมูลด้วย `ditto`/`cp -a` เสมอ ถ้าเครื่องมือทิ้ง mtime ทุกไฟล์จะกลายเป็นวันเดียวกันและ log จะเตือน)
-- หมวดหมู่เก็บรวมที่ `gallery/scenes/.groups.json` ไฟล์เดียว (ขึ้นต้นด้วยจุด จึงไม่ถูกนับเป็นกระดาน)
-- ห้องเก็บรวมที่ `gallery/scenes/.rooms.json` ไฟล์เดียว: `{version:1, rooms:[{id,name,color,everyone,members:[…],createdAt,updatedAt}]}` — `id` หน้าตา `/^room_[0-9a-f]{8}$/`, สมาชิกแต่ละคนเป็น `{userId, role}` โดย `role` = `owner`/`member`
-- กระดานจำห้องของตัวเองไว้ใน `meta.json` (`"roomId"`) และหมวดจำห้องไว้ใน `.groups.json` (`"roomId"` ต่อหมวด)
+- **scene และ snapshot ยังเป็นไฟล์** ใต้โฟลเดอร์กระดานเหมือนเดิม ส่วน **metadata ทั้งหมดอยู่ในฐานข้อมูล**: ผู้ใช้ที่ระบบเห็น, ห้อง+สมาชิก+role, กลุ่ม (แยกตามห้อง), ชื่อ/คำอธิบาย/แท็ก/ห้อง/ชนิดกระดาน (`type`) + เลข version ของ drawDB/ผู้สร้าง-ผู้แก้ของกระดาน, ตาราง join กระดาน↔กลุ่ม และ index ของประวัติ — เข้าถึงผ่าน `app/db.mjs` ที่เดียว (`server.mjs` ไม่ import Prisma เอง)
+- กระดานรุ่นเก่าไม่มีคอลัมน์ `type` ตอน import จึงได้ค่าเริ่มต้น `excalidraw`; กระดาน drawDB รุ่นเก่าที่มี `drawdb.json` จะยก `version` ในไฟล์เข้า `drawdbVersion` ครั้งเดียว แล้วไฟล์จะไม่เก็บเลขนั้นอีก
+- ค่าเริ่มต้นเป็น SQLite ที่ `file:<DATA_DIR>/boards.db` (`DATABASE_URL`) เปิด WAL + busy_timeout 5 วินาที; ทุกการเปลี่ยนหลายขั้น (ย้ายห้อง, ลบห้อง/กลุ่ม, import) อยู่ใน transaction เดียว
+- กลุ่มและห้อง **ไม่ผูกด้วย foreign key** โดยตั้งใจ: `roomId` ที่ชี้ห้องที่ถูกลบยังอ่านได้เหมือนเดิม (แอปตีความเป็นห้องกลาง) ซึ่งเป็นพฤติกรรมเดิมของไฟล์ JSON
   - ไม่มี `roomId` (หรือชี้ไปห้องที่หายไปแล้ว) = ถือว่าอยู่ห้อง `everyone` ตั้งต้น; ถ้าไม่มีห้อง `everyone` เหลืออยู่ กระดานนั้นจะเห็นได้เฉพาะผู้ดูแล (กันไม่ให้กระดานหลุดมือคนที่ซ่อมได้)
-- **start ครั้งแรกหลังอัปเดต** เซิร์ฟเวอร์สร้างห้อง `ทั่วไป` ให้ก่อน แล้วย้ายกระดาน/หมวดที่ยังไม่มีห้องเข้าไป (มี `.rooms.json` อยู่แล้วจะข้าม) และพิมพ์สรุปหนึ่งบรรทัดลง log — ข้อมูลเดิมไม่ถูกแก้อย่างอื่น
+- **start ครั้งแรกหลังอัปเดต** (ยังไม่มี marker ในฐานข้อมูล) เซิร์ฟเวอร์ import `.rooms.json`, `.groups.json`, `meta.json`/`<id>.meta.json` และ `history/index.json` เข้าฐานข้อมูลใน transaction เดียว แล้วสร้างห้อง `ทั่วไป` ให้กระดาน/กลุ่มที่ยังไม่มีห้อง — ไฟล์ JSON **ไม่ถูกแก้หรือลบ** จึง rollback ได้ด้วยการถอย image กลับ (เวอร์ชันเก่าอ่านไฟล์เดิม) และ import รอบสองเป็น no-op เพราะมี marker
+  - ถ้า import ล้มกลางทาง transaction ทั้งก้อนถูกยกเลิกและ start ใหม่จะลองอีกครั้ง
+  - หลัง import แล้ว ไฟล์ `.rooms.json`/`.groups.json`/`meta.json` เป็นเพียงของเก่าที่ไม่มีใครอ่าน — แก้ไฟล์เหล่านั้นจะไม่มีผล
 - ไฟล์ดิบของทุกกระดานอยู่ที่ `/scenes/<id>.excalidraw` — ดาวน์โหลดจากการ์ดในหน้ารวมได้
-- สำรอง: `cp -a gallery/scenes ~/backups/scenes-$(date +%F)` ได้ทั้ง scene, meta และ history
+- สำรอง: หยุด container แล้ว `cp -a gallery/scenes ~/backups/scenes-$(date +%F)` (ได้ทั้ง scene, history และ `boards.db` ถ้าเก็บ DATA_DIR เดียวกัน) — หรือ `sqlite3 boards.db ".backup ..."` ถ้าต้องการสำรองขณะรัน
 - กู้ snapshot: `gunzip -c gallery/scenes/<id>/history/changes/<ไฟล์>.excalidraw.gz > gallery/scenes/<id>/scene.excalidraw` (ของชั้น `daily/` ก็แบบเดียวกัน)
   (snapshot ถูกเก็บ**ก่อน**เขียนทับ จึงเป็นเนื้อหาของเซฟครั้งก่อนหน้า; ถ้าแอปเปิดอยู่ให้หยุดแก้ก่อนวางไฟล์)
 - **undo ในตัว Excalidraw ไม่ใช่ history ที่เก็บถาวร** — undo stack อยู่ในหน่วยความจำแท็บนั้น สิ่งที่คงอยู่คือ snapshot ข้างต้น
 
 `id` ต้องตรง `/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/`; static ป้องกัน traversal ด้วยการเช็ก path ให้อยู่ใน root และ `/scenes/…` เสิร์ฟเฉพาะ id ที่ผ่าน regex (ยิง `history/` ผ่าน HTTP ไม่ได้ ต้องอ่านผ่าน `/api/boards/:id/history/…`)
+
+### เปลี่ยนจาก SQLite ไป PostgreSQL
+
+migration ชุดปัจจุบันเขียนเฉพาะ SQLite จึงใช้กับ Postgres ตรง ๆ ไม่ได้ — สร้าง baseline ใหม่ครั้งเดียวตอนย้าย:
+
+1. แก้ `app/prisma/schema.prisma`: `provider = "postgresql"` (โมเดลไม่ต้องแก้; `Json` → `jsonb`, id/DateTime เป็นชนิดที่ Prisma แปลงให้)
+2. ลบ `app/prisma/migrations/` ทั้งโฟลเดอร์ แล้วรัน `cd app && DATABASE_URL=postgresql://… npx prisma migrate dev --name init` เพื่อสร้าง baseline สำหรับ Postgres (ทำที่เครื่อง dev; อย่าให้ production สร้างเอง)
+3. ตั้ง `DATABASE_URL` ของ container เป็น connection string ของ Postgres แล้ว `docker compose up -d --build` — entrypoint รัน `prisma migrate deploy` ให้เอง
+4. ย้ายข้อมูล: เปิดเซิร์ฟเวอร์ชั่วคราวด้วย `DATA_DIR` เดิมแต่ `DATABASE_URL` ชี้ Postgres ปลายทาง — import จะทำงานครั้งแรก (marker ยังไม่มี) และคัดลอก metadata ทั้งหมดให้
+5. อย่าลบโฟลเดอร์ `DATA_DIR` เดิมจนกว่าจะตรวจแล้ว; scene/history ยังต้องใช้โฟลเดอร์นั้นต่อ (ฐานข้อมูลเก็บแค่ metadata)
+
+หมายเหตุ: SQL ใน `db.mjs` เป็น Prisma API ล้วน (ไม่มี raw query ยกเว้น `PRAGMA` ตอนเปิด SQLite ซึ่งข้ามเมื่อเป็น provider อื่น)
 
 ---
 
@@ -306,7 +326,7 @@ curl -s localhost:5002/api/me
 - ค่า header ถูกอ่านเป็น UTF-8 (ชื่อไทยไม่เพี้ยน) และถูกลัดความยาว; ค่าที่ URL-encode มาก็ถอดให้
 - `AUTH_REQUIRED=1` = บังคับมีตัวตน: `/api/*` ตอบ `401`, WebSocket upgrade ถูกปฏิเสธ `401` และ **เนื้อหากระดานก็ต้องล็อกอินก่อน** — หน้า catalog `/` และ `/index.html`, `/new` (หน้าเปล่า), หน้า `/b/<id>`, `/scenes/…` (scene/ดาวน์โหลด), `/gallery/…` (รูปพรีวิว, manifest, หน้า catalog ที่ build ไว้) ตอบ `401 authentication required` ทั้งหมด; ยกเว้น `GET /api/health` กับ `GET /api/me` (ต้องตอบได้เสมอ เพื่อให้ healthcheck และหน้าเว็บที่ยังไม่ล็อกอินรู้สถานะ) — ไฟล์ bundle ของแอป (`/assets/…`) ยังโหลดได้ แต่ไม่มีหน้าไหนเรียกถึงมันถ้ายังไม่ล็อกอิน. **ในโหมด `oidc` หน้าเว็บจะพาไปล็อกอินแทน**: `/`, `/index.html`, `/b/<id>`, `/new` ตอบ `302` ไป `/auth/login?returnTo=<path>` ส่วน `/api/*`, `/scenes/…`, `/gallery/…` และ WebSocket ยังตอบ `401` เหมือนเดิม (สคริปต์ต้องเห็นการปฏิเสธจริง ไม่ใช่หน้า HTML)
 - **anonymous ไม่ใช่สมาชิกของอะไร**: พอเปิด `AUTH_MODE=header` คำขอที่ไม่มีตัวตนเห็นเฉพาะห้องที่ตั้ง `everyone: true` (ห้อง `ทั่วไป` ตั้งต้น) — ทั้ง `/api/boards`, `/api/groups`, หน้า catalog, รูปพรีวิว, `/scenes/…`, `/b/<id>` และ WebSocket; ห้องอื่นตอบ `404` เหมือนไม่มีอยู่ (ไม่ใช่ `403`) ส่วน `AUTH_MODE=none` ยังเห็นทุกห้องเหมือนก่อนมี rooms
-- **ลบกระดาน/ลบหมวด = สิทธิ์ของเจ้าของห้อง**: สมาชิกสร้างและแก้ได้ตามปกติ แต่ `DELETE /api/boards/:id` และ `DELETE /api/groups/:id` ของห้องที่ตัวเองเป็นแค่สมาชิกตอบ `403`; หน้า catalog ไม่วาดปุ่มลบให้คนที่ไม่ใช่เจ้าของ (สลับไปห้องที่ตัวเองเป็นเจ้าของแล้วปุ่มจะขึ้น) และถ้าสิทธิ์เปลี่ยนระหว่างเปิดหน้าอยู่ ปุ่มที่กดไปแล้วจะขึ้นข้อความว่าเฉพาะเจ้าของเท่านั้น ไม่ใช่ “ลองใหม่อีกครั้ง”
+- **ลบกระดาน/ลบกลุ่ม = สิทธิ์ของเจ้าของห้อง**: สมาชิกสร้างและแก้ได้ตามปกติ แต่ `DELETE /api/boards/:id` และ `DELETE /api/groups/:id` ของห้องที่ตัวเองเป็นแค่สมาชิกตอบ `403`; หน้า catalog ไม่วาดปุ่มลบให้คนที่ไม่ใช่เจ้าของ (สลับไปห้องที่ตัวเองเป็นเจ้าของแล้วปุ่มจะขึ้น) และถ้าสิทธิ์เปลี่ยนระหว่างเปิดหน้าอยู่ ปุ่มที่กดไปแล้วจะขึ้นข้อความว่าเฉพาะเจ้าของเท่านั้น ไม่ใช่ “ลองใหม่อีกครั้ง”
 - **คำขอที่เปลี่ยนข้อมูลต้องมาจากเว็บเดียวกัน**: ถ้าเบราว์เซอร์แนบ `Origin` มา แล้วไม่ตรงกับ host ที่ร้องขอ (หรือไม่อยู่ใน `ALLOWED_ORIGINS`) จะตอบ `403 cross-origin request refused` — กัน CSRF ครอบทั้ง `/api/*` ที่เขียนข้อมูลและการ upgrade WebSocket; ตั้ง `ALLOWED_ORIGINS=https://boards.example.com,https://boards.example.net` (คั่นด้วย comma) เมื่อมีหน้าเว็บอื่นที่ต้องยิงเข้ามาจริง ๆ; ค่าที่ผิดรูปแบบทำให้เซิร์ฟเวอร์ไม่ start และบอกค่าที่ผิดใน log
 - `AUTH_MODE` ที่ไม่รู้จัก หรือ `AUTH_TRUSTED_PROXIES` ที่ผิดรูปแบบ → เซิร์ฟเวอร์ **ไม่ยอม start** และบอกสาเหตุใน log
 - ตัวอย่างหลัง nginx ที่ยืนยันตัวตนด้วย `auth_request` ไว้แล้ว:
@@ -494,10 +514,11 @@ node app/server.mjs
 
 | ที่ | ฟิลด์ |
 |---|---|
-| `meta.json` ของกระดาน | `createdBy`, `updatedBy` = `{id,name}` + `updatedAt` (ตอนสร้างบันทึกแค่ `createdBy`) |
-| `meta.json` — เปลี่ยนชื่อ/คำอธิบาย/หมวด | `updatedBy` + `updatedAt` |
-| `.groups.json` | `createdBy` ตอนสร้าง, `updatedBy` ตอนเปลี่ยนชื่อ/สี |
-| `history/index.json` | `{ "<ไฟล์>.excalidraw.gz": { by, savedAt } }` — actor คือคนที่กดเซฟครั้งที่ทำให้เกิด snapshot นั้น; GET history แนบ `by` มาให้ทุกแถว (ไฟล์ `.gz` ไม่ถูกแตะ) |
+| ตาราง `Board` | `createdBy`, `updatedBy` = `{id,name}` + `updatedAt` (ตอนสร้างบันทึกแค่ `createdBy`) |
+| `Board` — เปลี่ยนชื่อ/คำอธิบาย/กลุ่ม/ห้อง | `updatedBy` + `updatedAt` |
+| ตาราง `Category` | `createdBy` ตอนสร้าง, `updatedBy` ตอนเปลี่ยนชื่อ/สี |
+| ตาราง `HistoryNote` | `{ boardId, name, actorId, actorName, savedAt }` — actor คือคนที่กดเซฟครั้งที่ทำให้เกิด snapshot นั้น; GET history แนบ `by` มาให้ทุกแถว (ไฟล์ `.gz` ไม่ถูกแตะ) |
+| ตาราง `User` | `id`, `name`, `firstSeenAt`, `lastSeenAt` — อัปเดตไม่ถี่กว่าวินาทีละครั้งต่อคน |
 | การกู้คืนประวัติ | ทั้ง snapshot ที่เกิดจากการกู้คืน และ snapshot "ก่อนกู้คืน" ถูกบันทึกด้วยชื่อคนที่กดกู้คืน |
 
 โหมด `none` ไม่มีตัวตนจริง แต่ editor ยังส่งชื่อที่ผู้ใช้ตั้งเอง (ค่าเริ่มต้น `แขก NN`, เก็บใน `localStorage`) มากับคำขอเขียน
@@ -512,7 +533,7 @@ node app/server.mjs
 |---|---|---|
 | GET | `/api/health` | `{ ok: true, commit, date, dataDir }` — `commit`/`date` มาจากตอน build (ไม่ตั้ง = `"dev"`); ตอบเสมอแม้เปิด `AUTH_REQUIRED=1` |
 | GET | `/api/me` | `{id,name,email,roles,source}` ของผู้เรียก หรือ `{anonymous:true}` — ตอบเสมอแม้เปิด `AUTH_REQUIRED=1`; โหมด `oidc` เพิ่ม `authMode:"oidc"` กับ `loginUrl:"/auth/login"` ให้หน้าเว็บรู้ว่าจะพาไปล็อกอิน/ออกตรงไหน (โหมด `none`/`header` ไม่มีสองฟิลด์นี้) |
-| GET | `/api/boards` | `{boards:[{id,title,subtitle,groupId,groupIds,roomId,bytes,updated,elements}]}` (`groupId` = หมวดเดียวของกระดาน หรือ `null`, `groupIds` = `[]`/`[groupId]` ไว้ให้การ์ดรุ่นเก่าอ่าน, `roomId` = ห้อง) — `?room=<id>` กรองเฉพาะห้องนั้น (ห้องที่มองไม่เห็น 404, id ผิดรูปแบบ 400); ไม่ส่ง `?room=` = ทุกห้องที่เห็น (คำขอที่ไม่มีตัวตน = เฉพาะห้อง `everyone`) |
+| GET | `/api/boards` | `{boards:[{id,title,subtitle,groupId,groupIds,roomId,type,bytes,updated,elements}]}` (`groupId` = กลุ่มเดียวของกระดาน หรือ `null`, `groupIds` = `[]`/`[groupId]` ไว้ให้การ์ดรุ่นเก่าอ่าน, `roomId` = ห้อง, `type` = `excalidraw`/`drawdb`) — `?room=<id>` กรองเฉพาะห้องนั้น (ห้องที่มองไม่เห็น 404, id ผิดรูปแบบ 400); ไม่ส่ง `?room=` = ทุกห้องที่เห็น (คำขอที่ไม่มีตัวตน = เฉพาะห้อง `everyone`) |
 | POST | `/api/boards` | สร้างใหม่ body `{"name":"...","roomId":"...","type":"excalidraw"\|"drawdb"}` คืน `{id, scene, roomId, type}` (drawDB ยังมี scene ว่างเป็นที่คั่นให้ catalog รู้จักโฟลเดอร์); ไม่ส่ง `type` = `excalidraw`; ไม่ส่ง `roomId` = ห้อง `everyone` ตั้งต้น (ถ้าอยู่); ห้องที่มองไม่เห็น 403 |
 | GET | `/api/boards/:id/diagram` | (drawDB) `{version, updatedAt, updatedBy, diagram}` — `version:0, diagram:null` ถ้ายังไม่เคยเซฟ; กระดานชนิดอื่น 400 |
 | PUT | `/api/boards/:id/diagram` | (drawDB) body `{version, diagram}` — version ต้องตรงกับปัจจุบัน ไม่งั้น `409 {version}`; สำเร็จ `{version, updatedAt}`; diagram ต้องมี `tables`/`references` เป็น array (สูงสุด 5,000 แถว, 20MB) |
@@ -526,17 +547,17 @@ node app/server.mjs
 | GET | `/api/boards/:id/history/changes/:name` | เนื้อ scene ใน snapshot (แตก gzip ให้แล้ว); ชื่อผิดรูปแบบ 400, ไม่พบไฟล์ 404 |
 | GET | `/api/boards/:id/history/daily/:name` | เหมือนข้างบน แต่ของชั้น `daily` |
 | POST | `/api/boards/:id/history/restore` | body `{"tier":"changes"\|"daily","name":"…"}` → เขียน snapshot นั้นทับ scene ของกระดาน คืน **scene ที่กู้คืน**; ก่อนเขียนจะเก็บ scene ปัจจุบันเป็น snapshot ใหม่ในชั้น `changes` ก่อนเสมอ (แม้ตัวนับยังไม่ครบ `HISTORY_EVERY`) แล้ว broadcast `{type:"update", scene, restore:true}` ให้ทุกแท็บของกระดาน (แท็บที่ได้ `restore` แทนที่ element ทั้งชุด ไม่ merge); `tier`/`name` ผิดรูปแบบหรือ traversal 400, ไม่พบไฟล์ 404 |
-| GET | `/api/boards/:id/meta` | `{id,title,subtitle,tags,groupId,groupIds,createdBy?,updatedBy?,updatedAt?}` — `title` ว่างแปลว่าใช้ `id`, `groupId` เป็น `null` เมื่อไม่มีหมวด และ `groupIds` เป็น `[]`/`[groupId]` เสมอ; ฟิลด์ผู้ใช้มีเฉพาะเมื่อรู้ตัวตนจริง (หรือมีชื่อจาก editor) |
-| PATCH | `/api/boards/:id/meta` | เปลี่ยนชื่อ/หมวด/ห้อง — `{"title":"..."}`, `{"groupId":"grp_…"}` (ตั้งหมวดเดียว, `""`/`null` = ล้าง, id ไม่มีจริง 404) หรือแบบเดิม `{"groupIds":["grp_…"]}` ที่ใส่ได้ไม่เกิน 1 id (`[]` = ล้าง, เกิน 1 ตัว 400); `{"roomId":"room_…"}` = ย้ายห้อง (ต้องเห็นทั้งสองห้อง, id ไม่มีจริง/มองไม่เห็น 404) — ส่ง `roomId` พร้อม `groupIds`/`groupId` พร้อมกันไม่ได้ (400) เพราะย้ายห้องถอดหมวดให้อยู่แล้ว; หมวดที่ย้ายมาใส่ต้องเป็นของห้องนั้น |
+| GET | `/api/boards/:id/meta` | `{id,title,subtitle,tags,groupId,groupIds,createdBy?,updatedBy?,updatedAt?}` — `title` ว่างแปลว่าใช้ `id`, `groupId` เป็น `null` เมื่อไม่มีกลุ่ม และ `groupIds` เป็น `[]`/`[groupId]` เสมอ; ฟิลด์ผู้ใช้มีเฉพาะเมื่อรู้ตัวตนจริง (หรือมีชื่อจาก editor) |
+| PATCH | `/api/boards/:id/meta` | เปลี่ยนชื่อ/กลุ่ม/ห้อง — `{"title":"..."}`, `{"groupId":"grp_…"}` (ตั้งกลุ่มเดียว, `""`/`null` = ล้าง, id ไม่มีจริง 404) หรือแบบเดิม `{"groupIds":["grp_…"]}` ที่ใส่ได้ไม่เกิน 1 id (`[]` = ล้าง, เกิน 1 ตัว 400); `{"roomId":"room_…"}` = ย้ายห้อง (ต้องเห็นทั้งสองห้อง, id ไม่มีจริง/มองไม่เห็น 404) — ส่ง `roomId` พร้อม `groupIds`/`groupId` พร้อมกันไม่ได้ (400) เพราะย้ายห้องถอดกลุ่มให้อยู่แล้ว; กลุ่มที่ย้ายมาใส่ต้องเป็นของห้องนั้น |
 | DELETE | `/api/boards/:id` | ลบทั้งโฟลเดอร์ + แจ้ง socket (`{type:"deleted"}`) — **เฉพาะเจ้าของห้องของกระดาน** (สมาชิกได้ `403`); กระดานที่ไม่ผูกห้องยังลบได้เหมือนเดิม |
-| GET | `/api/groups` | `{groups:[{id,name,color,roomId,createdAt,updatedAt,createdBy?,updatedBy?,count}]}` — `count` = จำนวนกระดานในหมวดนี้ (หนึ่งกระดานนับได้หมวดเดียว); `?room=<id>` กรองเฉพาะห้อง |
-| POST | `/api/groups` | สร้างหมวด `{"name":"...","color":"...","roomId":"..."}` (ไม่ใส่สี = `violet`, ไม่ใส่ห้อง = ห้อง `everyone`); ชื่อซ้ำ *ในห้องเดียวกัน* 409 |
+| GET | `/api/groups` | `{groups:[{id,name,color,roomId,createdAt,updatedAt,createdBy?,updatedBy?,count}]}` — `count` = จำนวนกระดานในกลุ่มนี้ (หนึ่งกระดานนับได้กลุ่มเดียว); `?room=<id>` กรองเฉพาะห้อง |
+| POST | `/api/groups` | สร้างกลุ่ม `{"name":"...","color":"...","roomId":"..."}` (ไม่ใส่สี = `violet`, ไม่ใส่ห้อง = ห้อง `everyone`); ชื่อซ้ำ *ในห้องเดียวกัน* 409 |
 | PATCH | `/api/groups/:id` | เปลี่ยนชื่อ/สี |
-| DELETE | `/api/groups/:id` | ลบหมวด — กระดานที่อยู่ในหมวดนี้กลายเป็น “ไม่มีหมวดหมู่” (กระดานไม่ถูกลบ); คืน `{deleted, moved}` — **เฉพาะเจ้าของห้อง** (สมาชิกได้ `403`) |
+| DELETE | `/api/groups/:id` | ลบกลุ่ม — กระดานที่อยู่ในกลุ่มนี้กลายเป็น “ไม่มีกลุ่ม” (กระดานไม่ถูกลบ); คืน `{deleted, moved}` — **เฉพาะเจ้าของห้อง** (สมาชิกได้ `403`) |
 | GET | `/api/rooms` | `{rooms:[{id,name,color,everyone,role,memberCount,boardCount}]}` — เฉพาะห้องที่ผู้เรียกเห็น (`role` = บทบาทของเขาในห้องนั้น) |
 | POST | `/api/rooms` | สร้างห้อง `{"name":"...","color":"...","everyone":true\|false}` (ไม่ใส่สี = `violet`); ผู้สร้างเป็นเจ้าของห้อง; ชื่อซ้ำ 409, ชื่อว่างหรือเกิน 40 ตัว 400 |
 | PATCH | `/api/rooms/:id` | เปลี่ยนชื่อ/สี/`everyone` — เฉพาะเจ้าของห้อง (คนอื่น 403), ไม่ได้ส่งอะไรเลย 400, ชื่อไปชนห้องอื่น 409 |
-| DELETE | `/api/rooms/:id` | ลบห้อง — ลบได้เฉพาะห้องว่าง (ยังมีกระดาน/หมวด 409 บอกจำนวน) |
+| DELETE | `/api/rooms/:id` | ลบห้อง — ลบได้เฉพาะห้องว่าง (ยังมีกระดาน/กลุ่ม 409 บอกจำนวน) |
 | GET | `/api/rooms/:id/members` | `{room, members:[{userId,role,addedBy?,addedAt}]}` |
 | POST | `/api/rooms/:id/members` | เพิ่มสมาชิก `{"userId":"…","role":"member"\|"owner"}` — เฉพาะเจ้าของห้อง; คนเดิม 409, role แปลก 400 |
 | PATCH | `/api/rooms/:id/members/:userId` | เปลี่ยนบทบาทสมาชิก — ลดเจ้าของคนสุดท้ายไม่ได้ (409) |
@@ -553,6 +574,7 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 |---|---|---|
 | `PORT` | `5002` | พอร์ตในคอนเทนเนอร์ (compose แมปออกเป็น 5001) |
 | `DATA_DIR` | `/data` | โฟลเดอร์กระดาน (mount จาก `gallery/scenes`) |
+| `DATABASE_URL` | `file:<DATA_DIR>/boards.db` | ฐานข้อมูล metadata ของ Prisma; เปลี่ยนเป็น `postgresql://…` ได้หลังสร้าง baseline ใหม่ (ดูหัวข้อที่เก็บข้อมูล) |
 | `GALLERY_DIR` | `/gallery` | catalog ที่ generate แล้ว (mount จาก `gallery/site`) |
 | `APP_DIR` | `/srv/dist` | ไฟล์ SPA ที่ build แล้ว |
 | `DRAWDB_DIR` | `./vendor/drawdb/dist` (ใน image `/srv/dist/drawdb`) | ไฟล์ drawDB SPA ที่ build แล้ว; ไม่มี = `/d/<id>` ขึ้นข้อความให้ build |
@@ -599,20 +621,23 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 
 ```bash
 node scripts/test-board-storage.mjs    # โฟลเดอร์ต่อกระดาน, history (changes/daily), meta, DELETE
+node scripts/test-db.mjs               # import จาก JSON + idempotent, CRUD ห้อง/กลุ่ม, ย้ายห้อง, ลบห้องที่มีกระดาน, restart
 node scripts/test-history.mjs          # history 2 ชั้น: ทุก 30 เซฟ, daily ต่อวัน, prune, counter, migrate ไฟล์เก่า, traversal
 node scripts/test-history-restore.mjs  # กู้คืน: เขียนทับด้วย snapshot ที่เลือก, เก็บ scene เดิมก่อนเสมอ (undo ได้), 400/404, broadcast, save ที่ค้างใน debounce ถูกเขียนก่อน
 node scripts/test-board-meta.mjs       # เปลี่ยนชื่อ/คำอธิบาย + broadcast
 node scripts/test-identity.mjs         # ชั้นตัวตน: AUTH_MODE none/header, trusted proxy, AUTH_REQUIRED 401 + WS 401, /api/me, createdBy/updatedBy/by, กู้คืน, config ผิดต้องไม่ start
 node scripts/test-oidc.mjs             # 27 เคสกับ mock IdP: state/nonce/PKCE, ID token ผิด (ลายเซ็น/iss/aud/exp/nonce), session cookie <4KB และไม่เก็บ id_token, WS, AUTH_REQUIRED redirect, open redirect, logout ผ่าน end_session, SESSION_SECRET, roles, Entra v2.0 (oid/roles/150 groups/overage และปฏิเสธ /common)
-node scripts/test-rooms.mjs            # ห้อง: migrate ครั้งแรก, ทุกคนในห้อง everyone, กระดาน/หมวด/พรีวิว/WS ของห้องอื่น = 404, ย้ายห้องถอดหมวด, เจ้าของคนสุดท้าย, ลบห้องไม่ว่าง 409, catalog ทีละห้องตามสิทธิ์
-node scripts/test-room-categories.mjs  # หมวดต่อห้อง: migrate ครั้งแรกย้ายหมวดไปห้องเดียว, ก๊อปให้ห้องอื่น + journal ย้อนกลับได้, migrate ซ้ำไม่เปลี่ยนไฟล์, สร้าง/เปลี่ยนชื่อไม่รั่วข้ามห้อง, กระดานชี้หมวดห้องอื่นถูกปฏิเสธ, /?room= แสดงเฉพาะห้องนั้น, viewer ไม่เห็นห้อง/กระดานที่ไม่มีสิทธิ์
-node scripts/test-access.mjs           # สิทธิ์เข้าถึง: AUTH_MODE=none เท่ากับเดิม, anonymous เห็นเฉพาะห้อง everyone, ลบกระดาน/ลบหมวดเฉพาะเจ้าของห้อง (403), AUTH_REQUIRED ปิดหน้า/ไฟล์/WS (401), CSRF จาก Origin + ALLOWED_ORIGINS
+node scripts/test-rooms.mjs            # ห้อง: migrate ครั้งแรก, ทุกคนในห้อง everyone, กระดาน/กลุ่ม/พรีวิว/WS ของห้องอื่น = 404, ย้ายห้องถอดกลุ่ม, เจ้าของคนสุดท้าย, ลบห้องไม่ว่าง 409, catalog ทีละห้องตามสิทธิ์
+node scripts/test-room-categories.mjs  # กลุ่มต่อห้อง: migrate ครั้งแรกย้ายกลุ่มไปห้องเดียว, ก๊อปให้ห้องอื่น + journal ย้อนกลับได้, migrate ซ้ำไม่เปลี่ยนไฟล์, สร้าง/เปลี่ยนชื่อไม่รั่วข้ามห้อง, กระดานชี้กลุ่มห้องอื่นถูกปฏิเสธ, /?room= แสดงเฉพาะห้องนั้น, viewer ไม่เห็นห้อง/กระดานที่ไม่มีสิทธิ์
+node scripts/test-access.mjs           # สิทธิ์เข้าถึง: AUTH_MODE=none เท่ากับเดิม, anonymous เห็นเฉพาะห้อง everyone, ลบกระดาน/ลบกลุ่มเฉพาะเจ้าของห้อง (403), AUTH_REQUIRED ปิดหน้า/ไฟล์/WS (401), CSRF จาก Origin + ALLOWED_ORIGINS
 node scripts/test-board-presence.mjs   # presence, sid ซ้ำ, heartbeat, relay เฟรม pointer/เลเซอร์
 node scripts/test-preview-watcher.mjs  # พรีวิว render ครั้งแรก, แก้ scene แล้ว render ใหม่, stamp ตาม scene
 node scripts/test-grid-resize.mjs      # ตาราง: ย่อ/ขยายแถวและคอลัมน์
 node scripts/test-server-http.mjs      # ส่งไฟล์: brotli/gzip, ETag→304, sweep ไฟล์ .tmp-, cache จำนวน element
 node scripts/test-dockerfile.mjs       # image มีทุกโมดูลที่โค้ด import: อ่าน app/Dockerfile แล้วเทียบ import graph ของ server.mjs/build.mjs กับ COPY ของทุก stage, GALLERY_BUILD→page.mjs, CMD/ENTRYPOINT ต้องมีไฟล์จริง
-node scripts/test-drawdb.mjs           # drawDB: สร้างกระดานชนิด drawdb, round-trip + optimistic version, พรีวิว PNG, shell/redirect ข้ามชนิด, export/history/restore, ลบครบ, การ์ด catalog, SPA ใต้ /drawdb/
+node scripts/test-drawdb.mjs           # drawDB: สร้างกระดานชนิด drawdb (type/version ใน DB), round-trip + optimistic version, พรีวิว PNG, shell/redirect ข้ามชนิด, export/history/restore, ลบครบ, การ์ด catalog, SPA ใต้ /drawdb/
+node scripts/e2e-drawdb.mjs            # drawDB ในเบราว์เซอร์: สร้าง/แก้/พรีวิว/version 409/ซ่อน Share/ไม่มี request ออกนอก origin
+node scripts/test-catalog-groups.mjs   # catalog + กลุ่ม: rename/delete/ย้ายกลุ่ม, mobile 393px, ธีม, 131 checks
 node scripts/test-merge.mjs        # รวม/แยกช่อง (pure, ไม่ต้องมีเบราว์เซอร์)
 node scripts/soak-table.mjs --seed 1   # property test ของตาราง (สุ่มแก้แล้วตรวจ invariant ทุกก้าว)
 ```
@@ -629,24 +654,24 @@ node scripts/soak-table.mjs --probe               # พิมพ์รูปท�
 
 ถ้าแก้ UI ให้รัน e2e เพิ่ม (ต้องมีเซิร์ฟเวอร์ที่เสิร์ฟ build ล่าสุด + headless Chrome)
 
-`e2e-ui.mjs` สร้างและลบกระดาน/หมวดจริง จึงยอมรันเฉพาะเซิร์ฟเวอร์ที่ `DATA_DIR` อยู่ใต้ temp
+`e2e-ui.mjs` สร้างและลบกระดาน/กลุ่มจริง จึงยอมรันเฉพาะเซิร์ฟเวอร์ที่ `DATA_DIR` อยู่ใต้ temp
 ถ้า `DATA_DIR` เป็นที่อื่นมันจะหยุดด้วย exit code 2 (override ด้วย `E2E_ALLOW_REAL_DATA=1`) และไม่ว่าจบแบบไหน
-ก็ลบหมวดของตัวเองใน `finally` กับตอนกด Ctrl-C:
+ก็ลบกลุ่มของตัวเองใน `finally` กับตอนกด Ctrl-C:
 
 ```bash
 DATA_DIR=$(mktemp -d) PORT=5792 node app/server.mjs &        # เซิร์ฟเวอร์ทิ้งได้
 node scripts/e2e-ui.mjs http://127.0.0.1:5792                # หน้า board: เครื่องมือวาด, ตาราง, ER
-node scripts/e2e-catalog.mjs                                 # หน้า catalog: 3 โหมดแสดงผล + แถบหมวดหมู่พับได้
+node scripts/e2e-catalog.mjs                                 # หน้า catalog: 3 โหมดแสดงผล + แถบกลุ่มพับได้
 node scripts/probe-rooms.mjs                                 # ห้องทั้งวงจรด้วยสองตัวตน (ตั้งเซิร์ฟเวอร์เอง)
 ```
 
-`e2e-catalog.mjs` ตั้งโลกของตัวเองทั้งหมด (DATA_DIR/GALLERY_DIR ชั่วคราว + fixture 8 กระดาน 3 หมวดหมู่
+`e2e-catalog.mjs` ตั้งโลกของตัวเองทั้งหมด (DATA_DIR/GALLERY_DIR ชั่วคราว + fixture 8 กระดาน 3 กลุ่ม
 + เซิร์ฟเวอร์พอร์ตสุ่ม) จึงไม่ต้องมีเซิร์ฟเวอร์รันอยู่ก่อน และไม่แตะข้อมูลจริง
 
 `probe-rooms.mjs` คือด่านของห้องทั้งวงจร: ตั้งเซิร์ฟเวอร์เองด้วย `AUTH_MODE=header` และใส่หัว `x-user-id` ให้
 headless Chrome (Alice สองห้อง, Bob ห้องเดียว) แล้วพิสูจน์ว่า Alice เห็นห้องของเธอและสลับได้จริง, Bob ไม่เห็นชื่อ/พรีวิว/จำนวน/ไฟล์
 ของห้องที่ไม่ได้อยู่แม้แต่ไบต์เดียว (`/`, `?room=` ของห้องนั้น, `manifest.json`, thumbs, scene copy), สร้างห้อง + เพิ่ม Bob
-แล้ว Bob เห็นห้องนั้นจริง, ย้ายกระดานข้ามห้อง (หมวดเดิมไม่ตามไป), `+ กระดานใหม่` ลงห้องที่กำลังดู, `?room=` เปิดตรงห้อง,
+แล้ว Bob เห็นห้องนั้นจริง, ย้ายกระดานข้ามห้อง (กลุ่มเดิมไม่ตามไป), `+ กระดานใหม่` ลงห้องที่กำลังดู, `?room=` เปิดตรงห้อง,
 ปุ่มลบห้องต้องกดสองครั้ง, `AUTH_MODE=none` เห็นทุกห้องพร้อมข้อความบอก, และ 393×852 ไม่มีสโครลข้าง; ภาพลง `/tmp/fix-rooms/`
 (ใช้ `node scripts/probe-rooms.mjs --keep` ถ้าอยากเปิดดู DATA_DIR ชั่วคราวที่มันสร้าง)
 

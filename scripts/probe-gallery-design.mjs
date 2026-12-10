@@ -1855,7 +1855,7 @@ async function measureToast(page, timing) {
     else await sleep(100);
   }
   check(
-    !!seen && /ไม่พบหมวด/.test(seen.text),
+    !!seen && /ไม่พบกลุ่ม/.test(seen.text),
     "a failed save shows the 404 error toast",
     seen ? seen.text : "no toast",
   );
@@ -1934,7 +1934,7 @@ async function measureBanners(page, base, state) {
   state.groups = "fail";
   await page.goto(base);
   const noGroups = await page.eval(BANNER);
-  check(noGroups.visible && /หมวด/.test(noGroups.text), "groups API down: the banner says so", noGroups.text.slice(0, 44));
+  check(noGroups.visible && /กลุ่ม/.test(noGroups.text), "groups API down: the banner says so", noGroups.text.slice(0, 44));
   const chips = await page.eval('document.querySelectorAll("#group-chips .chip[data-group]:not([data-group=all])").length');
   check(chips === 0, "groups API down: no chip is invented", `${chips} chip(s)`);
   state.groups = "ok";
@@ -2062,7 +2062,7 @@ const GROUP_DIALOG = `(() => {
 async function measureFirstGroup(page, zeroBase, zero, width, theme, folded) {
   await mkdir(FIRST_SHOTS, { recursive: true });
   const tag = `${width}px ${theme}${folded ? " · folded" : ""}`;
-  const name = `หมวดแรก ${width} ${theme}${folded ? " พับ" : ""}`;
+  const name = `กลุ่มแรก ${width} ${theme}${folded ? " พับ" : ""}`;
   const phone = width <= 520;
   const shot = (suffix) =>
     page.shot(`firstgroup-${width}-${theme}${folded ? "-folded" : ""}-${suffix}`, FIRST_SHOTS);
@@ -2094,7 +2094,7 @@ async function measureFirstGroup(page, zeroBase, zero, width, theme, folded) {
   await shot("empty");
   check(
     before.barVisible && before.addVisible && !before.barHidden,
-    `${tag}: zero groups still shows the "+ หมวดใหม่" chip`,
+    `${tag}: zero groups still shows the "+ กลุ่มใหม่" chip`,
     before.text,
   );
   check(before.addHit, `${tag}: the create chip is the top element at its centre`);
@@ -2126,7 +2126,7 @@ async function measureFirstGroup(page, zeroBase, zero, width, theme, folded) {
   await sleep(180);
   const dialog = await page.eval(GROUP_DIALOG);
   check(
-    dialog.open && /หมวดใหม่/.test(dialog.title),
+    dialog.open && /กลุ่มใหม่/.test(dialog.title),
     `${tag}: clicking the chip opens the create dialog`,
     dialog.title,
   );
@@ -2188,7 +2188,7 @@ async function measureFirstGroup(page, zeroBase, zero, width, theme, folded) {
   await sleep(160);
   const pickBefore = await page.eval(ZERO_PICK);
   check(
-    pickBefore.pickVisible && /ไม่มีหมวด/.test(pickBefore.triggerText),
+    pickBefore.pickVisible && /ไม่มีกลุ่ม/.test(pickBefore.triggerText),
     `${tag}: a board still offers its group control`,
     pickBefore.triggerText,
   );
@@ -2196,8 +2196,8 @@ async function measureFirstGroup(page, zeroBase, zero, width, theme, folded) {
   await sleep(180);
   const menu = await page.eval(ZERO_PICK);
   check(
-    menu.menuOpen && menu.createVisible && menu.createText === "+ หมวดใหม่",
-    `${tag}: the empty popover offers "+ หมวดใหม่"`,
+    menu.menuOpen && menu.createVisible && menu.createText === "+ กลุ่มใหม่",
+    `${tag}: the empty popover offers "+ กลุ่มใหม่"`,
     menu.createText,
   );
   check(
@@ -2221,7 +2221,7 @@ async function measureFirstGroup(page, zeroBase, zero, width, theme, folded) {
   await waitForNode(() => zero.groupList.length === 1, "the card-flow POST /api/groups");
   const createdId = zero.groupList[0].id;
   const cardSelector = `.board-section[data-group="${createdId}"] .card[data-slug="${pickBefore.slug}"]`;
-  // assigning the new หมวด closes the popover by design: the board is filed and
+  // assigning the new กลุ่ม closes the popover by design: the board is filed and
   // the card says so, so the landing is a card in the section with a closed menu
   await waitForPage(
     page,
@@ -2262,14 +2262,14 @@ async function measureFirstGroup(page, zeroBase, zero, width, theme, folded) {
     `${tag}: assigning works — the card sits under the new group, ticked`,
     `${assigned.label} · [${assigned.checked.join(", ")}]`,
   );
-  check(!assigned.menuOpen, `${tag}: the popover closes once the new หมวด holds the board`);
+  check(!assigned.menuOpen, `${tag}: the popover closes once the new กลุ่ม holds the board`);
   check(
     assigned.sections.includes(createdId) && assigned.sections.includes("__none__") &&
       assigned.toggleShown,
     `${tag}: the normal sections and toggle are in place after assigning`,
   );
   check(
-    assigned.noReload && /สร้างหมวด/.test(assigned.toast),
+    assigned.noReload && /สร้างกลุ่ม/.test(assigned.toast),
     `${tag}: the popover path never reloads and confirms the creation`,
     assigned.toast,
   );

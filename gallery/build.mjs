@@ -13,10 +13,12 @@
  *   node gallery/build.mjs --no-render  # catalog only (thumbnails must exist)
  *   SCENES_DIR=/tmp/x SITE_DIR=/tmp/y node gallery/build.mjs --no-render
  *
- * Per-scene metadata (optional)
- *   gallery/scenes/<id>/meta.json
- *     { "title": "...", "subtitle": "...", "tags": ["..."] }
- *   Without it the title is derived from the folder name.
+ * Per-board metadata
+ *   gallery/scenes/boards.db            the live source: Board + BoardCategory
+ *   gallery/scenes/<id>/meta.json       legacy import-only fallback
+ *   The catalogue reads the database read-only (the same rows app/db.mjs owns)
+ *   so a board created after the JSON import still has its title, type, room and
+ *   group. Without either, the title is derived from the folder name.
  *
  * Board layout (one folder per board, written by app/server.mjs)
  *   <scenes>/<id>/scene.excalidraw            the board
@@ -33,6 +35,7 @@
  *   scenes/<slug>.excalidraw   copies the app downloads / deep-links to
  */
 
+import { DatabaseSync } from "node:sqlite";
 import {
   copyFileSync,
   existsSync,
@@ -140,6 +143,49 @@ function isDirectory(path) {
   }
 }
 
+/**
+ * Read the catalogue-facing columns once, read-only. `meta.json` is import-only
+ * after the SQLite release, so a fresh board has no sidecar to read.
+ */
+let dbMetaCache;
+function databaseMeta() {
+  if (dbMetaCache !== undefined) return dbMetaCache;
+  dbMetaCache = new Map();
+  const path = join(SCENES, "boards.db");
+  if (!existsSync(path)) return dbMetaCache;
+  let db;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+    const links = new Map();
+    for (const link of db.prepare('SELECT boardId, categoryId FROM "BoardCategory" ORDER BY createdAt ASC').all()) {
+      if (!links.has(link.boardId)) links.set(link.boardId, link.categoryId);
+    }
+    for (const row of db.prepare('SELECT id, title, subtitle, tags, type, roomId, updatedByName FROM "Board"').all()) {
+      const meta = {};
+      if (row.title) meta.title = row.title;
+      if (row.subtitle) meta.subtitle = row.subtitle;
+      if (row.tags) {
+        try {
+          const tags = JSON.parse(row.tags);
+          if (Array.isArray(tags) && tags.length) meta.tags = tags.map(String);
+        } catch {
+          /* a broken tags column reads as none */
+        }
+      }
+      if (row.type) meta.type = row.type;
+      if (row.roomId) meta.roomId = row.roomId;
+      if (row.updatedByName) meta.updatedBy = { name: row.updatedByName };
+      if (links.has(row.id)) meta.groupId = links.get(row.id);
+      dbMetaCache.set(row.id, meta);
+    }
+  } catch (error) {
+    process.stderr.write(`  ! boards.db unreadable, falling back to meta.json: ${error.message}\n`);
+  } finally {
+    db?.close();
+  }
+  return dbMetaCache;
+}
+
 function collectScenes() {
   if (!existsSync(SCENES)) {
     // first boot of a fresh install: nothing mounted/created yet, which is the
@@ -161,7 +207,10 @@ function collectScenes() {
     }
     ids.add(id);
     slugs.set(slug, id);
-    scenes.push({ id, file: path, path, slug, meta: readMetaFile(metaPath) });
+    // the database wins for every field it has; the sidecar remains a fallback
+    // for a data folder that has never been through the importer
+    const meta = { ...readMetaFile(metaPath), ...(databaseMeta().get(id) || {}) };
+    scenes.push({ id, file: path, path, slug, meta });
   };
 
   // Current layout: <scenes>/<id>/scene.excalidraw. Snapshots live in
@@ -495,7 +544,7 @@ async function main() {
         subtitle: scene.meta.subtitle || "",
         tags: scene.meta.tags || [],
         // meta.json may remember the board's one group; the API is
-        // authoritative, this only avoids a flash of "ไม่มีหมวดหมู่" on first paint
+        // authoritative, this only avoids a flash of "ไม่มีกลุ่ม" on first paint
         groupId,
         // []/[id] so a card written by an older page still reads a membership
         groupIds: groupId ? [groupId] : [],

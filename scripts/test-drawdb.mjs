@@ -4,8 +4,8 @@
  * DATA_DIR/GALLERY_DIR (never gallery/scenes or gallery/site).
  *
  * Proves:
- *   create with type=drawdb -> meta.json carries the type -> list/meta return it
- *   diagram envelope round-trip + optimistic version (a stale PUT is 409)
+ *   create with type=drawdb -> the Board row carries the type -> list/meta return it
+ *   diagram round-trip + optimistic version in the database (a stale PUT is 409)
  *   validation (bad diagram, bad version), preview upload -> real PNG served
  *   the shell at /d/<id>, and each editor route redirects the other kind
  *   export JSON, history list, restore, traversal refusal
@@ -23,6 +23,7 @@ import { createServer, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
 const ROOT = resolve(HERE, "..");
@@ -31,6 +32,16 @@ const BUILD = join(ROOT, "gallery", "build.mjs");
 const DRAWDB = join(ROOT, "vendor", "drawdb", "dist");
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+/** Read the one row the catalogue/server writes outside the API. */
+function dbBoard(dataDir, id) {
+  const db = new DatabaseSync(join(dataDir, "boards.db"));
+  try {
+    return db.prepare('SELECT type, drawdbVersion FROM "Board" WHERE id = ?').get(id) ?? null;
+  } finally {
+    db.close();
+  }
+}
 let passed = 0;
 const failures = [];
 
@@ -196,8 +207,7 @@ try {
     assert.equal(list.status, 200);
     assert.equal(list.body.boards.find((b) => b.id === id)?.type, "drawdb");
 
-    const onDisk = JSON.parse(await readFile(join(dataDir, id, "meta.json"), "utf8"));
-    assert.equal(onDisk.type, "drawdb");
+    assert.equal(dbBoard(dataDir, id)?.type, "drawdb");
 
     const plain = await api(base, "/api/boards", jsonInit("POST", { type: "excalidraw" }));
     assert.equal(plain.status, 201);
@@ -244,8 +254,9 @@ try {
     assert.equal(badDiagram.status, 400);
 
     const envelope = JSON.parse(await readFile(join(dataDir, id, "drawdb.json"), "utf8"));
-    assert.equal(envelope.version, 1);
+    assert.equal(envelope.version, undefined, "the file no longer carries the version");
     assert.deepEqual(envelope.diagram, DIAGRAM);
+    assert.equal(dbBoard(dataDir, id)?.drawdbVersion, 1);
   });
 
   await step("preview upload: a real PNG is served at /preview/<id>.png", async () => {
@@ -269,8 +280,7 @@ try {
     assert.equal(res.body.type, "drawdb");
     const meta = await api(base, `/api/boards/${id}/meta`);
     assert.equal(meta.body.type, "drawdb");
-    const onDisk = JSON.parse(await readFile(join(dataDir, id, "meta.json"), "utf8"));
-    assert.equal(onDisk.type, "drawdb");
+    assert.equal(dbBoard(dataDir, id)?.type, "drawdb");
     const list = await api(base, "/api/boards");
     assert.equal(list.body.boards.find((b) => b.id === id)?.type, "drawdb");
   });

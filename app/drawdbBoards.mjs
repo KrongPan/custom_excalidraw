@@ -67,7 +67,7 @@ export function placeholderPreviewSvg(title = "drawDB") {
 </svg>`;
 }
 
-export function createDrawdbBoards({ dataDir, withBoardLock, writeAtomic, readMeta }) {
+export function createDrawdbBoards({ dataDir, withBoardLock, writeAtomic, readMeta, readVersion, writeVersion }) {
   const boardDir = (id) => join(dataDir, id);
   const diagramPath = (id) => join(boardDir(id), DIAGRAM_FILE);
   const previewPath = (id) => join(boardDir(id), PREVIEW_FILE);
@@ -83,18 +83,14 @@ export function createDrawdbBoards({ dataDir, withBoardLock, writeAtomic, readMe
     }
     try {
       const env = JSON.parse(raw);
-      if (
-        env &&
-        Number.isInteger(env.version) &&
-        env.version >= 1 &&
-        env.diagram &&
-        typeof env.diagram === "object"
-      ) {
-        return env;
-      }
+      // Older files carry `version` here. It is read once by the database
+      // import and ignored afterwards; the optimistic-lock version lives in
+      // the Board row now.
+      if (env && env.diagram && typeof env.diagram === "object") return env;
     } catch {
       // A torn or hand-edited file must not take the board down; the next save
-      // starts from version 0 and the history still has the old snapshots.
+      // starts from the database's version and the history still has the old
+      // snapshots.
     }
     return null;
   }
@@ -118,10 +114,10 @@ export function createDrawdbBoards({ dataDir, withBoardLock, writeAtomic, readMe
   }
 
   async function readDiagram(id) {
-    const env = await readEnvelope(id);
-    if (!env) return { version: 0, updatedAt: null, updatedBy: null, diagram: null };
+    const [env, version] = await Promise.all([readEnvelope(id), readVersion(id)]);
+    if (!env) return { version, updatedAt: null, updatedBy: null, diagram: null };
     return {
-      version: env.version,
+      version,
       updatedAt: env.updatedAt ?? null,
       updatedBy: env.updatedBy ?? null,
       diagram: env.diagram,
@@ -136,25 +132,25 @@ export function createDrawdbBoards({ dataDir, withBoardLock, writeAtomic, readMe
     }
 
     return withBoardLock(id, async () => {
-      const current = await readEnvelope(id);
-      const currentVersion = current?.version ?? 0;
+      const currentVersion = await readVersion(id);
       if (expectedVersion !== currentVersion) {
         return { conflict: true, version: currentVersion };
       }
+      const nextVersion = currentVersion + 1;
       const envelope = {
-        version: currentVersion + 1,
         updatedAt: new Date().toISOString(),
         updatedBy: actor ?? null,
         diagram,
       };
       await mkdir(boardDir(id), { recursive: true });
       await writeAtomic(diagramPath(id), JSON.stringify(envelope));
+      await writeVersion(id, nextVersion);
       await recordSnapshot(id, diagram).catch((error) => {
         console.error("drawdb history:", error.message);
       });
       return {
         conflict: false,
-        version: envelope.version,
+        version: nextVersion,
         updatedAt: envelope.updatedAt,
       };
     });
@@ -316,7 +312,7 @@ export function createDrawdbBoards({ dataDir, withBoardLock, writeAtomic, readMe
 
   async function restoreSnapshot(id, name, actor) {
     const diagram = await readSnapshot(id, name);
-    return saveDiagram(id, (await readEnvelope(id))?.version ?? 0, diagram, actor);
+    return saveDiagram(id, await readVersion(id), diagram, actor);
   }
 
   return {

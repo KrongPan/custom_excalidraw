@@ -1,9 +1,10 @@
 #!/bin/sh
 # entrypoint — makes a bare `docker compose up` enough to have a working site:
 #
-#   1. move legacy flat boards (<id>.excalidraw) into per-board folders, which is
+#   1. apply the Prisma migrations, so the database schema matches the image;
+#   2. move legacy flat boards (<id>.excalidraw) into per-board folders, which is
 #      idempotent and a no-op once everything already sits in folders;
-#   2. write the catalogue (index.html + manifest.json) from whatever is in the
+#   3. write the catalogue (index.html + manifest.json) from whatever is in the
 #      data folder, so a fresh install is not a 404 and a moved library is not a
 #      stale page.
 #
@@ -13,13 +14,20 @@
 # `node scripts/watch-previews.mjs` (keeps them in step) or a one-off
 # `node gallery/build.mjs`.
 #
-# Both steps are best-effort: a failure is logged and the server still starts.
-# Set SKIP_MIGRATE=1 / SKIP_GALLERY=1 to opt out.
+# The schema step is fatal: a server whose tables are older than its code would
+# corrupt metadata quietly. The other two are best-effort. Set SKIP_MIGRATE=1 /
+# SKIP_GALLERY=1 to opt out.
 set -eu
 
 : "${DATA_DIR:=/data}"
 : "${GALLERY_DIR:=/gallery}"
-export DATA_DIR GALLERY_DIR
+: "${DATABASE_URL:=file:${DATA_DIR}/boards.db}"
+export DATA_DIR GALLERY_DIR DATABASE_URL
+
+if [ "${SKIP_MIGRATE:-0}" != "1" ]; then
+  node /srv/node_modules/prisma/build/index.js migrate deploy --schema /srv/prisma/schema.prisma ||
+    { echo "error: prisma migrate deploy failed; refusing to start" >&2; exit 1; }
+fi
 
 if [ "${SKIP_MIGRATE:-0}" != "1" ] && [ -d "$DATA_DIR" ]; then
   node /srv/tools/migrate-scenes.mjs || echo "warn: board migration failed; continuing"
