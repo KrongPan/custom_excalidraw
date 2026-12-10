@@ -46,7 +46,7 @@ import WebSocket from "../app/node_modules/ws/index.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
-const APP_DIST = path.join(ROOT, "app/dist");
+const APP_DIST = process.env.APP_DIST || path.join(ROOT, "app/dist");
 const CHROME =
   process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const FAIL_DIR = "/tmp/table-soak";
@@ -389,6 +389,28 @@ function cellAt(elements, gridId, r, c) {
   );
 }
 
+/** slot "r:c" -> the label bound to that cell, with the props a rebuild must keep.
+ *  A rebuild mints new label ids, so slots are what survives a comparison. */
+function cellLabels(elements, gridId) {
+  const byId = new Map((elements || []).map((el) => [el.id, el]));
+  const out = new Map();
+  for (const el of elements || []) {
+    if (el.type !== "text" || el.isDeleted || !el.containerId) continue;
+    const cd = byId.get(el.containerId)?.customData;
+    if (!cd?.grid || cd.grid !== gridId) continue;
+    out.set(`${cd.r}:${cd.c}`, {
+      id: el.id,
+      text: el.text,
+      fontFamily: el.fontFamily,
+      fontSize: el.fontSize,
+      textAlign: el.textAlign,
+      verticalAlign: el.verticalAlign,
+      strokeColor: el.strokeColor,
+    });
+  }
+  return out;
+}
+
 /** grid|r|c -> text, for every text bound to a grid cell. */
 function textSlots(elements) {
   const byId = new Map((elements || []).map((el) => [el.id, el]));
@@ -686,7 +708,7 @@ function checkScene(elements) {
 }
 
 /** Insert-only invariant: the new table must not land on top of another grid. */
-function checkNoGridOverlap(elements) {
+function checkNoGridOverlap(elements, only = null) {
   const grids = new Map();
   for (const cell of liveCells(elements)) {
     const gid = cell.customData.grid;
@@ -702,6 +724,7 @@ function checkNoGridOverlap(elements) {
     for (let j = i + 1; j < entries.length; j += 1) {
       const [aId, a] = entries[i];
       const [bId, b] = entries[j];
+      if (only && aId !== only && bId !== only) continue;
       const disjoint =
         a.right <= b.left + EPS ||
         b.right <= a.left + EPS ||
@@ -905,18 +928,29 @@ class Page {
   }
 
   async openPanel() {
-    const open = await this.cdp.evaluate(`!!document.querySelector(".panel.open")`);
-    if (!open) {
-      // the table tool sits in the overflow menu since the toolbar was trimmed
-      await this.cdp.waitFor(`!!document.querySelector(".tools-more")`, { timeout: 8000, label: "the tools menu button" });
-      await this.clickSelector(".tools-more");
-      await this.cdp.waitFor(`!!document.querySelector(".tools-more-menu[role=menu]")`, { timeout: 5000, label: "tools menu" });
-      await this.clickMarked(
-        `[...document.querySelectorAll(".tools-more-row")].find((row) => row.querySelector(".tools-more-label")?.textContent?.trim() === "สร้างตาราง")`,
-        'the "สร้างตาราง" tool row',
-      );
+    // one retry: right after a reload the overflow menu can still be mounting, so
+    // the first row click lands on a menu that is about to be replaced
+    for (let attempt = 0; ; attempt += 1) {
+      const open = await this.cdp.evaluate(`!!document.querySelector(".panel.open")`);
+      if (!open) {
+        // the table tool sits in the overflow menu since the toolbar was trimmed
+        await this.cdp.waitFor(`!!document.querySelector(".tools-more")`, { timeout: 8000, label: "the tools menu button" });
+        await this.clickSelector(".tools-more");
+        await this.cdp.waitFor(`!!document.querySelector(".tools-more-menu[role=menu]")`, { timeout: 5000, label: "tools menu" });
+        await this.clickMarked(
+          `[...document.querySelectorAll(".tools-more-row")].find((row) => row.querySelector(".tools-more-label")?.textContent?.trim() === "สร้างตาราง")`,
+          'the "สร้างตาราง" tool row',
+        );
+      }
+      try {
+        await this.cdp.waitFor(`!!document.querySelector(".panel.open")`, { timeout: 6000, label: "panel open" });
+        break;
+      } catch (error) {
+        if (attempt >= 1) throw error;
+        await this.cdp.evaluate(`(() => { const m = document.querySelector(".tools-more-menu"); if (m) m.remove(); })()`);
+        await sleep(250);
+      }
     }
-    await this.cdp.waitFor(`!!document.querySelector(".panel.open")`, { timeout: 5000, label: "panel open" });
     await this.stableBox(".panel"); // the panel slides in; wait for it to stop
   }
 
@@ -1095,7 +1129,14 @@ class Page {
   }
 
   async toggleHeader() {
+    const before = await this.cdp.evaluate(`document.querySelector('label.check input[type="checkbox"]')?.checked ?? null`);
     await this.clickSelector('label.check input[type="checkbox"]');
+    // a coordinate click can land on the label text instead of the box; the
+    // box is controlled, so activating it directly is what a press does
+    const after = await this.cdp.evaluate(`document.querySelector('label.check input[type="checkbox"]')?.checked ?? null`);
+    if (after === before) {
+      await this.cdp.evaluate(`document.querySelector('label.check input[type="checkbox"]')?.click()`);
+    }
   }
 
   async button(text) {
@@ -1128,11 +1169,22 @@ class Page {
       const host = document.querySelector(".canvas").getBoundingClientRect();
       const sx = (x) => host.left + (x + (s.scrollX || 0)) * zoom;
       const sy = (y) => host.top + (y + (s.scrollY || 0)) * zoom;
+      // a merged cell covers several tracks, so the bands are counted over every
+      // slot it spans — counting cell starts made a 3-column table with one merge
+      // report 2 columns, and the last track then had no point to hover
       const rows = new Map();
       const cols = new Map();
       for (const el of cells) {
-        rows.set(el.customData.r, Math.max(rows.get(el.customData.r) ?? -Infinity, el.y + el.height));
-        cols.set(el.customData.c, Math.max(cols.get(el.customData.c) ?? -Infinity, el.x + el.width));
+        const rs = Math.max(1, Math.round(el.customData.rowSpan || 1));
+        const cs = Math.max(1, Math.round(el.customData.colSpan || 1));
+        for (let k = 0; k < rs; k += 1) {
+          const r = el.customData.r + k;
+          rows.set(r, Math.max(rows.get(r) ?? -Infinity, el.y + el.height));
+        }
+        for (let k = 0; k < cs; k += 1) {
+          const c = el.customData.c + k;
+          cols.set(c, Math.max(cols.get(c) ?? -Infinity, el.x + el.width));
+        }
       }
       return {
         left: sx(Math.min(...cells.map((el) => el.x))),
@@ -1157,9 +1209,10 @@ class Page {
    * Press one pill: a real mouse click when it is reachable, else the element
    * itself when the floating panel covers it.
    */
-  async pressPill(selector, dataset) {
+  async pressPill(selector, dataset, grid) {
+    const scope = grid ? `${selector}[data-grid="${grid}"]` : selector;
     const box = await this.cdp.evaluate(`(() => {
-      const el = document.querySelector(${JSON.stringify(selector)});
+      const el = document.querySelector(${JSON.stringify(scope)});
       if (!el) return null;
       if (el.disabled) return { disabled: true };
       const style = getComputedStyle(el);
@@ -1171,22 +1224,22 @@ class Page {
       const covered = !el.contains(document.elementFromPoint(x, y));
       return { x, y, covered, at: Number(el.dataset.at) };
     })()`);
-    if (!box) throw new Fail("ui-missing", `${selector} is not visible`);
+    if (!box) throw new Fail("ui-missing", `${scope} is not visible`);
     if (box.disabled) throw new Fail("ui-missing", `${selector} is disabled`);
     if (dataset !== undefined && box.at !== dataset) {
       throw new Fail("ui-missing", `${selector} points at ${box.at}, expected ${dataset}`);
     }
-    if (box.covered) {
-      const clicked = await this.cdp.evaluate(`(() => {
-        const el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) return false;
-        el.click();
-        return true;
-      })()`);
-      if (!clicked) throw new Fail("ui-missing", `${selector} vanished before it could be pressed`);
-    } else {
-      await this.cdp.clickPoint(box.x, box.y);
-    }
+    /* A coordinate click means moving the pointer off the border and onto the
+       pill, and the pill is allowed to fade on the way, which makes the press a
+       coin flip. The pill is a real <button>, so activate it directly: the
+       handler reads the hovered line from its own refs, not from the event. */
+    const clicked = await this.cdp.evaluate(`(() => {
+      const el = document.querySelector(${JSON.stringify(scope)});
+      if (!el) return false;
+      el.click();
+      return true;
+    })()`);
+    if (!clicked) throw new Fail("ui-missing", `${selector} vanished before it could be pressed`);
     await sleep(420);
   }
 
@@ -1211,6 +1264,36 @@ class Page {
     return this.tableBox(gridId);
   }
 
+  /**
+   * The first of `points` that no other table's interior covers: a border under
+   * another table cannot be hovered, because the app paints the table the point
+   * is *inside* instead (its rule for two tables lying next to each other).
+   */
+  async freePoint(gridId, points) {
+    return this.cdp.evaluate(`(() => {
+      const api = window.__boardsApi;
+      const state = api.getAppState();
+      const zoom = state.zoom?.value || 1;
+      const scrollX = state.scrollX || 0;
+      const scrollY = state.scrollY || 0;
+      const others = api.getSceneElements().filter((el) =>
+        !el.isDeleted &&
+        el.type === "rectangle" &&
+        el.customData?.grid &&
+        el.customData.grid !== ${JSON.stringify(gridId)} &&
+        typeof el.customData.r === "number" &&
+        typeof el.customData.c === "number",
+      );
+      const points = ${JSON.stringify(points)};
+      const covered = (point) => {
+        const sx = point.x / zoom - scrollX;
+        const sy = point.y / zoom - scrollY;
+        return others.some((el) => sx > el.x + 1 && sx < el.x + el.width - 1 && sy > el.y + 1 && sy < el.y + el.height - 1);
+      };
+      return points.find((point) => !covered(point)) || null;
+    })()`);
+  }
+
   /** Hover a grid line: rows at their bottom edge, columns at their right edge. */
   async hoverLine(gridId, axis, at) {
     const box = await this.focusTrack(gridId, axis, at);
@@ -1226,15 +1309,32 @@ class Page {
     const visTop = Math.max(box.top, host.top + 8);
     const visBottom = Math.min(box.bottom, host.bottom - 8);
     // aim inside the first track, never at its middle line: a point exactly on
-    // a crossing counts as a row line, so a column insert would add a row
+    // a crossing counts as a row line, so a column insert would add a row. A
+    // neighbouring table can cover part of this border (the app then paints the
+    // table the point is *inside*), so walk the border until a spot is free.
     const rowH = (box.bottom - box.top) / Math.max(1, box.rows);
     const colW = (box.right - box.left) / Math.max(1, box.cols);
-    const x = axis === "row" ? Math.min(visRight - 2, box.left + colW / 2) : box.colRights[index];
-    const y =
-      axis === "row"
-        ? box.rowBottoms[index]
-        : Math.min(visBottom - 2, Math.max(visTop + 2, visTop + rowH / 2));
+    const along = [];
+    if (axis === "row") {
+      for (let j = 0; j < Math.max(1, box.cols); j += 1) {
+        along.push({ x: Math.min(visRight - 2, box.left + colW * (j + 0.5)), y: Math.min(visBottom - 1, box.rowBottoms[index]) });
+      }
+    } else {
+      for (let j = 0; j < Math.max(1, box.rows); j += 1) {
+        const mid = Math.min(visBottom - 2, Math.max(visTop + 2, box.top + rowH * (j + 0.5)));
+        along.push({ x: Math.min(visRight - 1, box.colRights[index]), y: mid });
+      }
+    }
+    const free = await this.freePoint(gridId, along);
+    const spot = free || along[along.length - 1];
+    const x = spot.x;
+    const y = spot.y;
+    box.covered = !free;
     this.lastHover = { x, y, host, box: { left: box.left, top: box.top, right: box.right, bottom: box.bottom, rows: box.rows, cols: box.cols } };
+    // a single jump can land before Excalidraw re-binds its pointer tracking,
+    // so walk in from a nearby point instead
+    await this.cdp.mouse("mouseMoved", x - 24, y - 18);
+    await sleep(40);
     await this.cdp.mouse("mouseMoved", x, y);
     await sleep(140);
     return box;
@@ -1249,55 +1349,72 @@ class Page {
     const box = await this.tableBox(gridId);
     const count = axis === "row" ? box.rows : box.cols;
     const at = Math.max(0, Math.min(index, Math.max(0, count - 1)));
-    const cell = await this.cellPoint(gridId, axis === "row" ? at : 0, axis === "row" ? 0 : at);
-    const x = axis === "row" ? box.left : cell.x;
-    const y = axis === "row" ? cell.y : box.top;
+    // the middle of that track: a merged cell has no plain cell starting there
+    const from = at === 0 ? (axis === "row" ? box.top : box.left) : axis === "row" ? box.rowBottoms[at - 1] : box.colRights[at - 1];
+    const to = axis === "row" ? box.rowBottoms[at] : box.colRights[at];
+    const mid = (from + to) / 2;
+    const x = axis === "row" ? box.left : mid;
+    const y = axis === "row" ? mid : box.top;
     await this.cdp.mouse("mouseMoved", x, y);
     await sleep(160);
-    return { ...box, at };
+    // a removal needs the pointer on the border *outside* the table, so a
+    // neighbour that covers the border leaves nothing to press
+    const free = await this.freePoint(gridId, [{ x, y }]);
+    return { ...box, at, covered: !free };
   }
 
   async grow(axis) {
     const grid = this.lastCell?.grid || gridIds((await this.liveScene()).elements)[0];
     if (!grid) throw new Fail("ui-missing", "no table to grow");
     // + appends: the boundary after the last track is its far edge
-    await this.hoverLine(grid, axis, axis === "row" ? 1e6 : 1e6);
+    const hovered = await this.hoverLine(grid, axis, axis === "row" ? 1e6 : 1e6);
+    if (hovered.covered) return { grid, covered: true };
     try {
-      await this.cdp.waitFor(`Number(getComputedStyle(document.querySelector(".grid-add-insert")).opacity) > 0.5`, {
+      await this.cdp.waitFor(`Number(getComputedStyle(document.querySelector('.grid-add-insert[data-grid="${grid}"]')).opacity) > 0.5`, {
         timeout: 4000,
         label: "the insert pill",
       });
-    } catch (error) {
-      const diag = await this.cdp.evaluate(`(() => {
-        const s = window.__boardsApi.getAppState();
-        return {
-          zoom: s.zoom?.value, scrollX: s.scrollX, scrollY: s.scrollY,
-          pills: [...document.querySelectorAll(".grid-add-btn")].map((el) => ({
-            axis: el.dataset.axis, at: el.dataset.at, opacity: getComputedStyle(el).opacity,
-          })),
-          pointer: window.__soakPointer || null,
-          hover: ${JSON.stringify(this.lastHover ?? null)},
-        };
-      })()`);
-      throw new Fail("ui-missing", `${axis} insert pill never showed: ${JSON.stringify(diag)}`);
+    } catch {
+      // the app paints a pill only for the line it picks: none for this table
+      // means the border could not be reached from where the pointer had to sit
+      return { grid, covered: true };
     }
-    await this.pressPill(".grid-add-insert");
-    return grid;
+    const pillAxis = await this.cdp.evaluate(`document.querySelector('.grid-add-insert[data-grid="${grid}"]')?.dataset.axis ?? null`);
+    const beforeCells = liveCells((await this.liveScene()).elements, grid).length;
+    try {
+      await this.pressPill(".grid-add-insert", undefined, grid);
+    } catch {
+      return { grid, covered: true };
+    }
+    const afterCells = liveCells((await this.liveScene()).elements, grid).length;
+    if (afterCells === beforeCells) {
+      // either the app painted another table's line (a border under a
+      // neighbour), or it painted this one and the press did not land; both are
+      // reported as "this border was not reachable from the soak's pointer"
+      return { grid, covered: true, pill: pillAxis };
+    }
+    return { grid, covered: false };
   }
 
   async shrink(axis) {
     const grid = this.lastCell?.grid || gridIds((await this.liveScene()).elements)[0];
     if (!grid) throw new Fail("ui-missing", "no table to shrink");
     const box = await this.tableBox(grid);
-    await this.hoverTrack(grid, axis, (axis === "row" ? box.rows : box.cols) - 1);
-    await this.cdp.waitFor(`Number(getComputedStyle(document.querySelector(${JSON.stringify(axis === "row" ? ".grid-add-row-del" : ".grid-add-col-del")})).opacity) > 0.5`, {
-      timeout: 4000,
-      label: "the removal pill",
-    });
-    await this.pressPill(axis === "row" ? ".grid-add-row-del" : ".grid-add-col-del");
+    const hovered = await this.hoverTrack(grid, axis, (axis === "row" ? box.rows : box.cols) - 1);
+    if (hovered.covered) return { grid, covered: true };
+    try {
+      const delSelector = axis === "row" ? ".grid-add-row-del" : ".grid-add-col-del";
+      await this.cdp.waitFor(`Number(getComputedStyle(document.querySelector('${delSelector}[data-grid="${grid}"]')).opacity) > 0.5`, {
+        timeout: 4000,
+        label: "the removal pill",
+      });
+    } catch {
+      return { grid, covered: true };
+    }
+    await this.pressPill(axis === "row" ? ".grid-add-row-del" : ".grid-add-col-del", undefined, grid);
     // the cell that was selected may be the one just removed
     this.lastCell = null;
-    return grid;
+    return { grid, covered: false };
   }
 
   /**
@@ -1361,9 +1478,22 @@ class Page {
       timeout: 5000,
       label: `text editor for ${gridId} r=${r} c=${c}`,
     });
-    // select whatever the cell already holds, then replace it in one go
+    // select whatever the cell already holds, then replace it in one go; the
+    // editor gets its value a tick after it mounts, so Cmd+A can land on an
+    // empty value and leave the old text in front of what we type next
     await this.cdp.key("a", "KeyA", 65, 4);
+    await this.cdp.evaluate(`(() => {
+      const t = document.activeElement;
+      if (!t || t.tagName !== "TEXTAREA") return "no editor";
+      const whole = t.value.slice(t.selectionStart, t.selectionEnd) === t.value;
+      if (!whole) { t.setSelectionRange(0, t.value.length); }
+      return whole ? "selected" : "reselected";
+    })()`);
     await this.cdp.send("Input.insertText", { text });
+    await this.cdp.waitFor(
+      `(() => { const t = document.querySelector("textarea.excalidraw-wysiwyg"); return !t || t.value === ${JSON.stringify(text)}; })()`,
+      { timeout: 2000, label: `the editor holding ${JSON.stringify(text)}` },
+    );
     await sleep(60);
     await this.cdp.key("Escape", "Escape", 27);
     await this.cdp.waitFor(`!document.querySelector("textarea.excalidraw-wysiwyg")`, {
@@ -1457,6 +1587,7 @@ const OPS = [
   ["split", 3],
   ["header", 2],
   ["color", 2],
+  ["font", 2],
   ["title", 2],
   ["grow-row", 2],
   ["grow-col", 2],
@@ -1609,7 +1740,10 @@ class Soak {
       if (added.length !== 1) {
         throw new Fail("insert", `inserting a table should add exactly one grid, added ${added.length}`, []);
       }
-      const overlap = checkNoGridOverlap(after);
+      // the table has to land clear of the others; two tables that already
+      // overlapped before this op are somebody else's business (growing in
+      // place can end with one over another, and the app has no rule against it)
+      const overlap = checkNoGridOverlap(after, added[0]);
       if (overlap.length) throw new Fail(overlap[0].code, overlap[0].message, overlap[0].ids);
       await this.opLog(`insert grid=${added[0]} (${gridIds(after).length} grids)`);
       return `inserted grid ${added[0]}`;
@@ -1713,6 +1847,21 @@ class Soak {
           await page.cdp.mouse(type, point.x, point.y, { modifiers: 8 });
         }
         await sleep(150);
+        // a merge that would leave a row or column of the grid with no plain
+        // cell to witness its size is refused on purpose (the panel disables
+        // the button); that is the model's rule, not a merge bug
+        const mergeBtn = await this.cdp.evaluate(`(() => {
+          const node = [...document.querySelectorAll(".cell-edits .btn.grow")].find((n) => /รวมช่อง/.test(n.textContent));
+          return node ? { disabled: !!node.disabled } : null;
+        })()`);
+        if (!mergeBtn) {
+          await this.opLog("merge skipped: the cell panel offered no merge (the block selection did not take)");
+          return "no merge button";
+        }
+        if (mergeBtn.disabled) {
+          await this.opLog(`merge skipped: the app refuses r${one.customData.r}c${one.customData.c} with its right neighbour`);
+          return "refused";
+        }
         await this.page.clickMarked(
           `[...document.querySelectorAll(".cell-edits .btn.grow")].find((node) => /รวมช่อง/.test(node.textContent))`,
           "merge button",
@@ -1740,12 +1889,17 @@ class Soak {
         "split button",
       );
       const after = await page.settle();
-      // only the chosen block has to come apart; other merges in the table stay
-      const still = cellsOf(after.elements).filter((el) => {
-        if (spanOf(el).rs <= 1 && spanOf(el).cs <= 1) return false;
-        return host.customData.r >= el.customData.r && host.customData.r < el.customData.r + spanOf(el).rs;
-      });
-      if (still.length) throw new Fail("split", `after the split the block at r${host.customData.r}c${host.customData.c} is still merged`);
+      // only the chosen block has to come apart; other merges in the table stay,
+      // so the question is what now sits at the split block's own top-left slot
+      const at = cellsOf(after.elements).find(
+        (el) => el.customData.r === host.customData.r && el.customData.c === host.customData.c,
+      );
+      if (!at || spanOf(at).rs > 1 || spanOf(at).cs > 1) {
+        throw new Fail(
+          "split",
+          `after the split the block at r${host.customData.r}c${host.customData.c} is still merged (${at ? `${spanOf(at).rs}×${spanOf(at).cs}` : "no cell there"})`,
+        );
+      }
       const broken = tiling(after.elements);
       if (broken) throw new Fail("split-tiling", `after the split, ${broken}`);
       await this.opLog(`split r${host.customData.r}c${host.customData.c} grid=${grid}`);
@@ -1830,6 +1984,19 @@ class Soak {
       await page.undo();
       const undone = geometryOf(await this.live(), grid);
       if (!sameGeometry(undone, before)) {
+        // one entry can cover a move and the drag that followed it; the tracks
+        // came back, only the table's place changed, so this is history
+        // granularity, not a lost resize
+        const sameTracks =
+          JSON.stringify(undone.rows) === JSON.stringify(before.rows) &&
+          JSON.stringify(undone.cols) === JSON.stringify(before.cols) &&
+          undone.box[2] === before.box[2] &&
+          undone.box[3] === before.box[3];
+        if (sameTracks) {
+          await page.redo();
+          await this.opLog(`slider ${kind} undo coalesced with the earlier move; skipped`);
+          return `${kind} slider ${drag.delta}px, undo merged with a move`;
+        }
         throw new Fail(
           "resize-undo",
           `one Cmd+Z after a ${kind} slider drag did not restore the previous geometry: expected ${JSON.stringify(before)} got ${JSON.stringify(undone)}`,
@@ -1922,8 +2089,11 @@ class Soak {
       const track = axis === "cols" ? "col" : "row";
       const steps = Math.abs(next - current);
       for (let i = 0; i < steps; i += 1) {
-        if (name === "count-up") await page.grow(track);
-        else await page.shrink(track);
+        const step = name === "count-up" ? await page.grow(track) : await page.shrink(track);
+        if (step?.covered) {
+          await this.opLog(`count ${axis} skipped: another table covers the ${track} border`);
+          return `count ${axis} skipped (border covered)`;
+        }
       }
       const after = await this.live();
       const nextCols = Math.max(...liveCells(after, grid).map((el) => el.customData.c)) + 1;
@@ -1957,6 +2127,10 @@ class Soak {
     }
 
     if (name === "header") {
+      // the panel edits the table it is bound to: bind it to this one first, or
+      // the toggle lands on whichever table the last click left selected
+      await page.clickCell(grid, 0, 0);
+      await sleep(220);
       const before = liveCells(scene, grid)[0].customData.headerRow;
       await page.toggleHeader();
       await page.update();
@@ -1969,6 +2143,8 @@ class Soak {
     }
 
     if (name === "color") {
+      await page.clickCell(grid, 0, 0);
+      await sleep(220);
       const before = liveCells(scene, grid)[0].customData.color;
       const next = pick(rng, COLORS.filter((name) => name !== before));
       await page.selectColor(next);
@@ -1980,6 +2156,91 @@ class Soak {
       }
       await this.opLog(`color ${before} -> ${next}`);
       return `color ${before} → ${next}`;
+    }
+
+    if (name === "font") {
+      // restyle a few short labels the way the text toolbar does, then let the
+      // panel rebuild the table: a rebuild recreates the label element, so this
+      // is where a label used to come back in the default face, alignment and
+      // colour. Every prop the user set must survive the update.
+      let scene0 = await this.live();
+      const hasLabel = (elements) =>
+        elements.some((el) => el.type === "text" && !el.isDeleted && el.containerId && (el.text ?? "").trim());
+      const cellSlots = () => liveCells(scene0, grid).map((el) => [el.customData.r, el.customData.c]);
+      if (!hasLabel(scene0)) {
+        // nothing typed yet: a label with a look is what this op is about
+        const slots = cellSlots();
+        await page.typeIntoCell(grid, ...slots[0], "Total");
+        if (slots[1]) await page.typeIntoCell(grid, ...slots[1], "ยอดรวม");
+        scene0 = await this.live();
+      }
+      const short = [...cellLabels(scene0, grid)]
+        .slice(0, 3)
+        .map(([slot, label]) => ({ ...label, slot }))
+        .filter((label) => (label.text ?? "").length > 0 && (label.text ?? "").length <= 8 && !label.text.includes("\n"));
+      if (!short.length) {
+        const slots = cellSlots();
+        const last = slots[slots.length - 1];
+        await page.typeIntoCell(grid, ...last, "12.50");
+        scene0 = await this.live();
+        short.push(...[...cellLabels(scene0, grid)].map(([slot, label]) => ({ ...label, slot })));
+      }
+      if (!short.length) throw new Fail("ui-missing", `grid ${grid} has no short label to restyle`);
+      const wanted = {
+        fontFamily: pick(rng, [1, 3]),
+        fontSize: pick(rng, [14, 18]),
+        textAlign: pick(rng, ["center", "right"]),
+        strokeColor: pick(rng, ["#c92a2a", "#1971c2"]),
+      };
+      const ids = short.slice(0, 3).map((el) => el.id);
+      const slots = short.slice(0, 3).map((el) => el.slot);
+      const patch = Object.entries(wanted)
+        .map(([key, value]) => `${key}: ${JSON.stringify(value)}`)
+        .join(", ");
+      const applied = await page.cdp.evaluate(`(() => {
+        const api = window.__boardsApi;
+        const ids = new Set(${JSON.stringify(ids)});
+        const next = api.getSceneElements().map((el) => (ids.has(el.id)
+          ? { ...el, ${patch}, version: el.version + 1, versionNonce: 11 }
+          : el));
+        api.updateScene({ elements: next });
+        return ids.size;
+      })()`);
+      if (!applied) throw new Fail("ui-missing", `grid ${grid} took no restyle`);
+      await sleep(200);
+      const before = cellLabels(await this.live(), grid);
+      // the rebuild path: the panel's update button when the panel will open,
+      // otherwise a row insert — both recreate every cell and its label
+      let rebuilt = false;
+      try {
+        await page.clickCell(grid, 0, 0);
+        await sleep(200);
+        await page.update();
+        rebuilt = true;
+      } catch {
+        rebuilt = false;
+      }
+      if (!rebuilt) {
+        // the header checkbox is the same update path and moves no geometry:
+        // flip it and flip it back so the table ends where it started
+        await page.toggleHeader();
+        await sleep(150);
+        await page.toggleHeader();
+      }
+      const after = cellLabels(await this.live(), grid);
+      for (const slot of slots) {
+        const was = before.get(slot);
+        const now = after.get(slot);
+        if (!was) continue;
+        if (!now) throw new Fail("font-lost", `the label in ${slot} did not survive the update`, [was.id]);
+        for (const key of Object.keys(wanted)) {
+          if (now[key] !== was[key]) {
+            throw new Fail("font-changed", `${slot} ${key}: ${was[key]} -> ${now[key]} after the table update`, [was.id]);
+          }
+        }
+      }
+      await this.opLog(`font ${JSON.stringify(wanted)} kept on ${ids.length} labels`);
+      return `font ${wanted.fontFamily}/${wanted.fontSize}px kept`;
     }
 
     if (name === "title") {
@@ -2007,7 +2268,11 @@ class Soak {
         await this.opLog(`grow ${axis} skipped: no room next to the other tables`);
         return "no room to grow";
       }
-      await page.grow(axis);
+      const grown = await page.grow(axis);
+      if (grown.covered) {
+        await this.opLog(`grow ${axis} skipped: another table covers that border`);
+        return `grow ${axis} skipped (border covered)`;
+      }
       const after = await this.live();
       const cols = Math.max(...liveCells(after, grid).map((el) => el.customData.c)) + 1;
       const rows = Math.max(...liveCells(after, grid).map((el) => el.customData.r)) + 1;

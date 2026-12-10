@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const COLORS = ["gray", "blue", "green", "yellow", "orange", "red", "violet", "cyan"];
 
@@ -43,16 +43,49 @@ export default function TableBuilder({ open, onClose, onInsert, selected, cells,
   const [headerRow, setHeaderRow] = useState(true);
   const [note, setNote] = useState(null);
 
-  // when a cell of an existing grid is selected, mirror it into the form: the
-  // update button sends every field, so a stale heading would wipe the real one
+  // The form mirrors the table once — when the panel opens on it, or when the
+  // selection moves to another table. It must not re-seed on every later change
+  // of that table's metadata: a heal rewrites width/height while the form is
+  // open, and re-seeding then puts back the values the user just edited (ticking
+  // the header box flipped it back within 600ms because one of those fields had
+  // been normalised underneath).
+  const seeded = useRef({ open: false, grid: null });
+  // true from the first keystroke until the update lands: while it is set the
+  // form is the user's, and the table moving underneath must not overwrite it
+  const dirty = useRef(false);
+  const edit = (set) => (value) => {
+    dirty.current = true;
+    set(value);
+  };
   useEffect(() => {
-    if (!open || !selected) return;
+    // a click elsewhere can clear the cell selection for a moment while the
+    // panel stays open: treat a missing selection as "same table", or the form
+    // re-seeds from the old flags and undoes the edit that just happened
+    const grid = selected?.grid ?? seeded.current.grid;
+    const fresh = open && (!seeded.current.open || seeded.current.grid !== grid);
+    // an undo or another client's update rewrites the table under the form: a
+    // panel still showing the old flags turns the next update into a no-op that
+    // re-sends them, so follow the scene while the user has nothing in flight
+    const drifted =
+      !dirty.current &&
+      !!selected &&
+      (selected.cols !== columns ||
+        selected.rows !== rows ||
+        (selected.color || color) !== color ||
+        (selected.headerRow ?? headerRow) !== headerRow ||
+        (selected.title ?? "") !== title);
+    seeded.current = { open, grid };
+    if (!(fresh || drifted) || !selected) return;
     setColumns(selected.cols);
     setRows(selected.rows);
     if (selected.width) setWidth(selected.width);
     if (selected.height) setHeight(selected.height);
     setTitle(selected.title ?? "");
-  }, [open, selected?.grid, selected?.cols, selected?.rows, selected?.width, selected?.height, selected?.title]);
+    // look and header flag are fields the update button sends as well: a form
+    // still showing the previous table's colour would repaint this one
+    if (selected.color) setColor(selected.color);
+    if (typeof selected.headerRow === "boolean") setHeaderRow(selected.headerRow);
+  }, [open, selected, columns, rows, color, headerRow, title]);
 
   const cellW = Math.max(1, Math.round(width / Math.max(1, columns)));
   const cellH = Math.max(1, Math.round(height / Math.max(1, rows)));
@@ -60,6 +93,8 @@ export default function TableBuilder({ open, onClose, onInsert, selected, cells,
   const run = (fn, label) => {
     try {
       const count = fn();
+      // the form and the scene agree again: follow the scene from here on
+      dirty.current = false;
       setNote({ ok: true, text: `${label} · ${count} elements` });
     } catch (error) {
       setNote({ ok: false, text: error?.message || String(error) });
@@ -107,7 +142,7 @@ export default function TableBuilder({ open, onClose, onInsert, selected, cells,
       <div className="panel-body">
         <label>
           หัวเรื่อง (ไม่บังคับ)
-          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="inventory.lot" />
+          <input value={title} onChange={(e) => edit(setTitle)(e.target.value)} placeholder="inventory.lot" />
         </label>
 
         {/* A table that is already on the canvas grows, shrinks and resizes on the
@@ -123,13 +158,13 @@ export default function TableBuilder({ open, onClose, onInsert, selected, cells,
         ) : (
           <>
             <div className="row">
-              <NumberField label="จำนวนคอลัมน์" value={columns} limits={LIMITS.columns} fallback={3} onChange={setColumns} />
-              <NumberField label="จำนวนแถว" value={rows} limits={LIMITS.rows} fallback={4} onChange={setRows} />
+              <NumberField label="จำนวนคอลัมน์" value={columns} limits={LIMITS.columns} fallback={3} onChange={edit(setColumns)} />
+              <NumberField label="จำนวนแถว" value={rows} limits={LIMITS.rows} fallback={4} onChange={edit(setRows)} />
             </div>
 
             <div className="row">
-              <NumberField label="ความกว้างรวม (px)" value={width} limits={LIMITS.width} fallback={520} step={10} onChange={setWidth} />
-              <NumberField label="ความสูงรวม (px)" value={height} limits={LIMITS.height} fallback={240} step={10} onChange={setHeight} />
+              <NumberField label="ความกว้างรวม (px)" value={width} limits={LIMITS.width} fallback={520} step={10} onChange={edit(setWidth)} />
+              <NumberField label="ความสูงรวม (px)" value={height} limits={LIMITS.height} fallback={240} step={10} onChange={edit(setHeight)} />
             </div>
           </>
         )}
@@ -174,7 +209,7 @@ export default function TableBuilder({ open, onClose, onInsert, selected, cells,
         <div className="row">
           <label className="grow">
             สีหัวตาราง
-            <select value={color} onChange={(e) => setColor(e.target.value)}>
+            <select value={color} onChange={(e) => edit(setColor)(e.target.value)}>
               {COLORS.map((name) => (
                 <option key={name} value={name}>
                   {name}
@@ -183,7 +218,7 @@ export default function TableBuilder({ open, onClose, onInsert, selected, cells,
             </select>
           </label>
           <label className="check">
-            <input type="checkbox" checked={headerRow} onChange={(e) => setHeaderRow(e.target.checked)} />
+            <input type="checkbox" checked={headerRow} onChange={(e) => edit(setHeaderRow)(e.target.checked)} />
             แถวแรกเป็นหัวตาราง
           </label>
         </div>

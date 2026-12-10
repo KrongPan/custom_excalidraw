@@ -583,6 +583,7 @@ export default function GridAddControl({ apiRef, canvasRef, onChange, onPick }) 
         ref={plusRef}
         type="button"
         className="grid-add-btn grid-add-insert"
+        data-grid={view?.grid}
         data-axis={line?.axis}
         data-at={line?.at}
         aria-label="แทรกแถวหรือคอลัมน์ตรงเส้นนี้"
@@ -599,6 +600,7 @@ export default function GridAddControl({ apiRef, canvasRef, onChange, onPick }) 
         ref={minusRowRef}
         type="button"
         className="grid-add-btn grid-add-del grid-add-row-del"
+        data-grid={view?.grid}
         data-axis="row"
         data-at={edge?.axis === "row" ? edge.at : undefined}
         aria-label="ลบแถวที่ชี้"
@@ -615,6 +617,7 @@ export default function GridAddControl({ apiRef, canvasRef, onChange, onPick }) 
         ref={minusColRef}
         type="button"
         className="grid-add-btn grid-add-del grid-add-col-del"
+        data-grid={view?.grid}
         data-axis="col"
         data-at={edge?.axis === "col" ? edge.at : undefined}
         aria-label="ลบคอลัมน์ที่ชี้"
