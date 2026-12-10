@@ -447,7 +447,12 @@ async function main() {
   await waitFrameReady();
   const thai = await frameEval(`(d) => d.body.innerText.includes("ไดอะแกรม") && d.body.innerText.includes("เพิ่มตาราง")`);
   if (!thai) throw new Error("drawDB UI is not Thai");
+  const shareButtons = await frameEval(`(d) => [...d.querySelectorAll("button")]
+    .map((b) => b.innerText.trim())
+    .filter((text) => /^(แชร์|Share)$/.test(text))`);
+  if (shareButtons.length) throw new Error("hosted editor still shows Share");
   pass("drawDB editor loads hosted and in Thai", `/d/${boardId}`);
+  pass("hosted editor hides Share");
 
   // 3. Source link in the shell drawer.
   await cdp.click("#history-open");
@@ -543,6 +548,9 @@ async function main() {
   const previewPath = path.join(DATA_DIR, boardId, "drawdb-preview.png");
   if (!existsSync(previewPath)) throw new Error(`drawDB preview was not uploaded: ${previewPath}`);
   pass("drawDB uploaded its own preview", `${boardId}/drawdb-preview.png`);
+  const editorForeign = [...external].filter((url) => !url.startsWith(base));
+  if (editorForeign.length) throw new Error(`editor requests outside origin: ${editorForeign.slice(0, 5).join(", ")}`);
+  pass("editor stayed same-origin", "no outside requests");
 
   await cdp.send("Page.reload", { ignoreCache: true });
   await cdp.waitFor('document.readyState === "complete"', { timeout: 15000, label: "reload" });
