@@ -193,7 +193,7 @@ app/                    # ตัวแอป (React + @excalidraw/excalidraw 0.1
   src/tools/LassoTool.jsx
   server.mjs            # node:http API + WebSocket ต่อกระดาน + static
   db.mjs                # ชั้นเก็บ metadata เดียวของแอป (Prisma + SQLite/Postgres) — ที่เดียวที่ import @prisma/client
-  prisma/schema.prisma  # โมเดล ผู้ใช้/ห้อง/สมาชิก/หมวด/สถานะ/กระดาน/join/ประวัติ + migrations
+  prisma/schema.prisma  # โมเดล ผู้ใช้/ห้อง/สมาชิก/หมวด/กระดาน/join/ประวัติ + migrations
   identity.mjs          # ชั้นระบุตัวผู้ใช้ (pluggable ตาม AUTH_MODE) — ใช้ทั้ง HTTP และ WebSocket
   oidc.mjs              # เส้นทาง /auth/login, /auth/callback, /auth/logout (openid-client + PKCE + session cookie)
   Dockerfile            # multi-stage: vite build -> node:24-slim (build context = repo root)
@@ -230,9 +230,8 @@ gallery/scenes/<id>/
 - `HISTORY_KEEP=0` = ปิด history ทั้งหมด (ไม่เขียนอะไรใต้ `history/` เลย)
 - เซิร์ฟเวอร์ **แปลงไฟล์ history รุ่นแบนตอน start ครั้งเดียว** (รันซ้ำได้): ไฟล์ใหม่สุดของแต่ละวัน → `daily/` (ไม่เกิน `HISTORY_DAYS` วัน), ที่เหลือใหม่สุด → `changes/` (ไม่เกิน `HISTORY_KEEP` ชุด) แล้วลบไฟล์เดิมที่เหลือทิ้ง; ปิดด้วย `HISTORY_MIGRATE=0`; สรุปหนึ่งบรรทัดต่อกระดานลง log
   (วันของแต่ละ snapshot ดูจาก **mtime ของไฟล์** — คัดลอกข้อมูลด้วย `ditto`/`cp -a` เสมอ ถ้าเครื่องมือทิ้ง mtime ทุกไฟล์จะกลายเป็นวันเดียวกันและ log จะเตือน)
-- **scene และ snapshot ยังเป็นไฟล์** ใต้โฟลเดอร์กระดานเหมือนเดิม ส่วน **metadata ทั้งหมดอยู่ในฐานข้อมูล**: ผู้ใช้ที่ระบบเห็น, ห้อง+สมาชิก+role, หมวดหมู่ (แยกตามห้อง), สถานะของแต่ละห้อง (ToDo/InProgress/Done), ชื่อ/คำอธิบาย/แท็ก/ห้อง/สถานะ/ผู้สร้าง-ผู้แก้ของกระดาน, ตาราง join กระดาน↔หมวด และ index ของประวัติ — เข้าถึงผ่าน `app/db.mjs` ที่เดียว (`server.mjs` ไม่ import Prisma เอง)
+- **scene และ snapshot ยังเป็นไฟล์** ใต้โฟลเดอร์กระดานเหมือนเดิม ส่วน **metadata ทั้งหมดอยู่ในฐานข้อมูล**: ผู้ใช้ที่ระบบเห็น, ห้อง+สมาชิก+role, หมวดหมู่ (แยกตามห้อง), ชื่อ/คำอธิบาย/แท็ก/ห้อง/ผู้สร้าง-ผู้แก้ของกระดาน, ตาราง join กระดาน↔หมวด และ index ของประวัติ — เข้าถึงผ่าน `app/db.mjs` ที่เดียว (`server.mjs` ไม่ import Prisma เอง)
 - ค่าเริ่มต้นเป็น SQLite ที่ `file:<DATA_DIR>/boards.db` (`DATABASE_URL`) เปิด WAL + busy_timeout 5 วินาที; ทุกการเปลี่ยนหลายขั้น (ย้ายห้อง, ลบห้อง/หมวด, import) อยู่ใน transaction เดียว
-- **ทุกห้องมีสถานะของตัวเอง** (ตาราง `Status`: ชื่อ สี ลำดับ และ `kind` todo/in_progress/done) seed ให้ห้องใหม่ทุกครั้งด้วย ToDo/InProgress/Done; `Board.statusId` ผูกกระดานกับสถานะในห้องเดียวกัน — ลบสถานะจะย้ายกระดานที่อยู่ในสถานะนั้นไป ToDo ของห้องใน transaction เดียว, ย้ายกระดานข้ามห้องจะถูกจัดเข้า ToDo ของห้องใหม่, และลบห้องจะลบสถานะของห้องนั้นพร้อมเคลียร์ `statusId` ของกระดาน
 - หมวดหมู่และห้อง **ไม่ผูกด้วย foreign key** โดยตั้งใจ: `roomId` ที่ชี้ห้องที่ถูกลบยังอ่านได้เหมือนเดิม (แอปตีความเป็นห้องกลาง) ซึ่งเป็นพฤติกรรมเดิมของไฟล์ JSON
   - ไม่มี `roomId` (หรือชี้ไปห้องที่หายไปแล้ว) = ถือว่าอยู่ห้อง `everyone` ตั้งต้น; ถ้าไม่มีห้อง `everyone` เหลืออยู่ กระดานนั้นจะเห็นได้เฉพาะผู้ดูแล (กันไม่ให้กระดานหลุดมือคนที่ซ่อมได้)
 - **start ครั้งแรกหลังอัปเดต** (ยังไม่มี marker ในฐานข้อมูล) เซิร์ฟเวอร์ import `.rooms.json`, `.groups.json`, `meta.json`/`<id>.meta.json` และ `history/index.json` เข้าฐานข้อมูลใน transaction เดียว แล้วสร้างห้อง `ทั่วไป` ให้กระดาน/หมวดที่ยังไม่มีห้อง — ไฟล์ JSON **ไม่ถูกแก้หรือลบ** จึง rollback ได้ด้วยการถอย image กลับ (เวอร์ชันเก่าอ่านไฟล์เดิม) และ import รอบสองเป็น no-op เพราะมี marker
