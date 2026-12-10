@@ -2702,6 +2702,183 @@ async function migrateBoardGroups() {
   if (trimmed) log(`groups: one group per board — trimmed ${trimmed} board(s)`);
 }
 
+/**
+ * One-time boot migration. Categories belong to one room, but a group written
+ * before rooms (or hand-added without a roomId, or pointing at a room that has
+ * since been deleted) is global: every room reads it as the default room's, and
+ * a board in another room that still names it renders without a category.
+ *
+ * This files each such group in the room whose boards use it. When boards in
+ * several rooms share one global group, the group stays in the first room (the
+ * default room when it is one of them) and every other room gets its own copy
+ * with the same name and colour, so renaming or deleting one never touches the
+ * others; those boards move to the copy. A room that already has a group with
+ * that name reuses it instead of growing a duplicate name.
+ *
+ * The result is idempotent: once every group carries a live roomId there is
+ * nothing to do and nothing is written (a second boot leaves the files alone).
+ * A backup of `.groups.json` plus `.room-categories-migration.json` — the prior
+ * group list and each board's previous groupId — makes the change reversible.
+ */
+const ROOM_CATEGORIES_JOURNAL = join(DATA_DIR, ".room-categories-migration.json");
+
+// Boards saved before rooms existed carry no roomId. migrateRooms files them
+// when it creates the first room; this covers a deployment whose .rooms.json
+// was already written by hand or restored from a backup. Only a truly absent
+// room counts: a board naming a deleted room stays an admin-only orphan.
+const ROOMLESS_JOURNAL = join(DATA_DIR, ".roomless-boards-migration.json");
+
+async function migrateRoomlessBoards() {
+  const { rooms } = await readRoomStore();
+  if (!rooms.length) return null;
+  const home = defaultRoomOf(rooms) || rooms[0];
+  const filed = [];
+  for (const [id] of await listBoards()) {
+    let meta;
+    try {
+      meta = await readMeta(id);
+    } catch {
+      continue;
+    }
+    if (String(meta.roomId || "").trim()) continue;
+    filed.push({ id, roomId: home.id });
+  }
+  if (!filed.length) return null;
+  await writeAtomic(
+    ROOMLESS_JOURNAL,
+    `${JSON.stringify({ version: 1, at: new Date().toISOString(), note: "boards with no room filed into the default room", boards: filed }, null, 2)}\n`,
+  );
+  for (const item of filed) {
+    const meta = await readMeta(item.id);
+    if (String(meta.roomId || "").trim()) continue;
+    await mkdir(boardDir(item.id), { recursive: true });
+    await writeAtomic(metaPath(item.id), `${JSON.stringify({ ...meta, roomId: item.roomId }, null, 2)}\n`);
+  }
+  log(`rooms: ${filed.length} roomless board(s) filed into room ${home.id}`);
+  return { filed: filed.length, roomId: home.id };
+}
+
+async function migrateRoomCategories() {
+  const roomsNow = (await readRoomStore()).rooms;
+  if (!roomsNow.length) return null; // no rooms yet: nothing to scope
+  const store = await readGroupStore();
+  if (!store.groups.length) return null;
+  const roomIds = new Set(roomsNow.map((room) => room.id));
+  const pending = store.groups.filter((group) => !roomIds.has(String(group.roomId || "")));
+  if (!pending.length) return null;
+
+  return withGroupsLock(async () => {
+    const rooms = (await readRoomStore()).rooms;
+    if (!rooms.length) return null;
+    const live = new Set(rooms.map((room) => room.id));
+    const groups = (await readGroupStore()).groups;
+    const todo = groups.filter((group) => !live.has(String(group.roomId || "")));
+    if (!todo.length) return null; // another boot got there first
+    const defaultRoom = defaultRoomOf(rooms);
+    const fallbackId = defaultRoom ? defaultRoom.id : rooms[0].id;
+    const order = new Map(rooms.map((room, at) => [room.id, at]));
+    const byOrder = (a, b) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9);
+
+    // Which boards still name each global group, and which room each is in.
+    const used = new Map();
+    for (const [id] of await listBoards()) {
+      let meta;
+      try {
+        meta = await readMeta(id);
+      } catch {
+        continue;
+      }
+      const groupId = groupIdOf(meta);
+      if (!groupId || !todo.some((group) => group.id === groupId)) continue;
+      const room = roomOfMeta(rooms, meta);
+      if (!room) continue;
+      const list = used.get(groupId) || [];
+      list.push({ id, roomId: room.id });
+      used.set(groupId, list);
+    }
+
+    const now = new Date().toISOString();
+    const added = [];
+    const plan = [];
+    for (const group of todo) {
+      const links = used.get(group.id) || [];
+      const roomsInUse = [...new Set(links.map((link) => link.roomId))].sort(byOrder);
+      const homeId = roomsInUse.includes(fallbackId) ? fallbackId : roomsInUse[0] || fallbackId;
+      const extras = [];
+      for (const roomId of roomsInUse) {
+        if (roomId === homeId) continue;
+        const taken = groups.concat(added).find(
+          (entry) => String(entry.roomId || "") === roomId && sameGroupName(entry.name, group.name),
+        );
+        let target = taken;
+        if (!target) {
+          target = {
+            ...group,
+            id: await newGroupId(groups.concat(added)),
+            roomId,
+            createdAt: now,
+            updatedAt: now,
+          };
+          added.push(target);
+        }
+        extras.push({
+          group: target,
+          boards: links.filter((link) => link.roomId === roomId).map((link) => link.id),
+        });
+      }
+      plan.push({ group, homeId, extras });
+    }
+
+    // a backup first: the untouched group file, and the board links we rewrite
+    const journal = {
+      version: 1,
+      at: now,
+      note: "before room-scoped categories: the group store and every board groupId this migration changes",
+      groups: store.groups,
+      boards: plan.flatMap((item) =>
+        item.extras.flatMap((extra) => extra.boards.map((id) => ({ id, groupId: item.group.id, roomId: extra.group.roomId }))),
+      ),
+    };
+    const backup = join(DATA_DIR, ".groups.json.bak");
+    if (await fileExists(GROUPS_FILE) && !(await fileExists(backup))) {
+      await copyFile(GROUPS_FILE, backup).catch((error) => log("room categories: backup failed:", error?.message));
+    }
+    await writeAtomic(ROOM_CATEGORIES_JOURNAL, `${JSON.stringify(journal, null, 2)}\n`);
+
+    // copies first (a crash here leaves the old groups global, so a rerun plans
+    // the same thing and reuses the copies already written)
+    if (added.length) await writeGroupStore(groups.concat(added));
+
+    let moved = 0;
+    for (const item of plan) {
+      for (const extra of item.extras) {
+        for (const id of extra.boards) {
+          const meta = await readMeta(id);
+          if (groupIdOf(meta) !== item.group.id) continue; // already moved by a rerun
+          await mkdir(boardDir(id), { recursive: true });
+          await writeAtomic(metaPath(id), `${JSON.stringify({ ...meta, groupId: extra.group.id }, null, 2)}\n`);
+          moved += 1;
+        }
+      }
+    }
+
+    // the old groups now say which room they live in; writing last keeps a
+    // rerun after a crash planning against the same still-global groups
+    for (const item of plan) {
+      item.group.roomId = item.homeId;
+      item.group.updatedAt = now;
+    }
+    await writeGroupStore(groups.concat(added));
+
+    if (moved || added.length) {
+      log(
+        `rooms: categories — ${plan.length} group(s) scoped, ${added.length} copy/copies into other rooms, ${moved} board(s) re-filed`,
+      );
+    }
+    return { scoped: plan.length, added: added.length, moved };
+  });
+}
+
 /* ---------------------------------------------------------- catalogue sync */
 
 /**
@@ -3930,6 +4107,9 @@ async function boot() {
   await migrateRooms().catch((error) => log("rooms migrate failed:", error?.message));
   // a board keeps one group now: trim the sidecars the many-to-many release wrote
   await migrateBoardGroups().catch((error) => log("group migrate failed:", error?.message));
+  // categories are per room: file every global group in the room that uses it
+  await migrateRoomCategories().catch((error) => log("group room migrate failed:", error?.message));
+  await migrateRoomlessBoards().catch((error) => log("roomless board migrate failed:", error?.message));
   server.listen(PORT, "0.0.0.0", () => {
     log(`boards server on :${PORT}`);
     log(`data   ${DATA_DIR}`);

@@ -830,8 +830,10 @@ async function main() {
 
   await cdp.navigate(`${base}/`);
   await cdp.waitFor(`document.querySelectorAll(".card").length > 0`, { label: "cards on first paint" });
-  const chipText = await cdp.evaluate(`document.querySelector("#room-btn .room-name")?.textContent`);
-  check("ui: the chip names the room the page is showing", chipText === EVERYONE, String(chipText));
+  const railName = await cdp.evaluate(
+    `document.querySelector('#side-rooms a[aria-current="page"] .room-row-name')?.textContent`,
+  );
+  check("ui: the rail marks the room the page is showing", railName === EVERYONE, String(railName));
   await cdp.screenshot(path.join(SHOTS, "01-catalogue-light.png"));
 
   // The page footer carries the same timestamp the cards do, so it has to read
@@ -848,33 +850,32 @@ async function main() {
   await cdp.mediaScheme("dark");
   await cdp.navigate(`${base}/`);
   await cdp.waitFor(`document.querySelectorAll(".card").length > 0`, { label: "cards in dark" });
-  await cdp.clickSelector("#room-btn");
-  const menuRows = await cdp.evaluate(
-    `[...document.querySelectorAll("#room-rows .room-row .room-row-name")].map((el) => el.textContent)`,
+  const railRows = await cdp.evaluate(
+    `[...document.querySelectorAll("#side-rooms .room-row .room-row-name")].map((el) => el.textContent)`,
   );
   check(
-    "ui: the switcher opens with her rooms and board counts",
-    JSON.stringify(menuRows) === JSON.stringify([EVERYONE, DESIGN.name]),
-    JSON.stringify(menuRows),
+    "ui: the rail lists her rooms and board counts",
+    JSON.stringify(railRows) === JSON.stringify([EVERYONE, DESIGN.name]),
+    JSON.stringify(railRows),
   );
-  await cdp.screenshot(path.join(SHOTS, "02-switcher-dark.png"));
-  await checkJunkText(cdp, "the room switcher open");
+  await cdp.screenshot(path.join(SHOTS, "02-rail-dark.png"));
+  await checkJunkText(cdp, "the room rail");
 
-  await cdp.clickSelector(`#room-rows .room-row[data-room="${DESIGN.id}"]`);
+  await cdp.clickSelector(`#side-rooms a[data-room="${DESIGN.id}"]`);
   await cdp.waitFor(
     `!!document.querySelector('.card[data-slug="board-secret"]') && !document.querySelector('.card[data-slug="board-common"]')`,
     { label: "switching rooms swaps the boards", timeout: 10000 },
   );
   const switched = await cdp.evaluate(`({
     href: location.search,
-    chip: document.querySelector("#room-btn .room-name")?.textContent,
+    rail: document.querySelector('#side-rooms a[aria-current="page"] .room-row-name')?.textContent,
     stored: localStorage.getItem("boards-room"),
     count: document.querySelector("#count")?.textContent,
     newHref: document.querySelector("#new-board")?.getAttribute("href"),
   })`);
   check(
-    "ui: switching updates the chip, the URL, the stored choice and + กระดานใหม่",
-    switched.chip === DESIGN.name &&
+    "ui: switching updates the rail, the URL, the stored choice and + กระดานใหม่",
+    switched.rail === DESIGN.name &&
       switched.href === `?room=${DESIGN.id}` &&
       switched.stored === DESIGN.id &&
       String(switched.newHref).includes(`room=${DESIGN.id}`),
@@ -907,14 +908,14 @@ async function main() {
   await cdp.waitFor(`!!document.querySelector('.card[data-slug="board-secret"]')`, { label: "deep link" });
   check(
     "ui: ?room= opens that room on the first paint",
-    (await cdp.evaluate(`document.querySelector("#room-btn .room-name")?.textContent`)) === DESIGN.name,
+    (await cdp.evaluate(`document.querySelector('#side-rooms a[aria-current="page"] .room-row-name')?.textContent`)) ===
+      DESIGN.name,
   );
 
   /* ---------------------------------------------- create a room, add a member */
 
   await cdp.navigate(`${base}/`);
   await cdp.waitFor(`document.querySelectorAll(".card").length > 0`, { label: "cards before creating" });
-  await cdp.clickSelector("#room-btn");
   await cdp.clickSelector("#room-new");
   await cdp.waitFor(`!document.querySelector("#room-modal").hidden`, { label: "room dialog" });
   await cdp.clickSelector("#room-name");
@@ -924,8 +925,8 @@ async function main() {
   await checkJunkText(cdp, "the room dialog open");
   await cdp.clickSelector("#room-save");
   await cdp.waitFor(
-    `[...document.querySelectorAll("#room-rows .room-row-name")].some((el) => el.textContent === "ห้องทีมบี")`,
-    { label: "the new room in the switcher", timeout: 10000 },
+    `[...document.querySelectorAll("#side-rooms .room-row-name")].some((el) => el.textContent === "ห้องทีมบี")`,
+    { label: "the new room in the rail", timeout: 10000 },
   );
   const createdRooms = await apiJson(base, "/api/rooms", ALICE);
   const newRoom = (createdRooms.body.rooms || []).find((room) => room.name === "ห้องทีมบี");
@@ -941,8 +942,6 @@ async function main() {
 
   // add Bob by user id, then prove he sees the room on his own next load.
   // Creating a room navigates to it, so the switcher has to be opened again.
-  await cdp.clickSelector("#room-btn");
-  await cdp.waitFor(`!document.querySelector("#room-menu").hidden`, { label: "the switcher after the reload" });
   await cdp.clickSelector("#room-edit");
   await cdp.waitFor(`!document.querySelector("#room-modal").hidden`, { label: "room dialog again" });
   await cdp.waitFor(`!!document.querySelector("#room-member-list")`, { label: "member list" });
@@ -1030,6 +1029,7 @@ async function main() {
       openedMeta.body.roomId === newRoom.id,
     JSON.stringify({ newHref, openedId, roomId: openedMeta.body && openedMeta.body.roomId }),
   );
+  await cdp.waitFor(`!!document.querySelector(".back-fab")`, { label: "the editor's back link", timeout: 20000 });
   const backHref = await cdp.evaluate(`document.querySelector(".back-fab")?.getAttribute("href")`);
   check(
     "ui: the editor's way back goes to that board's room",
@@ -1038,6 +1038,10 @@ async function main() {
   );
 
   // the room is readable without hovering: it sits in the ☰ menu
+  await cdp.waitFor(`!!document.querySelector('[data-testid="main-menu-trigger"]')`, {
+    label: "the editor's ☰ menu",
+    timeout: 20000,
+  });
   await cdp.clickSelector('[data-testid="main-menu-trigger"]');
   await cdp.waitFor(`!!document.querySelector('[data-testid="main-menu-room"]')`, {
     label: "the room line in the menu",
@@ -1055,22 +1059,18 @@ async function main() {
   /* ---------------------------------------------- an empty room can be deleted */
 
   await cdp.navigate(`${base}/?room=${newRoom.id}`);
-  await cdp.waitFor(`!!document.querySelector("#room-btn")`, { label: "switcher on the new room" });
-  await cdp.clickSelector("#room-btn");
-  await cdp.waitFor(`!document.querySelector("#room-menu").hidden`, { label: "switcher open" });
+  await cdp.waitFor(`!!document.querySelector("#room-new")`, { label: "the rail on the new room" });
   await cdp.clickSelector("#room-new");
   await cdp.waitFor(`!document.querySelector("#room-modal").hidden`, { label: "create dialog" });
   await cdp.clickSelector("#room-name");
   await cdp.type("ห้องชั่วคราว");
   await cdp.clickSelector("#room-save");
   await cdp.waitFor(
-    `[...document.querySelectorAll("#room-rows .room-row-name")].some((el) => el.textContent === "ห้องชั่วคราว")`,
+    `[...document.querySelectorAll("#side-rooms .room-row-name")].some((el) => el.textContent === "ห้องชั่วคราว")`,
     { label: "the throwaway room", timeout: 10000 },
   );
   const roomsNow = await apiJson(base, "/api/rooms", ALICE);
   const throwaway = (roomsNow.body.rooms || []).find((room) => room.name === "ห้องชั่วคราว");
-  await cdp.clickSelector("#room-btn");
-  await cdp.waitFor(`!document.querySelector("#room-menu").hidden`, { label: "switcher before deleting" });
   await cdp.clickSelector("#room-edit");
   await cdp.waitFor(`!document.querySelector("#room-modal").hidden`, { label: "manage dialog" });
   await cdp.clickSelector("#room-delete");
@@ -1089,7 +1089,7 @@ async function main() {
   await cdp.screenshot(path.join(SHOTS, "10-room-delete-armed.png"));
   await cdp.clickSelector("#room-delete");
   await cdp.waitFor(
-    `![...document.querySelectorAll("#room-rows .room-row-name")].some((el) => el.textContent === "ห้องชั่วคราว")`,
+    `![...document.querySelectorAll("#side-rooms .room-row-name")].some((el) => el.textContent === "ห้องชั่วคราว")`,
     { label: "the room is gone", timeout: 10000 },
   );
   const afterDelete = await apiJson(base, "/api/rooms", ALICE);
@@ -1117,7 +1117,7 @@ async function main() {
   check(
     "none: the dialog says out loud that identities are not wired in",
     nonePage.text.includes("ยังไม่ได้เชื่อมระบบผู้ใช้ — ทุกคนเห็นทุกห้อง"),
-    "Thai note in the switcher menu",
+    "Thai note in the rail footer",
   );
   const noneDesign = await fetchPage(noneBase, null, `/?room=${DESIGN.id}`);
   check(
@@ -1136,33 +1136,51 @@ async function main() {
   await cdp.navigate(`${base}/`);
   await cdp.waitFor(`document.querySelectorAll(".card").length > 0`, { label: "cards on the phone again" });
   const phone = await cdp.evaluate(`(() => {
-    const chip = document.querySelector("#room-btn");
-    const chipBox = chip ? chip.getBoundingClientRect() : null;
+    const toggle = document.querySelector("#side-toggle");
+    const toggleBox = toggle ? toggle.getBoundingClientRect() : null;
+    const rail = document.querySelector("#sidebar");
     return {
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
-      chipVisible: !!chipBox && chipBox.width > 0 && chipBox.right <= window.innerWidth + 0.5,
-      chipBox: chipBox ? { left: Math.round(chipBox.left), right: Math.round(chipBox.right), height: Math.round(chipBox.height) } : null,
+      toggleVisible: !!toggleBox && toggleBox.width > 0 && toggleBox.right <= window.innerWidth + 0.5,
+      railHidden: !rail || getComputedStyle(rail).visibility === "hidden",
+      toggleBox: toggleBox ? { left: Math.round(toggleBox.left), right: Math.round(toggleBox.right), height: Math.round(toggleBox.height) } : null,
     };
   })()`);
   check(
-    "phone: no sideways scroll and the switcher is on screen",
-    phone.scrollWidth <= phone.innerWidth + 1 && phone.chipVisible,
+    "phone: no sideways scroll and the drawer toggle is on screen",
+    phone.scrollWidth <= phone.innerWidth + 1 && phone.toggleVisible && phone.railHidden,
     JSON.stringify(phone),
   );
-  await cdp.clickSelector("#room-btn");
-  await cdp.waitFor(`!document.querySelector("#room-menu").hidden`, { label: "switcher on the phone" });
+  await cdp.clickSelector("#side-toggle");
+  await cdp.waitFor(`document.body.dataset.drawer === "open"`, { label: "the room drawer on the phone" });
+  // the drawer slides in: wait for the transition to land at left: 0 before measuring
+  await cdp.waitFor(
+    `(() => { const r = document.querySelector("#sidebar").getBoundingClientRect(); return Math.abs(r.left) < 1; })()`,
+    { label: "the drawer settled open" },
+  );
   const phoneMenu = await cdp.evaluate(`(() => {
-    const menu = document.querySelector("#room-menu").getBoundingClientRect();
-    return { left: Math.round(menu.left), right: Math.round(menu.right), width: Math.round(menu.width), viewport: window.innerWidth };
+    const rail = document.querySelector("#sidebar").getBoundingClientRect();
+    const scrim = document.querySelector("#side-scrim");
+    return {
+      left: Math.round(rail.left),
+      right: Math.round(rail.right),
+      width: Math.round(rail.width),
+      height: Math.round(rail.height),
+      viewport: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      scrimVisible: !!scrim && !scrim.hidden,
+    };
   })()`);
   check(
-    "phone: the menu opens inside the screen",
-    phoneMenu.left >= -1 && phoneMenu.right <= phoneMenu.viewport + 1,
+    "phone: the drawer covers the rail full height and stays on screen",
+    phoneMenu.left >= -1 && phoneMenu.right <= phoneMenu.viewport + 1 &&
+      Math.abs(phoneMenu.height - phoneMenu.viewportHeight) <= 2 &&
+      phoneMenu.scrimVisible,
     JSON.stringify(phoneMenu),
   );
-  await cdp.screenshot(path.join(SHOTS, "07-phone-switcher-light.png"));
-  await checkJunkText(cdp, "the switcher open on a phone");
+  await cdp.screenshot(path.join(SHOTS, "07-phone-drawer-light.png"));
+  await checkJunkText(cdp, "the drawer open on a phone");
 
   await cdp.clickSelector("#room-edit");
   await cdp.waitFor(`!document.querySelector("#room-modal").hidden`, { label: "room dialog on the phone" });
