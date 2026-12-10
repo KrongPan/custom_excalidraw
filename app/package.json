@@ -7,7 +7,8 @@
     "dev:all": "node ../scripts/dev-all.mjs",
     "dev": "vite",
     "build": "vite build && cp -R node_modules/@excalidraw/excalidraw/dist/prod/fonts dist/fonts",
-    "serve": "node server.mjs"
+    "serve": "node server.mjs",
+    "db": "prisma migrate deploy"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "0.18.0-dabd83c",
@@ -15,7 +16,9 @@
     "openid-client": "^6.9.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "ws": "^8.23.0"
+    "ws": "^8.23.0",
+    "@prisma/client": "6.19.3",
+    "prisma": "6.19.3"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",

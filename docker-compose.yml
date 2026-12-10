@@ -10,7 +10,8 @@ services:
     ports:
       - "5001:5002"
     volumes:
-      # one folder per board: <id>/scene.excalidraw + meta.json + history/{changes,daily}/*.excalidraw.gz
+      # one folder per board (<id>/scene.excalidraw + history/), plus
+      # /data/boards.db for all metadata; legacy .json files are left untouched
       - ./gallery/scenes:/data
       # catalogue page + previews: written at boot and refreshed after every save
       # (the server runs gallery/build.mjs --no-render; PNG previews come from the
@@ -20,6 +21,25 @@ services:
       # keep the catalogue in step with the boards while the container runs
       GALLERY_BUILD: /srv/tools/build.mjs
       SKIP_GALLERY: "0"
+      # --- Microsoft Entra ID (Azure AD) example -------------------------
+      # Uncomment and fill in to use AUTH_MODE=oidc with a single-tenant app
+      # registration. In Entra, register <PUBLIC_URL>/auth/callback AND
+      # <PUBLIC_URL>/ as Web redirect URIs (the second one is the
+      # post_logout_redirect_uri). PUBLIC_URL must be the origin the browser
+      # opens. OIDC_ISSUER must use the Directory (tenant) ID GUID:
+      # /common and /organizations are refused at startup.
+      # No offline_access scope is needed, and no id_token is stored in the
+      # session cookie.
+      # AUTH_MODE: oidc
+      # AUTH_REQUIRED: "1"
+      # OIDC_ISSUER: https://login.microsoftonline.com/<tenant-id>/v2.0
+      # OIDC_CLIENT_ID: <application-client-id>
+      # OIDC_CLIENT_SECRET: <client-secret-value>
+      # OIDC_ROLES_CLAIM: roles
+      # optional: grant boards-admin from an Entra group object id
+      # OIDC_ROLE_GROUPS: boards-admin=<group-object-id>
+      # PUBLIC_URL: https://boards.example.com
+      # SESSION_SECRET: <openssl rand -hex 32>
     # keep files on the host owned by you instead of root
     user: "${DOCKER_UID:-501}:${DOCKER_GID:-20}"
     restart: unless-stopped

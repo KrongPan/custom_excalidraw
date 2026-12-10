@@ -4,6 +4,13 @@
 # tools the entrypoint runs at boot so a bare `docker compose up` is enough.
 FROM node:24-bookworm-slim AS build
 
+# Same OpenSSL as the runtime stage: Prisma downloads the query engine that
+# matches the build machine, so a mismatch would send the runtime looking for
+# an engine the image does not carry.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends openssl \
+  && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # NODE_ENV=production is sometimes inherited from the shell; vite lives in
@@ -12,6 +19,11 @@ ENV NODE_ENV=development
 
 COPY app/package.json app/package-lock.json ./
 RUN npm ci --include=dev --no-audit --no-fund
+
+# the Prisma schema and its generated client: the server's storage module
+# imports @prisma/client, and `prisma migrate deploy` at boot needs prisma/.
+COPY app/prisma ./prisma
+RUN npx prisma generate
 
 COPY app/index.html app/vite.config.mjs ./
 COPY app/public ./public
@@ -22,11 +34,34 @@ RUN npm run build
 # compresses the 1.5MB entry bundle on a request. The precompress boots the
 # server, which imports ./identity.mjs and ./oidc.mjs — both modules have to
 # travel with it.
-COPY app/server.mjs app/identity.mjs app/oidc.mjs ./
+COPY app/server.mjs app/identity.mjs app/oidc.mjs app/db.mjs app/drawdbBoards.mjs app/drawdbShell.mjs ./
 RUN node server.mjs --precompress dist
+
+# ---- drawDB (AGPL-3.0, vendored fork) ---------------------------------------
+# Built from the vendored source in this image, not downloaded as a binary, so
+# the corresponding source travels with the build and the licence stays honest.
+FROM node:24-bookworm-slim AS drawdb-build
+
+WORKDIR /drawdb
+COPY vendor/drawdb/package.json vendor/drawdb/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY vendor/drawdb ./
+RUN npm run build
+
+# Runtime dependencies only. `prisma` is a production dependency because the
+# container applies migrations before it serves; pruning here keeps vite/react
+# build tooling out of the image.
+FROM build AS runtime-deps
+RUN npm prune --omit=dev --no-audit --no-fund
 
 # ---- runtime -----------------------------------------------------------------
 FROM node:24-bookworm-slim
+
+# Prisma's query engine looks for libssl; without it the client logs
+# "failed to detect the libssl/openssl version" on every boot.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends openssl \
+  && rm -rf /var/lib/apt/lists/*
 
 # stamped by `docker compose build --build-arg BUILD_COMMIT=$(git rev-parse
 # --short HEAD) --build-arg BUILD_DATE=$(date -u +%F)`; /api/health reports them
@@ -40,6 +75,7 @@ ENV NODE_ENV=production \
     DATA_DIR=/data \
     GALLERY_DIR=/gallery \
     GALLERY_BUILD=/srv/tools/build.mjs \
+    DRAWDB_DIR=/srv/dist/drawdb \
     LOGO_DIR=/srv/assets/logo \
     BUILD_COMMIT=${BUILD_COMMIT} \
     BUILD_DATE=${BUILD_DATE}
@@ -47,16 +83,16 @@ ENV NODE_ENV=production \
 WORKDIR /srv
 # the same modules as the build stage: server.mjs imports ./identity.mjs,
 # ./oidc.mjs and the shared scene merge module it uses for every live save
-COPY app/server.mjs app/identity.mjs app/oidc.mjs ./
+COPY app/server.mjs app/identity.mjs app/oidc.mjs app/db.mjs app/drawdbBoards.mjs app/drawdbShell.mjs ./
 COPY app/src/sceneMerge.js ./src/sceneMerge.js
 COPY --from=build /app/dist ./dist
-# the websocket server needs `ws`; the OIDC routes need openid-client and its
-# two dependencies. Each ships without further dependencies, so copying these
-# folders keeps the runtime image from carrying the whole dev tree.
-COPY --from=build /app/node_modules/ws ./node_modules/ws
-COPY --from=build /app/node_modules/openid-client ./node_modules/openid-client
-COPY --from=build /app/node_modules/jose ./node_modules/jose
-COPY --from=build /app/node_modules/oauth4webapi ./node_modules/oauth4webapi
+# the drawDB editor is a second, self-contained SPA under /drawdb/
+COPY --from=drawdb-build /drawdb/dist ./dist/drawdb
+COPY vendor/drawdb/LICENSE ./dist/drawdb/LICENSE
+# ws for live sync, openid-client/jose for SSO, @prisma/client plus the
+# generated engine and the prisma CLI for `migrate deploy`
+COPY --from=runtime-deps /app/node_modules ./node_modules
+COPY app/prisma ./prisma
 
 # boot-time helpers: migrate legacy boards, then write the catalogue
 COPY docker/entrypoint.sh /srv/entrypoint.sh

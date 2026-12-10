@@ -1,5 +1,6 @@
-# keep the build context small: only app sources, the catalogue builder and the
-# migration script are copied into the image (see app/Dockerfile)
+# keep the build context small: only app sources, the catalogue builder, the
+# migration script and the vendored drawDB source are copied into the image
+# (see app/Dockerfile)
 .git
 .gitignore
 .cache
@@ -8,11 +9,24 @@
 app/node_modules
 app/dist
 
+vendor/drawdb/node_modules
+vendor/drawdb/dist
+
 # boards and the built catalogue are host data, mounted at runtime — never baked
 gallery/scenes
 gallery/site
 
 *.log
+
+# images are board data, not source … except the logo and drawDB's own assets
 *.png
-# …except the logo, which the catalogue builder copies into the site
+*.jpg
+*.jpeg
+*.gif
+*.webp
 !assets/logo/*.png
+!vendor/drawdb/**/*.png
+!vendor/drawdb/**/*.jpg
+!vendor/drawdb/**/*.jpeg
+!vendor/drawdb/**/*.gif
+!vendor/drawdb/**/*.webp

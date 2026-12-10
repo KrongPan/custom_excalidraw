@@ -36,12 +36,17 @@
  *   OIDC_SCOPES            space-separated scopes      (default openid profile email)
  *   SESSION_SECRET         HMAC key, >= 32 chars       (required in oidc)
  *   SESSION_TTL            session lifetime            (default 8h)
- *   OIDC_ROLES_CLAIM       dot path in the ID token    (default realm_access.roles)
+ *   OIDC_ROLES_CLAIM       dot path in the ID token    (default realm_access.roles;
+ *                                                       `roles` for Microsoft Entra)
  *   OIDC_NAME_CLAIM        dot path in the ID token    (default name)
+ *   OIDC_GROUP_CLAIM       dot path to group IDs       (default groups)
+ *   OIDC_ROLE_GROUPS       role=group-id,...; grants a role when the ID token's
+ *                          groups claim contains that group object ID
  *
- * The session cookie only carries id/name/email/roles/exp (and the id_token
- * when it fits, for RP-initiated logout). It is HMAC-signed with
- * SESSION_SECRET; a tampered or expired one resolves as anonymous.
+ * The session cookie only carries id/name/email/roles/exp. It is HMAC-signed
+ * with SESSION_SECRET; a tampered or expired one resolves as anonymous. The
+ * raw id_token is never stored in it: Entra ID tokens overflow a 4KB cookie,
+ * and RP-initiated logout uses client_id and post_logout_redirect_uri instead.
  *
  * A user is { id, name, email, roles, source }; an anonymous caller is the
  * same shape with every field empty and source "none", so callers never have
@@ -327,6 +332,58 @@ function issuerUrl(raw, name) {
   return text.replace(/\/+$/, "");
 }
 
+/*
+ * Microsoft Entra ID is single-tenant here. A v2.0 issuer must name exactly
+ * one directory, because `iss` is checked against that tenant: the /common and
+ * /organizations endpoints mint tokens for many directories, so accepting one
+ * would mean accepting an `iss` this app cannot validate. A concrete tenant's
+ * discovery metadata already carries that tenant in `issuer`; the domain and
+ * v1 spellings are rejected too, so there is exactly one issuer to compare.
+ */
+const ENTRA_HOST = "login.microsoftonline.com";
+const ENTRA_MULTI_TENANT = new Set(["common", "organizations", "consumers"]);
+const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const hostOf = (issuer) => {
+  try {
+    return new URL(issuer).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+};
+
+const isEntraIssuer = (issuer) => hostOf(issuer) === ENTRA_HOST;
+
+/** Validate a single-tenant Entra v2.0 issuer, or explain what to use instead. */
+function checkEntraIssuer(issuer) {
+  if (!isEntraIssuer(issuer)) return;
+  let url;
+  try {
+    url = new URL(issuer);
+  } catch {
+    return; // issuerUrl already rejected this
+  }
+  if (url.protocol !== "https:") {
+    throw new Error(`OIDC_ISSUER="${issuer}" must use https for Microsoft Entra ID`);
+  }
+  const parts = url.pathname.split("/").filter(Boolean);
+  const tenant = parts[0] || "";
+  if (ENTRA_MULTI_TENANT.has(tenant.toLowerCase())) {
+    throw new Error(
+      `OIDC_ISSUER="${issuer}" uses the multi-tenant "${tenant}" endpoint, whose tokens come from many directories; ` +
+        "set OIDC_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0 with the Directory (tenant) ID — " +
+        "multi-tenant issuer validation is not supported",
+    );
+  }
+  if (parts.length !== 2 || parts[1] !== "v2.0" || !GUID_RE.test(tenant)) {
+    throw new Error(
+      `OIDC_ISSUER="${issuer}" is not a single-tenant Microsoft Entra v2.0 issuer; ` +
+        "set OIDC_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0 using the Directory (tenant) ID GUID " +
+        "(the onmicrosoft.com domain and the v1 endpoint are not accepted)",
+    );
+  }
+}
+
 /** An absolute http(s) origin with no path/query/hash, or a config error. */
 function baseUrl(raw, name) {
   const text = String(raw ?? "").trim();
@@ -375,8 +432,89 @@ export function roleListOf(value) {
   return roles;
 }
 
+/*
+ * `OIDC_ROLE_GROUPS=boards-admin=<group-object-id>` grants a role when the
+ * token's groups claim contains that directory group. Entra group IDs are
+ * GUIDs, but nothing here assumes that: any non-empty token is compared
+ * case-insensitively. Only the mapped role names end up in the cookie, so a
+ * token with hundreds of groups still produces a tiny session.
+ */
+function roleGroupsOf(raw) {
+  const text = String(raw ?? "").trim();
+  const map = new Map();
+  if (!text) return map;
+  for (const entry of text.split(",")) {
+    const item = entry.trim();
+    if (!item) continue;
+    const equals = item.indexOf("=");
+    if (equals <= 0 || equals === item.length - 1) {
+      throw new Error(`OIDC_ROLE_GROUPS entry "${item}" is not role=group-id`);
+    }
+    const role = item.slice(0, equals).trim();
+    const group = item.slice(equals + 1).trim();
+    if (!/^[A-Za-z0-9._-]{1,40}$/.test(role)) {
+      throw new Error(`OIDC_ROLE_GROUPS role "${role}" must be 1-40 characters of A-Z, a-z, 0-9, dot, underscore or dash`);
+    }
+    if (!group || group.length > LIMITS.id || /[\s\u0000-\u001f\u007f]/.test(group)) {
+      throw new Error(`OIDC_ROLE_GROUPS group id for "${role}" is empty, too long or contains whitespace/control characters`);
+    }
+    const key = group.toLowerCase();
+    if (!map.has(role)) map.set(role, []);
+    const ids = map.get(role);
+    if (!ids.includes(key)) ids.push(key);
+  }
+  return map;
+}
+
+/** The ID token's groups claim as a set of case-folded ids. */
+function groupSetOf(value) {
+  const groups = new Set();
+  const raw = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") continue;
+    const id = entry.trim();
+    if (id) groups.add(id.toLowerCase());
+  }
+  return groups;
+}
+
+/*
+ * Entra replaces a large groups claim with `_claim_names` / `_claim_sources`
+ * (a Graph lookup is needed to expand it). That is a normal token, not an
+ * error: the login succeeds, group-based roles are simply unavailable.
+ */
+export function groupsOverage(claims) {
+  const names = claims && typeof claims === "object" ? claims._claim_names : null;
+  return Boolean(names && typeof names === "object" && !Array.isArray(names) && names.groups);
+}
+
+/**
+ * The roles this token asserts: the configured roles claim first, plus any
+ * role granted by a configured group-membership mapping. Mapped roles are put
+ * first so a long provider role list cannot push boards-admin out of the
+ * cookie's small role budget.
+ */
+export function rolesFromClaims(claims, settings) {
+  const direct = roleListOf(claimAt(claims, settings.rolesClaim));
+  const mapped = [];
+  if (settings.roleGroups && settings.roleGroups.size) {
+    const groups = groupSetOf(claimAt(claims, settings.groupClaim));
+    for (const [role, ids] of settings.roleGroups) {
+      if (ids.some((id) => groups.has(id))) mapped.push(role);
+    }
+  }
+  const roles = [];
+  for (const role of [...mapped, ...direct]) {
+    if (role && !roles.includes(role)) roles.push(role);
+    if (roles.length >= LIMITS.roles) break;
+  }
+  return { roles, overage: groupsOverage(claims) };
+}
+
 function oidcSettingsOf(env) {
   const issuer = issuerUrl(env.OIDC_ISSUER, "OIDC_ISSUER");
+  checkEntraIssuer(issuer);
+  const entra = isEntraIssuer(issuer);
   const clientId = String(env.OIDC_CLIENT_ID ?? "").trim();
   if (!clientId) throw new Error("OIDC_CLIENT_ID is required when AUTH_MODE=oidc");
   const publicUrl = baseUrl(env.PUBLIC_URL, "PUBLIC_URL");
@@ -397,8 +535,12 @@ function oidcSettingsOf(env) {
     scopes,
     sessionSecret,
     sessionTtl,
-    rolesClaim: claimPath(env.OIDC_ROLES_CLAIM, "realm_access.roles"),
+    // Entra puts app roles in the top-level `roles` claim; Keycloak's realm
+    // roles live under realm_access.roles. Only an unset value auto-detects.
+    rolesClaim: claimPath(env.OIDC_ROLES_CLAIM, entra ? "roles" : "realm_access.roles"),
     nameClaim: claimPath(env.OIDC_NAME_CLAIM, "name"),
+    groupClaim: claimPath(env.OIDC_GROUP_CLAIM, "groups"),
+    roleGroups: roleGroupsOf(env.OIDC_ROLE_GROUPS),
     secure: publicUrl.startsWith("https:"),
     redirectUri: `${publicUrl}/auth/callback`,
     postLogoutRedirectUri: `${publicUrl}/`,

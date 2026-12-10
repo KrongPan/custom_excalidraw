@@ -109,8 +109,6 @@ export function renderPage(entries, generatedAt, catalogue = null) {
     roomList[0] ||
     null;
   const roomId = activeRoom ? activeRoom.id : "";
-  const roomName = activeRoom ? activeRoom.name : "ทั่วไป";
-  const roomColor = activeRoom ? activeRoom.color : "slate";
   // AUTH_MODE=none has one identity and no member list: the dialog says so
   // instead of pretending it can manage people
   const noneMode = Boolean(catalogue && catalogue.noneMode);
@@ -137,46 +135,47 @@ export function renderPage(entries, generatedAt, catalogue = null) {
         ? `      <a class="auth-btn auth-link" href="${escapeHtml(loginHref)}">เข้าสู่ระบบ</a>
 `
         : "";
-  // build.mjs renders without a catalogue: no room control in the markup then
+  // build.mjs renders without a catalogue: no rooms in the markup then
   const showRooms = roomList.length > 0;
   // Working in a room is membership; deleting a board or a group from under
   // everybody in it is the owner's call (the API answers 403 to a member), so
   // a member's card never offers the button. No rooms at all is the pre-rooms
   // deployment, where there is no role to ask.
   const mayDeleteBoards = !showRooms || canManageRoom;
+  // Making a room is open to anyone the server lets in (the API has no role
+  // gate); a signed-out visitor in oidc mode would only get a 401, so no button.
+  const canCreateRoom = showRooms && (!authMode || Boolean(me));
+  // Rooms are links, not script: each one is a plain /?room=<id> URL, so a
+  // reload, a bookmark or a shared link opens that room with no JavaScript.
   const roomRows = roomList
     .map((room) => {
       const on = room.id === roomId;
-      return `        <button type="button" class="room-row" role="menuitemradio" aria-checked="${
-        on ? "true" : "false"
-      }" data-room="${escapeHtml(room.id)}">
+      return `        <a class="room-row" href="/?room=${encodeURIComponent(room.id)}" data-room="${escapeHtml(room.id)}"${
+        on ? ' aria-current="page"' : ""
+      } title="${escapeHtml(room.name)} — ${room.boardCount} กระดาน">
           <span class="dot ${room.color}"></span>
           <span class="room-row-name">${escapeHtml(room.name)}</span>
           <span class="room-row-count" title="จำนวนกระดาน">${room.boardCount}</span>
-          <span class="room-tick" aria-hidden="true">${on ? ICON_CHECK : ""}</span>
-        </button>`;
+        </a>`;
     })
     .join("\n");
-  const roomSwitch = showRooms
-    ? `    <div class="room-switch" id="room-switch">
-      <button type="button" class="room-btn" id="room-btn" aria-haspopup="true" aria-expanded="false" aria-controls="room-menu" aria-label="เลือกห้อง — ตอนนี้ ${escapeHtml(
-        roomName,
-      )}" title="ห้อง: ${escapeHtml(roomName)}"><span class="dot ${roomColor}"></span><span class="room-name">${escapeHtml(
-        roomName,
-      )}</span><span class="chev">${ICON_CHEVRON}</span></button>
-      <div class="room-menu" id="room-menu" role="menu" aria-label="เลือกห้อง" hidden>
-        <p class="room-menu-head">ห้องของฉัน</p>
-        <div class="room-menu-rows" id="room-rows">
+  const currentRoom = roomList.find((room) => room.id === roomId) || null;
+  const roomTitle = currentRoom ? currentRoom.name : "Boards";
+  const roomSidebar = showRooms
+    ? `  <aside class="side" id="sidebar" aria-label="ห้อง">
+    <div class="side-brand"><img src="/gallery/logo-64.png" alt="" width="24" height="24" decoding="async"><b>Boards</b><span class="grow"></span><button type="button" class="side-close" id="side-close" aria-label="ปิดรายการห้อง"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" /></svg></button></div>
+    <div class="side-head"><span>ห้องของฉัน</span><span class="side-head-meta"><span class="side-count" id="side-count" title="จำนวนห้อง">${roomList.length} ห้อง</span></span></div>
+    <nav class="side-rooms" id="side-rooms" aria-label="รายชื่อห้อง">
 ${roomRows}
-        </div>
-        <div class="room-menu-foot">
-          <button type="button" class="room-act" id="room-new">+ ห้องใหม่</button>
-          <button type="button" class="room-act" id="room-edit">จัดการห้องนี้</button>
-        </div>${
-          noneMode ? `\n        <p class="room-note">ยังไม่ได้เชื่อมระบบผู้ใช้ — ทุกคนเห็นทุกห้อง</p>` : ""
-        }
-      </div>
-    </div>`
+    </nav>
+    <div class="side-foot">
+      <button type="button" class="room-act" id="room-new"${canCreateRoom ? "" : " hidden"}>+ ห้องใหม่</button>
+      <button type="button" class="room-act" id="room-edit">จัดการห้องนี้</button>${
+        noneMode ? `\n      <p class="room-note">ยังไม่ได้เชื่อมระบบผู้ใช้ — ทุกคนเห็นทุกห้อง</p>` : ""
+      }
+    </div>
+  </aside>
+`
     : "";
   const roomModals = showRooms
     ? `<div class="modal" id="room-modal" hidden>
@@ -224,7 +223,7 @@ ${roomRows}
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="move-title" tabindex="-1">
     <h2 id="move-title">ย้ายกระดานไปห้องอื่น?</h2>
     <p id="move-detail"></p>
-    <p class="modal-hint">หมวดของกระดานนี้จะถูกล้าง เพราะหมวดเป็นของห้องเดิม</p>
+    <p class="modal-hint">กลุ่มของกระดานนี้จะถูกล้าง เพราะกลุ่มเป็นของห้องเดิม</p>
     <p class="modal-note" id="move-note" hidden></p>
     <div class="modal-actions">
       <button class="ghost" type="button" id="move-cancel">ยกเลิก</button>
@@ -239,8 +238,12 @@ ${roomRows}
 
   const cards = entries
     .map((entry, index) => {
-      const href = `/b/${encodeURIComponent(entry.slug)}`;
-      const download = `/scenes/${entry.slug}.excalidraw`;
+      const type = entry.type === "drawdb" ? "drawdb" : "excalidraw";
+      const href = `/${type === "drawdb" ? "d" : "b"}/${encodeURIComponent(entry.slug)}`;
+      const download =
+        type === "drawdb"
+          ? `/api/boards/${encodeURIComponent(entry.slug)}/diagram/export`
+          : `/scenes/${entry.slug}.excalidraw`;
       // The first row loads with the page; everything below waits for the
       // scroll. width/height are the PNG's own pixels, so a lazy thumb never
       // shifts the grid once it arrives.
@@ -252,12 +255,15 @@ ${roomRows}
       const preview = entry.thumb
         ? `<img src="/gallery/thumbs/${entry.slug}.png?${entry.mtime}" alt=""${size} loading="${eager ? "eager" : "lazy"}"${eager ? ' fetchpriority="high"' : ""}>`
         : `<span class="placeholder">ยังไม่มีภาพตัวอย่าง</span>`;
-      const bits = [
-        `${entry.elements} องค์ประกอบ`,
-        entry.frames ? `${entry.frames} เฟรม` : null,
-        `${entry.sizeLabel}`,
-        formatDay(entry.updated),
-      ].filter(Boolean);
+      const bits =
+        type === "drawdb"
+          ? ["แผนภาพฐานข้อมูล", entry.sizeLabel, formatDay(entry.updated)].filter(Boolean)
+          : [
+              `${entry.elements} องค์ประกอบ`,
+              entry.frames ? `${entry.frames} เฟรม` : null,
+              `${entry.sizeLabel}`,
+              formatDay(entry.updated),
+            ].filter(Boolean);
       // data-group/data-groups are only hints from meta.json; the server's
       // /api/groups answer wins once it arrives (see loadMembership below).
       // the board's one group; data-groups is only the first-paint hint
@@ -266,25 +272,25 @@ ${roomRows}
       // data-elements is what the packer ranks a section's tiles by, so the big
       // tile goes to the busiest board in that section rather than to a board
       // that happens to clear a fixed threshold.
-      return `      <article class="card" data-slug="${escapeHtml(entry.slug)}" data-weight="${escapeHtml(
+      return `      <article class="card" data-slug="${escapeHtml(entry.slug)}" data-type="${type}" data-weight="${escapeHtml(
         entry.weight || "small",
       )}" data-elements="${escapeHtml(String(entry.elements ?? 0))}" data-group="${escapeHtml(
         entry.groupId || "",
       )}" data-groups="${escapeHtml(groupHints.join(" "))}" data-search="${escapeHtml(
-        `${entry.title} ${entry.subtitle} ${entry.slug}`.toLowerCase(),
+        `${entry.title} ${entry.subtitle} ${entry.slug} ${type === "drawdb" ? "drawdb" : "excalidraw"}`.toLowerCase(),
       )}">
         <a class="shot" href="${href}" aria-label="เปิด ${escapeHtml(entry.title)}">${preview}</a>
         <div class="body">
-          <h2><a class="title-link" href="${href}">${escapeHtml(entry.title)}</a></h2>
+          <div class="card-head"><h2><a class="title-link" href="${href}">${escapeHtml(entry.title)}</a></h2><span class="type-badge" data-type="${type}" title="${type === "drawdb" ? "แผนภาพฐานข้อมูล" : "กระดาน Excalidraw"}">${type === "drawdb" ? "drawDB" : "Excalidraw"}</span></div>
           ${entry.subtitle ? `<p class="sub">${escapeHtml(entry.subtitle)}</p>` : ""}
           <p class="meta" title="${escapeHtml(metaTooltip(entry))}">${escapeHtml(bits.join(" · "))}</p>
           <div class="picks">
             <div class="group-pick" hidden>
               <button type="button" class="card-group" data-slug="${escapeHtml(
                 entry.slug,
-              )}" aria-haspopup="true" aria-expanded="false" aria-label="หมวดของ ${escapeHtml(
+              )}" aria-haspopup="true" aria-expanded="false" aria-label="กลุ่มของ ${escapeHtml(
                 entry.title,
-              )}"><span class="lbl">ไม่มีหมวด</span><span class="chev">${ICON_CHEVRON}</span></button>
+              )}"><span class="lbl">ไม่มีกลุ่ม</span><span class="chev">${ICON_CHEVRON}</span></button>
               <div class="group-menu" hidden></div>
             </div>
             <div class="room-pick"${showRooms && roomList.length > 1 ? "" : " hidden"}>
@@ -445,11 +451,11 @@ try {
   /* slim product bar: full-bleed, hairline bottom, content held to the grid */
   header {
     position: sticky; top: 0; z-index: 20;
-    margin: 0 0 22px; padding: 9px 0;
+    margin: 0; padding: 9px 0;
     border-bottom: 1px solid var(--line);
     background: var(--surface);
   }
-  .top { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; max-width: 1180px; margin: 0 auto; padding: 0 22px; }
+  .top { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 0 22px; }
   /* the phone layout pulls these three into one row; wider screens keep them
      as direct flex items of .top */
   .bar-actions { display: contents; }
@@ -509,7 +515,9 @@ try {
     background: var(--surface); color: var(--ink); font-size: 12.5px;
   }
   a.auth-link:hover { background: var(--surface-hover); border-color: var(--line-strong); color: var(--accent-text); }
-  #boards { max-width: 1180px; margin: 0 auto; padding: 0 22px; }
+  /* the main column carries the gutter: the sidebar sits flush to the viewport
+     edge, the boards start where its border ends */
+  #boards { padding: 18px var(--gutter) 0; }
   .grid {
     display: grid; gap: 15px;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -517,7 +525,7 @@ try {
   /* --- groups: second header row, filter chips, section headings --------- */
   #groupbar {
     display: flex; align-items: center; flex-wrap: wrap; gap: 7px;
-    max-width: 1180px; margin: 8px auto 0; padding: 8px 22px 0; border-top: 1px solid var(--line);
+    margin: 8px 0 0; padding: 8px 22px 0; border-top: 1px solid var(--line);
   }
   #groupbar[hidden] { display: none; }
   #group-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
@@ -557,7 +565,7 @@ try {
   .sect-head h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: .1px; }
   .sect-count { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
   .sect-head h2 + .sect-count { margin-right: 2px; }
-  /* หมวดหุบ/กางได้: ลูกศรหมุน 90° แล้วกริดของหมวดนั้นซ่อน แต่หัวข้อยังอยู่ */
+  /* กลุ่มหุบ/กางได้: ลูกศรหมุน 90° แล้วกริดของกลุ่มนั้นซ่อน แต่หัวข้อยังอยู่ */
   .sect-toggle {
     display: inline-flex; align-items: center; justify-content: center;
     width: 21px; height: 21px; padding: 0; margin-left: -3px; border-radius: 6px;
@@ -568,7 +576,7 @@ try {
   .sect-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .board-section[data-collapsed="1"] .sect-toggle { transform: rotate(-90deg); }
   .board-section[data-collapsed="1"] .grid { display: none; }
-  /* การค้นหาต้องโชว์ของที่เจอเสมอ แม้หมวดนั้นจะถูกหุบไว้ */
+  /* การค้นหาต้องโชว์ของที่เจอเสมอ แม้กลุ่มนั้นจะถูกหุบไว้ */
   #sections.searching .board-section[data-collapsed="1"] .grid { display: grid; }
   .sect-btn {
     font: inherit; font-size: 11px; padding: 3px 8px; cursor: pointer; border-radius: var(--radius);
@@ -577,7 +585,7 @@ try {
   .sect-btn:hover { color: var(--ink); border-color: var(--line-strong); background: var(--surface-hover); }
   .sect-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .sect-btn.danger:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-bg-hover); }
-  /* หมวดของกระดาน: a compact single-choice list. The trigger keeps the old
+  /* กลุ่มของกระดาน: a compact single-choice list. The trigger keeps the old
      .card-group class so existing selectors/CSS still find it; the menu sits in
      the card's flow, so on a 393px screen it can never poke out sideways or be
      clipped by the rounded card. */
@@ -623,52 +631,62 @@ try {
      The switcher sits in the header and the per-card move control under the
      group pick. Both are popovers in the card/header flow, never fixed-position
      menus, so a 393px screen cannot push them sideways. */
-  .room-switch { position: relative; flex: none; }
-  .room-btn {
-    display: inline-flex; align-items: center; gap: 6px; max-width: 200px; height: 26px;
-    padding: 0 9px; border-radius: var(--radius); cursor: pointer; font: inherit; font-size: 12px;
-    border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
+  /* the room rail beside the boards: one link per room, the active one filled
+     with the accent wash; on a phone the same rail slides in as a drawer */
+  .shell { display: flex; align-items: stretch; min-height: 100vh; }
+  /* the column gutter: the board grid and the footer both read it, so the
+     timestamp starts on the same line as the first card at every width */
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; --gutter: 22px; }
+  .side {
+    flex: none; width: 240px; padding: 14px 12px 18px;
+    position: sticky; top: 0; align-self: flex-start;
+    height: 100vh; max-height: 100vh; overflow: auto; overscroll-behavior: contain;
+    background: var(--surface); border-right: 1px solid var(--line);
   }
-  .room-btn:hover { background: var(--surface-hover); border-color: var(--line-strong); }
-  .room-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .room-btn[aria-expanded="true"] { border-color: var(--accent); }
-  .room-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .room-btn .chev { display: inline-flex; flex: none; color: var(--muted); transition: transform .14s ease; }
-  .room-btn[aria-expanded="true"] .chev { transform: rotate(180deg); }
-  .room-menu {
-    position: absolute; top: calc(100% + 7px); left: 0; z-index: 30;
-    display: flex; flex-direction: column; gap: 1px;
-    width: 264px; max-width: calc(100vw - 44px); padding: 5px;
-    border: 1px solid var(--line); border-radius: var(--radius-card);
-    background: var(--surface); box-shadow: var(--shadow-pop);
+  .side-brand {
+    display: flex; align-items: center; gap: 8px;
+    margin: 0 0 14px; padding: 2px 8px 0;
   }
-  .room-menu[hidden] { display: none; }
-  .room-menu-head {
-    margin: 0 0 2px; padding: 3px 7px 4px; font-size: 10.5px; font-weight: 600;
+  .side-brand img { width: 24px; height: 24px; flex: none; }
+  .side-brand b { font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
+  .side-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin: 0 0 6px; padding: 0 8px; font-size: 10.5px; font-weight: 600;
     letter-spacing: .3px; color: var(--muted);
   }
+  .side-head-meta { display: flex; align-items: center; gap: 6px; }
+  .side-count { font-weight: 400; font-variant-numeric: tabular-nums; }
+  /* the drawer's own close button: under 900px the header toggle is behind the
+     scrim, so the panel needs a way out that does not rely on the keyboard */
+  .side-close { display: none; }
+  .side-rooms { display: flex; flex-direction: column; gap: 1px; }
   .room-row {
-    display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 7px;
-    border: 0; border-radius: var(--radius); background: transparent; color: var(--ink);
-    font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
+    display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 6px 8px;
+    border-radius: var(--radius); color: var(--ink); text-decoration: none;
+    font-size: 12.5px; line-height: 1.3;
   }
-  .room-row:hover { background: var(--surface-hover); }
+  .room-row:hover { background: var(--surface-hover); color: var(--ink); text-decoration: none; }
   .room-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
-  .room-row[aria-checked="true"] { background: var(--accent-soft); font-weight: 600; }
+  .room-row[aria-current="page"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
   .room-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .room-row-count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 400; }
-  .room-tick { display: inline-flex; width: 13px; flex: none; color: var(--accent-text); }
-  .room-menu-foot {
-    display: flex; flex-direction: column; gap: 1px; margin-top: 4px; padding-top: 5px;
+  .room-row[aria-current="page"] .room-row-count { color: var(--accent-text); }
+  .side-foot {
+    display: flex; flex-direction: column; gap: 1px; margin-top: 8px; padding-top: 7px;
     border-top: 1px solid var(--line);
   }
   .room-act {
-    font: inherit; font-size: 12px; text-align: left; padding: 6px 7px;
-    border: 0; border-radius: var(--radius); background: transparent; color: var(--accent-text); cursor: pointer;
+    display: flex; align-items: center; gap: 5px; font: inherit; font-size: 12px; text-align: left;
+    padding: 6px 8px; border: 0; border-radius: var(--radius); background: transparent;
+    color: var(--accent-text); cursor: pointer;
   }
   .room-act:hover { background: var(--surface-hover); }
   .room-act:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
-  .room-note { margin: 5px 2px 1px; font-size: 11px; line-height: 1.5; color: var(--muted); }
+  .room-act[hidden] { display: none; }
+  .room-note { margin: 6px 8px 0; font-size: 11px; line-height: 1.5; color: var(--muted); }
+  /* the drawer toggle only exists under 900px, where the rail would eat the page */
+  .side-toggle { display: none; }
+  .layout-scrim[hidden] { display: none; }
   /* the two card popovers share one column so list/bento layouts move them as a
      unit instead of leaving one of them behind */
   .picks { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
@@ -769,6 +787,11 @@ try {
     display: flex; flex-direction: column; overflow: hidden;
     background: var(--surface);
     border: 1px solid var(--line); border-radius: var(--radius-card);
+    /* A card is always its own stacking context. The bento preview is a
+       negative-z child painted above the card's surface; without this, that
+       only happened during :hover, when transform created a stacking context,
+       so the picture looked hover-revealed and stayed hidden on touch. */
+    isolation: isolate;
     transition: border-color .14s ease, transform .14s ease;
   }
   /* .card sets display:flex, which would otherwise override the hidden attribute
@@ -840,6 +863,48 @@ try {
   .iconbtn.danger { color: var(--danger); border-color: var(--line); background: var(--surface); }
   .iconbtn.danger:hover { border-color: var(--danger-line); background: var(--danger-bg-hover); }
   .iconbtn:disabled { opacity: .4; cursor: default; }
+  /* ------------------------------------------------------- board types ----- */
+  .type-filter {
+    display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+    border-radius: var(--radius); border: 1px solid var(--line); background: var(--surface-2);
+  }
+  .type-btn {
+    height: 24px; padding: 0 8px; cursor: pointer;
+    border: 1px solid transparent; border-radius: 4px;
+    background: transparent; color: var(--muted);
+    font: inherit; font-size: 11.5px;
+  }
+  .type-btn:hover { color: var(--ink); background: var(--surface-hover); }
+  .type-btn[aria-pressed="true"] { color: var(--ink); background: var(--accent-soft); border-color: var(--accent); }
+  .type-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .card-head h2 { min-width: 0; }
+  .type-badge {
+    flex: none; display: inline-block; padding: 1px 6px; vertical-align: 1px;
+    border: 1px solid var(--line); border-radius: 999px;
+    color: var(--muted); background: var(--surface-2);
+    font-size: 9.5px; font-weight: 550; letter-spacing: 0; white-space: nowrap;
+  }
+  .type-badge[data-type="drawdb"] { color: var(--g-teal); border-color: color-mix(in srgb, var(--g-teal) 45%, var(--line)); background: color-mix(in srgb, var(--g-teal) 12%, transparent); }
+  .type-badge[data-type="excalidraw"] { color: var(--g-violet); border-color: color-mix(in srgb, var(--g-violet) 40%, var(--line)); background: color-mix(in srgb, var(--g-violet) 10%, transparent); }
+
+  /* modal choice cards for "+ กระดานใหม่" */
+  .type-choices { display: grid; gap: 9px; margin: 14px 0 4px; }
+  .type-choice {
+    display: flex; align-items: center; gap: 12px; width: 100%; padding: 13px 14px;
+    border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer;
+    background: var(--surface); color: var(--ink); text-align: left;
+  }
+  .type-choice:hover { border-color: var(--accent); background: var(--surface-hover); }
+  .type-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .type-choice .glyph {
+    display: grid; place-items: center; width: 38px; height: 38px; flex: none;
+    border-radius: 10px; background: var(--accent-soft); color: var(--accent-text);
+  }
+  .type-choice strong { display: block; font-size: 13.5px; font-weight: 600; }
+  .type-choice span { display: block; margin-top: 1px; color: var(--muted); font-size: 11.5px; }
+  .type-choice:disabled { opacity: .5; cursor: default; }
+
   /* ------------------------------------------------------- view switch ----- */
   .view-switch {
     display: inline-flex; align-items: center; gap: 2px; padding: 2px;
@@ -889,7 +954,7 @@ try {
      flip is delayed to the end of the close (see below) so the fade is seen */
   html[data-bar="folded"] #groupbar,
   header[data-bar="folded"] #groupbar { opacity: 0; visibility: hidden; }
-  /* ยังไม่มีหมวด: the bar holds the only way to create the first group, so a
+  /* ยังไม่มีกลุ่ม: the bar holds the only way to create the first group, so a
      saved fold must not hide it. The preference stays untouched and folds the
      bar again as soon as the first group exists. */
   html[data-bar-empty="1"] .group-wrap,
@@ -1064,6 +1129,43 @@ try {
      layout controls and search. The group chips scroll away with the page, so
      the header can never eat the viewport. display:contents lets each bar be
      sticky on its own without changing the DOM. */
+  /* the rail becomes a drawer: a header toggle opens it over the boards with a
+     scrim behind, so a 375px screen keeps its whole width for cards */
+  @media (max-width: 900px) {
+    .side-toggle {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 30px; height: 30px; flex: none; padding: 0; cursor: pointer;
+      border: 1px solid var(--line); border-radius: var(--radius);
+      background: var(--surface-2); color: var(--ink);
+    }
+    .side-toggle:hover { background: var(--surface-hover); border-color: var(--line-strong); }
+    .side-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .side-bars { position: relative; display: block; width: 12px; height: 1.5px; border-radius: 1px; background: currentColor; }
+    .side-bars::before, .side-bars::after {
+      content: ""; position: absolute; left: 0; width: 12px; height: 1.5px;
+      border-radius: 1px; background: currentColor;
+    }
+    .side-bars::before { top: -4px; }
+    .side-bars::after { top: 4px; }
+    .side {
+      position: fixed; top: 0; bottom: 0; left: 0; z-index: 46;
+      width: 264px; max-width: 84vw; height: 100dvh; max-height: none; padding: 16px 12px 24px;
+      background: var(--surface); border-right: 1px solid var(--line);
+      box-shadow: var(--shadow-pop); transform: translateX(-104%); visibility: hidden;
+      transition: transform .18s ease, visibility .18s ease;
+    }
+    body[data-drawer="open"] .side { transform: none; visibility: visible; }
+    .side-close {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 24px; height: 24px; padding: 0; flex: none; cursor: pointer;
+      border: 1px solid var(--line); border-radius: 6px;
+      background: var(--surface-2); color: var(--muted);
+    }
+    .side-close:hover { background: var(--surface-hover); color: var(--ink); }
+    .side-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .side-close svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+    .layout-scrim { position: fixed; inset: 0; z-index: 45; background: var(--scrim); }
+  }
   @media (max-width: 640px) {
     header { display: contents; }
     .top {
@@ -1075,7 +1177,8 @@ try {
     /* the field keeps its own fill, so a card scrolling underneath the bar can
        never read through the search box */
     input[type="search"] { background: var(--surface); }
-    #boards { padding: 0 14px; }
+    .main { --gutter: 14px; }
+    #boards { padding: 14px var(--gutter) 0; }
     #groupbar {
       max-width: none; margin: 0 0 18px; padding: 8px 14px;
       border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
@@ -1088,7 +1191,9 @@ try {
   @media (max-width: 520px) {
     .top > .grow { display: none; }
     #count { order: 1; }
-    #bar-toggle { order: 2; }
+    /* the chips scroll sideways on a phone, so the fold chevron would only
+       sit next to the room name looking like a room menu: drop it */
+    #bar-toggle { display: none; }
     .bar-summary { display: none; }
     .bar-actions { display: flex; flex: 1 1 100%; align-items: center; gap: 9px; order: 3; }
     .bar-actions #view-switch { order: 0; }
@@ -1218,10 +1323,8 @@ try {
   }
   .holdbtn .lbl { position: relative; }
   .holdbtn:disabled { cursor: default; }
-  footer {
-    max-width: 1136px; margin: 26px auto 0; padding: 0 22px; color: var(--muted); font-size: 11px;
-  }
-  .empty { max-width: 1136px; margin: 38px auto; padding: 0 22px; color: var(--muted); font-size: 13px; }
+  footer { margin: 26px 0 0; padding: 0 var(--gutter); color: var(--muted); font-size: 11px; }
+  .empty { margin: 38px 0; color: var(--muted); font-size: 13px; }
   /* shown only when the catalogue and the server disagree: the static cards
      stay put and this banner explains why they may be stale */
   #server-banner {
@@ -1300,14 +1403,26 @@ try {
   }
 } catch (err) {}
 </script>
+<div class="shell">
+${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
+  <div class="main">
 <header>
   <div class="top">
-    <img class="brand" src="/gallery/logo-64.png" alt="" width="30" height="30" decoding="async">
-    <h1>Boards</h1>
-${roomSwitch}    <span class="count" id="count">${entries.length} กระดาน</span>
+    ${
+      showRooms
+        ? `<button type="button" class="side-toggle" id="side-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="เปิดรายการห้อง" title="ห้อง"><span class="side-bars" aria-hidden="true"></span></button>
+    `
+        : ""
+    }<h1 id="room-title">${escapeHtml(roomTitle)}</h1>
+    <span class="count" id="count">${entries.length} กระดาน</span>
+    <div class="type-filter" id="type-filter" role="group" aria-label="กรองตามชนิดกระดาน">
+      <button type="button" class="type-btn" data-type="all" aria-pressed="true">ทั้งหมด</button>
+      <button type="button" class="type-btn" data-type="excalidraw" aria-pressed="false">Excalidraw</button>
+      <button type="button" class="type-btn" data-type="drawdb" aria-pressed="false">drawDB</button>
+    </div>
     <span class="grow"></span>
     <input type="search" id="q" placeholder="ค้นหากระดาน…" aria-label="ค้นหากระดาน" autocomplete="off" spellcheck="false">
-    <button type="button" id="bar-toggle" class="bar-toggle" aria-expanded="true" aria-controls="groupbar" title="ย่อหมวดหมู่" aria-label="ย่อหมวดหมู่"${hasGroupHints ? "" : " hidden"}><span class="chev">${ICON_CHEVRON}</span></button>
+    <button type="button" id="bar-toggle" class="bar-toggle" aria-expanded="true" aria-controls="groupbar" title="ย่อกลุ่ม" aria-label="ย่อกลุ่ม"${hasGroupHints ? "" : " hidden"}><span class="chev">${ICON_CHEVRON}</span></button>
     <span id="bar-summary" class="bar-summary" hidden aria-live="polite"><span class="txt"></span></span>
     <div class="bar-actions">
       <div id="view-switch" class="view-switch" role="radiogroup" aria-label="รูปแบบการแสดงผล">
@@ -1322,8 +1437,8 @@ ${authBlock}    </div>
   <div id="groupwrap" class="group-wrap">
     <div class="group-clip">
       <div id="groupbar" hidden>
-        <div id="group-chips" role="group" aria-label="กรองตามหมวดหมู่"></div>
-        <button id="group-new" type="button">+ หมวดใหม่</button>
+        <div id="group-chips" role="group" aria-label="กรองตามกลุ่ม"></div>
+        <button id="group-new" type="button">+ กลุ่มใหม่</button>
       </div>
     </div>
   </div>
@@ -1342,6 +1457,27 @@ ${cards}
 </main>
 <p class="empty" id="empty" hidden></p>
 <footer>อัปเดต ${escapeHtml(formatStamp(generatedAt))}</footer>
+  </div>
+</div>
+<div class="modal" id="type-modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="type-title" tabindex="-1">
+    <h2 id="type-title">สร้างกระดานใหม่</h2>
+    <p class="modal-hint">เลือกชนิดกระดานที่จะสร้างในห้องนี้</p>
+    <div class="type-choices">
+      <button type="button" class="type-choice" data-type="excalidraw">
+        <span class="glyph" aria-hidden="true">${ICON_PENCIL}</span>
+        <span><strong>Excalidraw</strong><span>วาดแผนภาพ อธิบายไอเดีย และทำ wireframe</span></span>
+      </button>
+      <button type="button" class="type-choice" data-type="drawdb">
+        <span class="glyph" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5.5" rx="7" ry="2.6"/><path d="M5 5.5v6c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-6"/><path d="M5 11.5v6c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-6"/></svg></span>
+        <span><strong>drawDB</strong><span>ออกแบบฐานข้อมูล ตาราง ความสัมพันธ์ และ SQL</span></span>
+      </button>
+    </div>
+    <div class="modal-actions">
+      <button class="ghost" type="button" id="type-cancel">ยกเลิก</button>
+    </div>
+  </div>
+</div>
 <div class="modal" id="del-modal" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="del-title" tabindex="-1">
     <h2 id="del-title">ลบกระดานนี้?</h2>
@@ -1375,14 +1511,14 @@ ${cards}
 </div>
 <div class="modal" id="group-modal" hidden>
   <form class="modal-card" id="group-form" role="dialog" aria-modal="true" aria-labelledby="group-modal-title" novalidate tabindex="-1">
-    <h2 id="group-modal-title">หมวดใหม่</h2>
-    <p id="group-modal-sub">ตั้งชื่อหมวดเพื่อจัดกลุ่มกระดานในหน้ารวมนี้</p>
+    <h2 id="group-modal-title">กลุ่มใหม่</h2>
+    <p id="group-modal-sub">ตั้งชื่อกลุ่มเพื่อจัดกระดานในหน้ารวมนี้</p>
     <label class="field" for="group-name">
-      <span>ชื่อหมวด</span>
+      <span>ชื่อกลุ่ม</span>
       <input id="group-name" maxlength="60" autocomplete="off" spellcheck="false" required>
     </label>
     <fieldset class="colors" id="group-colors">
-      <legend>สีของหมวด</legend>
+      <legend>สีของกลุ่ม</legend>
       <label class="swatch" title="ม่วง" style="--sw: var(--g-violet)"><input type="radio" name="group-color" value="violet" aria-label="ม่วง" checked><span></span></label>
       <label class="swatch" title="น้ำเงิน" style="--sw: var(--g-blue)"><input type="radio" name="group-color" value="blue" aria-label="น้ำเงิน"><span></span></label>
       <label class="swatch" title="เขียวน้ำทะเล" style="--sw: var(--g-teal)"><input type="radio" name="group-color" value="teal" aria-label="เขียวน้ำทะเล"><span></span></label>
@@ -1393,17 +1529,17 @@ ${cards}
     <p class="modal-note" id="group-note" hidden></p>
     <div class="modal-actions">
       <button class="ghost" type="button" id="group-cancel">ยกเลิก</button>
-      <button class="primary" type="submit" id="group-save">บันทึกหมวด</button>
+      <button class="primary" type="submit" id="group-save">บันทึกกลุ่ม</button>
     </div>
   </form>
 </div>
 <div class="modal" id="group-del-modal" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="group-del-title" tabindex="-1">
-    <h2 id="group-del-title">ลบหมวดนี้?</h2>
+    <h2 id="group-del-title">ลบกลุ่มนี้?</h2>
     <p id="group-del-detail"></p>
     <div class="modal-actions">
       <button class="ghost" type="button" id="group-del-cancel">ยกเลิก</button>
-      <button class="dangerbtn" type="button" id="group-del-confirm">ลบหมวด</button>
+      <button class="dangerbtn" type="button" id="group-del-confirm">ลบกลุ่ม</button>
     </div>
   </div>
 </div>
@@ -1434,13 +1570,13 @@ ${roomModals}
   const bannerText = banner.querySelector(".banner-text");
   const NO_BOARDS_TEXT = "ยังไม่มีกระดานในเซิร์ฟเวอร์นี้ — กด “+ กระดานใหม่” เพื่อเริ่ม";
   const NO_MATCH_TEXT = "ไม่พบกระดานที่ตรงกับชื่อนี้";
-  const NO_GROUP_TEXT = "ไม่มีกระดานในหมวดนี้ — เลือก “ทั้งหมด” หรือย้ายกระดานเข้าหมวดนี้";
+  const NO_GROUP_TEXT = "ไม่มีกระดานในกลุ่มนี้ — เลือก “ทั้งหมด” หรือย้ายกระดานเข้ากลุ่มนี้";
   // the page shows one room, so "empty" is empty here, not empty everywhere
   const ROOM_EMPTY_TEXT = "ห้องนี้ยังไม่มีกระดาน — กด “+ กระดานใหม่” เพื่อเริ่ม";
   const SERVER_DOWN_TEXT =
     "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — รายการที่เห็นคือชุดที่สร้างไว้ตอน build จึงอาจไม่ใช่ข้อมูลล่าสุด";
   const STALE_LIST_TEXT = "เซิร์ฟเวอร์ไม่ได้ส่งรายการกระดานมา — ยังแสดงชุดที่สร้างไว้แทน";
-  const GROUPS_DOWN_TEXT = "โหลดรายการหมวดไม่สำเร็จ — แสดงกระดานทั้งหมดโดยไม่แบ่งหมวด";
+  const GROUPS_DOWN_TEXT = "โหลดรายการกลุ่มไม่สำเร็จ — แสดงกระดานทั้งหมดโดยไม่แบ่งกลุ่ม";
 
   function showBanner(text) {
     bannerText.textContent = text;
@@ -1491,10 +1627,12 @@ ${roomModals}
     return thaiDay(ms) + " " + new Date(ms).getFullYear();
   }
   const NONE_KEY = "__none__";
-  // กรองด้วยชิป: "all" = ทุกหมวด, otherwise a group id
+  // กรองด้วยชิป: "all" = ทุกกลุ่ม, otherwise a group id
   let activeGroup = "all";
+  // ชนิดกระดานไม่ขึ้นกับห้อง: ตัวกรองนี้คงอยู่เมื่อสลับห้อง
+  let activeType = "all";
   let groups = [];
-  /* board slug -> the one group it is filed under (a missing entry = ไม่มีหมวดหมู่).
+  /* board slug -> the one group it is filed under (a missing entry = ไม่มีกลุ่ม).
      /api/groups + /api/boards groupId win over the data-group hint the build
      wrote into each card. */
   const membership = new Map();
@@ -1509,7 +1647,7 @@ ${roomModals}
      sections, and the menu must stay open under the pointer for the next tick. */
   let openMenu = null;
 
-  /* ซึ่งหมวดที่ผู้ใช้หุบไว้ — จำใน localStorage เพื่อให้เปิดหน้ามาแล้วยังหุบอยู่ */
+  /* ซึ่งกลุ่มที่ผู้ใช้หุบไว้ — จำใน localStorage เพื่อให้เปิดหน้ามาแล้วยังหุบอยู่ */
   const COLLAPSE_KEY = "boards-collapsed";
   const collapsed = (() => {
     try {
@@ -1538,8 +1676,8 @@ ${roomModals}
     const toggle = section.querySelector(".sect-toggle");
     if (toggle) {
       toggle.setAttribute("aria-expanded", on ? "false" : "true");
-      toggle.title = on ? "กางหมวดนี้" : "หุบหมวดนี้";
-      toggle.setAttribute("aria-label", (on ? "กางหมวด " : "หุบหมวด ") + (section.dataset.name || ""));
+      toggle.title = on ? "กางกลุ่มนี้" : "หุบกลุ่มนี้";
+      toggle.setAttribute("aria-label", (on ? "กางกลุ่ม " : "หุบกลุ่ม ") + (section.dataset.name || ""));
     }
   }
 
@@ -1577,7 +1715,7 @@ ${roomModals}
     return null;
   }
 
-  /* a board's group id, or "" when it is under ไม่มีหมวดหมู่. A stale id — the
+  /* a board's group id, or "" when it is under ไม่มีกลุ่ม. A stale id — the
      group was deleted elsewhere — also reads as none, never as a dangling row. */
   function groupOf(slug) {
     const raw = membership.get(slug);
@@ -1593,7 +1731,7 @@ ${roomModals}
 
   function menuLabel(id) {
     const group = id ? groupById(id) : null;
-    return group ? group.name : "ไม่มีหมวด";
+    return group ? group.name : "ไม่มีกลุ่ม";
   }
 
   function dotFor(color) {
@@ -1692,25 +1830,34 @@ ${roomModals}
     }
   }
 
-  /* ---- the header switcher ---- */
-  const roomSwitchBox = document.getElementById("room-switch");
-  const roomBtn = document.getElementById("room-btn");
-  const roomMenu = document.getElementById("room-menu");
-  const roomRows = document.getElementById("room-rows");
+  /* ---- the room rail ---- */
+  const sideRoomsEl = document.getElementById("side-rooms");
+  const sideToggle = document.getElementById("side-toggle");
+  const sideScrim = document.getElementById("side-scrim");
+  const sideClose = document.getElementById("side-close");
+  const roomEditBtn = document.getElementById("room-edit");
 
-  function closeRoomMenu(refocus) {
-    if (!roomMenu || roomMenu.hidden) return;
-    roomMenu.hidden = true;
-    if (roomBtn) roomBtn.setAttribute("aria-expanded", "false");
-    if (refocus && roomBtn) roomBtn.focus();
+  /* Under 900px the rail is a drawer. Opening and closing only flips one body
+     flag, so the slide and the scrim are pure CSS. */
+  function drawerOpen() {
+    return document.body.dataset.drawer === "open";
   }
 
-  function openRoomMenu() {
-    if (!roomMenu || !roomMenu.hidden) return;
-    roomMenu.hidden = false;
-    if (roomBtn) roomBtn.setAttribute("aria-expanded", "true");
-    const on = roomMenu.querySelector('.room-row[aria-checked="true"]') || roomMenu.querySelector(".room-row");
-    if (on) on.focus();
+  function openDrawer() {
+    if (!sideRoomsEl) return;
+    document.body.dataset.drawer = "open";
+    if (sideToggle) sideToggle.setAttribute("aria-expanded", "true");
+    if (sideScrim) sideScrim.hidden = false;
+    const on = sideRoomsEl.querySelector('.room-row[aria-current="page"]') || sideRoomsEl.querySelector(".room-row");
+    if (on) on.focus({ preventScroll: true });
+  }
+
+  function closeDrawer(refocus) {
+    if (!drawerOpen()) return;
+    delete document.body.dataset.drawer;
+    if (sideToggle) sideToggle.setAttribute("aria-expanded", "false");
+    if (sideScrim) sideScrim.hidden = true;
+    if (refocus && sideToggle) sideToggle.focus();
   }
 
   function dotNode(color) {
@@ -1720,31 +1867,25 @@ ${roomModals}
     return dot;
   }
 
-  /* The chip and the menu rows are rewritten from the room list, which is what
-     /api/rooms last said: a rename, a new room or a move all end up here. */
-  function syncRoomMenu() {
+  /* The rail is rebuilt from the room list, which is what /api/rooms last
+     said: a rename, a new room or a board count change all land here. Each
+     row keeps its plain href, so the middle-click and "open in new tab" paths
+     still work without this script. */
+  function syncSidebar() {
     const room = roomById(currentRoom);
-    if (roomBtn && room) {
-      const dot = roomBtn.querySelector(".dot");
-      if (dot) dot.className = "dot " + (COLORS.includes(room.color) ? room.color : "slate");
-      const name = roomBtn.querySelector(".room-name");
-      if (name) name.textContent = room.name;
-      roomBtn.title = "ห้อง: " + room.name;
-      roomBtn.setAttribute("aria-label", "เลือกห้อง — ตอนนี้ " + room.name);
-    }
     if (roomEditBtn) {
       roomEditBtn.textContent = room && room.role === "owner" ? "จัดการห้องนี้" : "ดูรายละเอียดห้อง";
     }
-    if (!roomRows) return;
+    if (!sideRoomsEl) return;
     const frag = document.createDocumentFragment();
     for (const item of rooms) {
       const on = item.id === currentRoom;
-      const row = document.createElement("button");
-      row.type = "button";
+      const row = document.createElement("a");
       row.className = "room-row";
+      row.href = "/?room=" + encodeURIComponent(item.id);
       row.dataset.room = item.id;
-      row.setAttribute("role", "menuitemradio");
-      row.setAttribute("aria-checked", on ? "true" : "false");
+      row.title = item.name + " — " + (item.boardCount || 0) + " กระดาน";
+      if (on) row.setAttribute("aria-current", "page");
       row.appendChild(dotNode(item.color));
       const name = document.createElement("span");
       name.className = "room-row-name";
@@ -1755,14 +1896,9 @@ ${roomModals}
       total.textContent = String(item.boardCount || 0);
       total.title = "จำนวนกระดาน";
       row.appendChild(total);
-      const tick = document.createElement("span");
-      tick.className = "room-tick";
-      tick.setAttribute("aria-hidden", "true");
-      tick.innerHTML = on ? ICONS.check : "";
-      row.appendChild(tick);
       frag.appendChild(row);
     }
-    roomRows.replaceChildren(frag);
+    sideRoomsEl.replaceChildren(frag);
   }
 
   function refreshRooms() {
@@ -1771,7 +1907,7 @@ ${roomModals}
       .then((data) => {
         if (!data || !Array.isArray(data.rooms)) return false;
         rooms = data.rooms;
-        syncRoomMenu();
+        syncSidebar();
         syncRoomPicks();
         return true;
       })
@@ -1785,7 +1921,7 @@ ${roomModals}
     const nextBoards = doc.getElementById("boards");
     if (!nextBoards) throw new Error("no board area in the answer");
     currentRoom = id;
-    closeRoomMenu(false);
+    closeDrawer(false);
     hideRoomPicks(false);
     hideMenus(false);
     openMenu = null;
@@ -1818,27 +1954,32 @@ ${roomModals}
     groupsLoaded = false;
     activeGroup = "all";
     q.value = "";
-    syncRoomMenu();
+    syncSidebar();
   }
 
-  function pointUrlAtRoom(id) {
+  /* The room lives in the URL. A pick pushes (so Back walks the rooms you
+     visited), and a room the page settles itself replaces the entry. */
+  function pointUrlAtRoom(id, mode) {
+    if (mode === "none") return;
+    const url = id ? "/?room=" + encodeURIComponent(id) : "/";
     try {
-      history.replaceState(history.state, "", id ? "/?room=" + encodeURIComponent(id) : "/");
+      if (mode === "push") history.pushState({ room: id || "" }, "", url);
+      else history.replaceState({ room: id || "" }, "", url);
     } catch (error) {
       /* history is unavailable in a sandboxed frame; the cookie still works */
     }
   }
 
-  function switchRoom(id) {
+  function switchRoom(id, { mode = "push" } = {}) {
     if (!id || roomBusySwitch) return;
     if (id === currentRoom) {
-      closeRoomMenu(true);
+      closeDrawer(true);
       return;
     }
     roomBusySwitch = true;
     rememberRoom(id);
-    pointUrlAtRoom(id);
-    closeRoomMenu(false);
+    pointUrlAtRoom(id, mode);
+    closeDrawer(false);
     fetch("/?room=" + encodeURIComponent(id), { headers: { accept: "text/html" }, credentials: "same-origin" })
       .then((res) => {
         if (!res.ok) throw new Error("HTTP " + res.status);
@@ -1857,42 +1998,26 @@ ${roomModals}
       .catch((error) => {
         console.warn("switch room failed", error);
         // never leave half of one room's cards beside another room's chip
-        location.href = "/?room=" + encodeURIComponent(currentRoom);
+        location.href = "/?room=" + encodeURIComponent(id);
       })
       .then(() => {
         roomBusySwitch = false;
       });
   }
 
-  if (roomSwitchBox && roomBtn && roomMenu) {
-    roomBtn.addEventListener("click", () => {
-      if (roomMenu.hidden) openRoomMenu();
-      else closeRoomMenu(true);
-    });
-    roomBtn.addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowDown") return;
-      event.preventDefault();
-      openRoomMenu();
-    });
-    roomMenu.addEventListener("click", (event) => {
+  if (sideRoomsEl) {
+    sideRoomsEl.addEventListener("click", (event) => {
       const row = event.target.closest(".room-row");
-      if (row && row.dataset.room) {
-        switchRoom(row.dataset.room);
-        return;
-      }
-      if (event.target.closest("#room-new")) {
-        closeRoomMenu(false);
-        openRoomModal(null, roomBtn);
-        return;
-      }
-      if (event.target.closest("#room-edit")) {
-        closeRoomMenu(false);
-        openRoomModal(roomById(currentRoom), roomBtn);
-      }
+      if (!row || !row.dataset.room) return;
+      // a modified click opens the room in a new tab: leave the href alone
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+      event.preventDefault();
+      switchRoom(row.dataset.room, { mode: "push" });
     });
-    roomMenu.addEventListener("keydown", (event) => {
+    // the rows are links, so the arrows only have to walk them
+    sideRoomsEl.addEventListener("keydown", (event) => {
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-      const rows = [...roomMenu.querySelectorAll(".room-row")];
+      const rows = [...sideRoomsEl.querySelectorAll(".room-row")];
       if (!rows.length) return;
       event.preventDefault();
       const at = rows.indexOf(document.activeElement);
@@ -1902,11 +2027,51 @@ ${roomModals}
     });
   }
 
-  document.addEventListener("pointerdown", (event) => {
-    if (!roomMenu || roomMenu.hidden) return;
-    if (event.target.closest && event.target.closest("#room-switch")) return;
-    closeRoomMenu(false);
+  if (sideToggle) {
+    sideToggle.addEventListener("click", () => {
+      if (drawerOpen()) closeDrawer(true);
+      else openDrawer();
+    });
+  }
+  if (sideScrim) sideScrim.addEventListener("click", () => closeDrawer(true));
+  if (sideClose) sideClose.addEventListener("click", () => closeDrawer(true));
+  if (roomEditBtn) roomEditBtn.addEventListener("click", () => openRoomModal(roomById(currentRoom), roomEditBtn));
+  const roomNewBtn = document.getElementById("room-new");
+  if (roomNewBtn) roomNewBtn.addEventListener("click", () => openRoomModal(null, roomNewBtn));
+
+  /* Back and Forward land on another ?room=: adopt that room instead of
+     reloading, so the browser history matches the rail. */
+  window.addEventListener("popstate", () => {
+    const id = roomFromLocation();
+    if (!id || id === currentRoom || roomBusySwitch) return;
+    switchRoom(id, { mode: "none" });
   });
+
+  function roomFromLocation() {
+    try {
+      const params = new URLSearchParams(location.search);
+      const id = params.get("room") || "";
+      return ROOM_ID_RE.test(id) ? id : "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  /* A plain / after the URL forgot the room: the last room this browser opened
+     decides, without a reload. */
+  function lastRoomFromStorage() {
+    try {
+      const id = localStorage.getItem("boards-room") || "";
+      return ROOM_ID_RE.test(id) ? id : "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  if (!roomFromLocation()) {
+    const last = lastRoomFromStorage();
+    if (last && last !== currentRoom && roomById(last)) switchRoom(last, { mode: "replace" });
+  }
 
   /* ---- moving one board to another room (per card) ---- */
   let openRoomPick = null;
@@ -2100,7 +2265,6 @@ ${roomModals}
   const roomTitle = document.getElementById("room-modal-title");
   const roomSub = document.getElementById("room-modal-sub");
   const roomSave = document.getElementById("room-save");
-  const roomEditBtn = document.getElementById("room-edit");
   const roomLeaveBtn = document.getElementById("room-leave");
   const roomDeleteBtn = document.getElementById("room-delete");
   const roomAddBox = document.getElementById("room-add");
@@ -2320,7 +2484,7 @@ ${roomModals}
       roomDeleteBtn.setAttribute("data-armed", "1");
       roomDeleteBtn.textContent = "ยืนยันลบห้อง";
       roomDeleteArmed = setTimeout(disarmRoomDelete, 4000);
-      showRoomNote("กดอีกครั้งเพื่อลบห้องนี้ — กระดานและหมวดต้องว่างก่อน");
+      showRoomNote("กดอีกครั้งเพื่อลบห้องนี้ — กระดานและกลุ่มต้องว่างก่อน");
       return;
     }
     disarmRoomDelete();
@@ -2343,7 +2507,7 @@ ${roomModals}
         if (!ok) {
           showRoomNote(
             status === 409
-              ? "ห้องนี้ยังมีกระดานหรือหมวดอยู่ — ย้ายหรือลบให้หมดก่อนจึงจะลบห้องได้"
+              ? "ห้องนี้ยังมีกระดานหรือกลุ่มอยู่ — ย้ายหรือลบให้หมดก่อนจึงจะลบห้องได้"
               : status === 403
                 ? "เฉพาะเจ้าของห้องเท่านั้นที่ลบห้องได้"
                 : "ลบห้องไม่สำเร็จ",
@@ -2576,7 +2740,7 @@ ${roomModals}
   }
 
   /* Every copy gets its own trigger + menu; the label reads the one group name
-     or ไม่มีหมวด. Rebuilt whenever groups or membership change. */
+     or ไม่มีกลุ่ม. Rebuilt whenever groups or membership change. */
   function syncMenus() {
     for (const pick of boardsEl.querySelectorAll(".group-pick")) {
       const card = pick.closest(".card");
@@ -2589,7 +2753,7 @@ ${roomModals}
       const trigger = pick.querySelector("button.card-group");
       if (trigger) {
         trigger.dataset.slug = slug;
-        trigger.setAttribute("aria-label", "หมวดของ " + cardTitle(slug));
+        trigger.setAttribute("aria-label", "กลุ่มของ " + cardTitle(slug));
         trigger.setAttribute("aria-expanded", openMenu && openMenu.slug === slug ? "true" : "false");
         const lbl = trigger.querySelector(".lbl");
         if (lbl) lbl.textContent = menuLabel(own);
@@ -2602,8 +2766,8 @@ ${roomModals}
         const add = document.createElement("button");
         add.type = "button";
         add.className = "group-create";
-        add.textContent = "+ หมวดใหม่";
-        add.setAttribute("aria-label", "สร้างหมวดใหม่และใส่ " + cardTitle(slug) + " ไว้ในหมวด");
+        add.textContent = "+ กลุ่มใหม่";
+        add.setAttribute("aria-label", "สร้างกลุ่มใหม่และใส่ " + cardTitle(slug) + " ไว้ในกลุ่ม");
         frag.appendChild(add);
         menu.replaceChildren(frag);
         menu.hidden = !(openMenu && openMenu.slug === slug);
@@ -2624,13 +2788,13 @@ ${roomModals}
         label.appendChild(document.createTextNode(text));
         frag.appendChild(label);
       };
-      addRow("", "ไม่มีหมวด", !own);
+      addRow("", "ไม่มีกลุ่ม", !own);
       for (const group of groups) addRow(group.id, group.name, own === group.id);
       const add = document.createElement("button");
       add.type = "button";
       add.className = "group-create";
-      add.textContent = "+ หมวดใหม่";
-      add.setAttribute("aria-label", "สร้างหมวดใหม่และใส่ " + cardTitle(slug) + " ไว้ในหมวด");
+      add.textContent = "+ กลุ่มใหม่";
+      add.setAttribute("aria-label", "สร้างกลุ่มใหม่และใส่ " + cardTitle(slug) + " ไว้ในกลุ่ม");
       frag.appendChild(add);
       menu.replaceChildren(frag);
       menu.hidden = !(openMenu && openMenu.slug === slug);
@@ -2640,7 +2804,7 @@ ${roomModals}
   }
 
   /* Choosing a row is the board's whole membership: one PATCH with groupId
-     (null for ไม่มีหมวด), the popover closes at once, and the card moves to its
+     (null for ไม่มีกลุ่ม), the popover closes at once, and the card moves to its
      new section. A failed write puts the membership back and says so. */
   function commitGroup(slug, nextId, message) {
     const before = groupOf(slug);
@@ -2654,7 +2818,7 @@ ${roomModals}
       .then(({ ok, status }) => {
         if (!ok) throw new Error(String(status));
         const group = nextId ? groupById(nextId) : null;
-        toast(message || (group ? "ตั้งหมวดของ “" + title + "” เป็น " + group.name : "ย้าย “" + title + "” ไปไม่มีหมวดหมู่แล้ว"));
+        toast(message || (group ? "ตั้งกลุ่มของ “" + title + "” เป็น " + group.name : "ย้าย “" + title + "” ไปไม่มีกลุ่มแล้ว"));
       })
       .catch((error) => {
         // put back what the server still holds, then re-render from it
@@ -2665,15 +2829,15 @@ ${roomModals}
         const status = Number(error && error.message) || 0;
         toast(
           status === 404
-            ? "ไม่พบหมวดหรือกระดานนี้แล้ว — ยังไม่ได้บันทึก"
-            : "บันทึกหมวดไม่สำเร็จ (เซิร์ฟเวอร์ไม่รับค่า)",
+            ? "ไม่พบกลุ่มหรือกระดานนี้แล้ว — ยังไม่ได้บันทึก"
+            : "บันทึกกลุ่มไม่สำเร็จ (เซิร์ฟเวอร์ไม่รับค่า)",
           "error",
         );
       });
   }
 
   /* ---------------------------------------------------------------- layout */
-  // Cards are laid out into one section per group plus a final "ไม่มีหมวดหมู่"
+  // Cards are laid out into one section per group plus a final "ไม่มีกลุ่ม"
   // section. A board is filed under exactly one group, so it appears in exactly
   // one section (or under __none__). The master nodes stay detached.
   function layout() {
@@ -2716,7 +2880,7 @@ ${roomModals}
       const section = document.createElement("section");
       section.className = "board-section";
       section.dataset.group = key;
-      const label = group ? group.name : "ไม่มีหมวดหมู่";
+      const label = group ? group.name : "ไม่มีกลุ่ม";
       section.dataset.name = label;
       const head = document.createElement("div");
       head.className = "sect-head";
@@ -2736,7 +2900,7 @@ ${roomModals}
         rename.dataset.act = "group-rename";
         rename.dataset.group = group.id;
         rename.textContent = "แก้ชื่อ";
-        rename.setAttribute("aria-label", "แก้ชื่อหมวด " + group.name);
+        rename.setAttribute("aria-label", "แก้ชื่อกลุ่ม " + group.name);
         head.appendChild(rename);
         // a member works with the room's groups but does not delete them
         if (mayDeleteHere()) {
@@ -2746,7 +2910,7 @@ ${roomModals}
           del.dataset.act = "group-del";
           del.dataset.group = group.id;
           del.textContent = "ลบ";
-          del.setAttribute("aria-label", "ลบหมวด " + group.name);
+          del.setAttribute("aria-label", "ลบกลุ่ม " + group.name);
           head.appendChild(del);
         }
       }
@@ -2756,8 +2920,8 @@ ${roomModals}
       toggle.dataset.act = "section-toggle";
       toggle.dataset.group = key;
       toggle.setAttribute("aria-expanded", "true");
-      toggle.title = "หุบหมวดนี้";
-      toggle.setAttribute("aria-label", "หุบหมวด " + label);
+      toggle.title = "หุบกลุ่มนี้";
+      toggle.setAttribute("aria-label", "หุบกลุ่ม " + label);
       toggle.innerHTML = ICONS.chevron;
       head.prepend(toggle);
       section.appendChild(head);
@@ -2787,7 +2951,7 @@ ${roomModals}
   }
 
   function renderChips() {
-    // zero groups: the bar keeps only the "+ หมวดใหม่" chip, so there is no
+    // zero groups: the bar keeps only the "+ กลุ่มใหม่" chip, so there is no
     // "ทั้งหมด" row to show and nothing to filter by
     if (!groups.length) {
       groupChips.replaceChildren();
@@ -2834,7 +2998,8 @@ ${roomModals}
       const hit = !needle || (searchText.get(slug) || "").includes(needle);
       // a chip narrows to that group's own section
       const inChip = activeGroup === "all" || (card.dataset.section || "") === activeGroup;
-      card.hidden = !hit || !inChip;
+      const inType = activeType === "all" || (card.dataset.type || "excalidraw") === activeType;
+      card.hidden = !hit || !inChip || !inType;
       if (!card.hidden) shown.add(slug);
     }
     for (const section of boardsEl.querySelectorAll(".board-section")) {
@@ -2849,7 +3014,7 @@ ${roomModals}
       const total = section.querySelector(".sect-count");
       if (total) total.textContent = String(visible);
     }
-    const scoped = Boolean(needle) || activeGroup !== "all";
+    const scoped = Boolean(needle) || activeGroup !== "all" || activeType !== "all";
     count.textContent = scoped
       ? shown.size + " จาก " + prototypes.size
       : prototypes.size + " กระดาน";
@@ -3056,7 +3221,7 @@ ${roomModals}
       del.setAttribute("aria-label", "ลบ " + name);
     }
     const pick = card.querySelector("button.card-group");
-    if (pick) pick.setAttribute("aria-label", "หมวดของ " + name);
+    if (pick) pick.setAttribute("aria-label", "กลุ่มของ " + name);
     const download = card.querySelector(".actions a[download]");
     if (download) download.setAttribute("aria-label", "ดาวน์โหลด " + name);
   }
@@ -3209,7 +3374,7 @@ ${roomModals}
     if (barToggle) {
       if (groupsSettled) barToggle.hidden = groups.length === 0;
       barToggle.setAttribute("aria-expanded", folded ? "false" : "true");
-      barToggle.title = folded ? "ขยายหมวดหมู่" : "ย่อหมวดหมู่";
+      barToggle.title = folded ? "ขยายกลุ่ม" : "ย่อกลุ่ม";
       barToggle.setAttribute("aria-label", barToggle.title);
       // a filter that is still on while its chips are hidden needs a hint dot
       if (folded && activeGroup !== "all") barToggle.dataset.filter = "1";
@@ -3225,7 +3390,7 @@ ${roomModals}
     // "no groups at all" still removes it. inert keeps the chips out of the tab
     // order and the a11y tree from the first frame of the close.
     // An empty-but-loaded catalogue keeps the bar for its one child, the
-    // "+ หมวดใหม่" chip that creates the first group.
+    // "+ กลุ่มใหม่" chip that creates the first group.
     const hasGroups = groups.length > 0;
     groupbar.hidden = !groupsLoaded;
     groupChips.hidden = !hasGroups;
@@ -3279,10 +3444,10 @@ ${roomModals}
   }
 
   function groupErrorText(status) {
-    if (status === 409) return "มีชื่อหมวดนี้อยู่แล้ว";
-    if (status === 400) return "ชื่อหมวดไม่ถูกต้อง — ต้องไม่ว่างและไม่ยาวเกิน 60 ตัวอักษร";
-    if (status === 404) return "ไม่พบหมวดนี้แล้ว อาจถูกลบจากที่อื่น";
-    return "บันทึกหมวดไม่สำเร็จ";
+    if (status === 409) return "มีชื่อกลุ่มนี้อยู่แล้ว";
+    if (status === 400) return "ชื่อกลุ่มไม่ถูกต้อง — ต้องไม่ว่างและไม่ยาวเกิน 60 ตัวอักษร";
+    if (status === 404) return "ไม่พบกลุ่มนี้แล้ว อาจถูกลบจากที่อื่น";
+    return "บันทึกกลุ่มไม่สำเร็จ";
   }
 
   function normalizeGroup(raw) {
@@ -3382,6 +3547,18 @@ ${roomModals}
     applyFilter();
   });
 
+  const typeFilter = document.getElementById("type-filter");
+  typeFilter.addEventListener("click", (event) => {
+    const button = event.target.closest(".type-btn");
+    if (!button) return;
+    const next = button.dataset.type;
+    activeType = next === "excalidraw" || next === "drawdb" ? next : "all";
+    for (const other of typeFilter.querySelectorAll(".type-btn")) {
+      other.setAttribute("aria-pressed", other.dataset.type === activeType ? "true" : "false");
+    }
+    applyFilter();
+  });
+
   /* ------------------------------------------------------- group dialogs */
   const groupModal = document.getElementById("group-modal");
   const groupForm = document.getElementById("group-form");
@@ -3414,13 +3591,13 @@ ${roomModals}
     groupEditId = group ? group.id : null;
     groupAssignSlug = group ? null : assignSlug || null;
     groupBusy = false;
-    groupTitle.textContent = group ? "แก้ชื่อหมวด" : "หมวดใหม่";
+    groupTitle.textContent = group ? "แก้ชื่อกลุ่ม" : "กลุ่มใหม่";
     groupSub.textContent = group
-      ? "เปลี่ยนชื่อหรือสีของหมวดนี้ — กระดานข้างในไม่ถูกย้าย"
+      ? "เปลี่ยนชื่อหรือสีของกลุ่มนี้ — กระดานข้างในไม่ถูกย้าย"
       : groupAssignSlug
-        ? "ตั้งชื่อหมวดแรก — กระดาน “" + cardTitle(groupAssignSlug) + "” จะถูกใส่ในหมวดนี้"
-        : "ตั้งชื่อหมวดเพื่อจัดกลุ่มกระดานในหน้ารวมนี้";
-    groupSave.textContent = group ? "บันทึกการแก้ไข" : "สร้างหมวด";
+        ? "ตั้งชื่อกลุ่มแรก — กระดาน “" + cardTitle(groupAssignSlug) + "” จะถูกใส่ในกลุ่มนี้"
+        : "ตั้งชื่อกลุ่มเพื่อจัดกระดานในหน้ารวมนี้";
+    groupSave.textContent = group ? "บันทึกการแก้ไข" : "สร้างกลุ่ม";
     groupNote.hidden = true;
     groupNote.textContent = "";
     groupName.value = group ? group.name : "";
@@ -3458,7 +3635,7 @@ ${roomModals}
     if (groupBusy) return;
     const name = groupName.value.trim();
     if (!name) {
-      showGroupNote("ชื่อหมวดต้องไม่ว่าง");
+      showGroupNote("ชื่อกลุ่มต้องไม่ว่าง");
       groupName.focus();
       return;
     }
@@ -3470,7 +3647,7 @@ ${roomModals}
     groupNote.hidden = true;
     const job = editing
       ? apiJson("PATCH", "/api/groups/" + encodeURIComponent(editing), { name, color })
-      : apiJson("POST", "/api/groups", { name, color });
+      : apiJson("POST", "/api/groups", { name, color, roomId: currentRoom });
     job
       .then(({ ok, status, data }) => {
         if (!ok) throw new Error(groupErrorText(status));
@@ -3482,15 +3659,15 @@ ${roomModals}
           const old = groupById(editing);
           const keep = old ? old.name : editing;
           groups = groups.map((item) => (item.id === group.id ? group : item));
-          toast("แก้ชื่อหมวดเป็น “" + group.name + "” แล้ว" + (keep === group.name ? "" : ""));
+          toast("แก้ชื่อกลุ่มเป็น “" + group.name + "” แล้ว" + (keep === group.name ? "" : ""));
         } else {
           groups = groups.concat([group]);
           // from a board's popover the combined toast comes after the PATCH
-          if (!assignSlug) toast("สร้างหมวด “" + group.name + "” แล้ว");
+          if (!assignSlug) toast("สร้างกลุ่ม “" + group.name + "” แล้ว");
         }
         groupBusy = false;
         groupSave.disabled = false;
-        groupSave.textContent = editing ? "บันทึกการแก้ไข" : "สร้างหมวด";
+        groupSave.textContent = editing ? "บันทึกการแก้ไข" : "สร้างกลุ่ม";
         const trigger = groupModal._trigger;
         groupModal.hidden = true;
         syncModals();
@@ -3509,7 +3686,7 @@ ${roomModals}
           commitGroup(
             assignSlug,
             group.id,
-            "สร้างหมวด “" + group.name + "” แล้ว และใส่ “" + cardTitle(assignSlug) + "” ไว้ในหมวดนี้",
+            "สร้างกลุ่ม “" + group.name + "” แล้ว และใส่ “" + cardTitle(assignSlug) + "” ไว้ในกลุ่มนี้",
           );
         } else if (trigger && trigger.isConnected) {
           trigger.focus();
@@ -3518,8 +3695,8 @@ ${roomModals}
       .catch((err) => {
         groupBusy = false;
         groupSave.disabled = false;
-        groupSave.textContent = editing ? "บันทึกการแก้ไข" : "สร้างหมวด";
-        showGroupNote(err && err.message ? err.message : "บันทึกหมวดไม่สำเร็จ");
+        groupSave.textContent = editing ? "บันทึกการแก้ไข" : "สร้างกลุ่ม";
+        showGroupNote(err && err.message ? err.message : "บันทึกกลุ่มไม่สำเร็จ");
         groupName.focus();
       });
   });
@@ -3542,9 +3719,9 @@ ${roomModals}
     gdelBusy = false;
     const n = countIn(group.id);
     gdelDetail.textContent =
-      "ลบหมวด “" + group.name + "” — กระดาน " + n + " ใบจะย้ายไปอยู่ที่ “ไม่มีหมวดหมู่” และไม่ถูกลบ";
+      "ลบกลุ่ม “" + group.name + "” — กระดาน " + n + " ใบจะย้ายไปอยู่ที่ “ไม่มีกลุ่ม” และไม่ถูกลบ";
     gdelConfirm.disabled = false;
-    gdelConfirm.textContent = "ลบหมวด";
+    gdelConfirm.textContent = "ลบกลุ่ม";
     gdelModal.hidden = false;
     gdelModal._trigger = trigger || null;
     gdelConfirm.focus();
@@ -3570,7 +3747,7 @@ ${roomModals}
     apiJson("DELETE", "/api/groups/" + encodeURIComponent(group.id))
       .then(({ ok, status, data }) => {
         if (!ok) {
-          throw new Error(status === 403 ? "เฉพาะเจ้าของห้องที่ลบหมวดได้" : groupErrorText(status));
+          throw new Error(status === 403 ? "เฉพาะเจ้าของห้องที่ลบกลุ่มได้" : groupErrorText(status));
         }
         const moved = data && Number.isFinite(data.moved) ? data.moved : local;
         groups = groups.filter((item) => item.id !== group.id);
@@ -3586,7 +3763,7 @@ ${roomModals}
         if (activeGroup === group.id) activeGroup = "all";
         gdelBusy = false;
         gdelConfirm.disabled = false;
-        gdelConfirm.textContent = "ลบหมวด";
+        gdelConfirm.textContent = "ลบกลุ่ม";
         const trigger = gdelModal._trigger;
         gdelModal.hidden = true;
         syncModals();
@@ -3595,19 +3772,19 @@ ${roomModals}
         layout();
         applyFilter();
         // one group per board: every member of the deleted group lands under
-        // ไม่มีหมวดหมู่, so there is no "still in another group" to report
+        // ไม่มีกลุ่ม, so there is no "still in another group" to report
         const away = toNone || moved;
         toast(
-          "ลบหมวด “" + group.name + "” แล้ว · " +
-            (away ? "ย้าย " + away + " ใบไปไม่มีหมวดหมู่" : "ไม่มีกระดานถูกย้าย"),
+          "ลบกลุ่ม “" + group.name + "” แล้ว · " +
+            (away ? "ย้าย " + away + " ใบไปไม่มีกลุ่ม" : "ไม่มีกระดานถูกย้าย"),
         );
         if (trigger && trigger.isConnected) trigger.focus();
       })
       .catch((err) => {
         gdelBusy = false;
         gdelConfirm.disabled = false;
-        gdelConfirm.textContent = "ลบหมวด";
-        toast(err && err.message ? err.message : "ลบหมวดไม่สำเร็จ", "error");
+        gdelConfirm.textContent = "ลบกลุ่ม";
+        toast(err && err.message ? err.message : "ลบกลุ่มไม่สำเร็จ", "error");
       });
   });
 
@@ -3929,6 +4106,63 @@ ${roomModals}
     if (event.target === modal) closeDelete();
   });
 
+  /* ------------------------------------------------------- new board type */
+  const typeModal = document.getElementById("type-modal");
+  const newBoard = document.getElementById("new-board");
+  let typeBusy = false;
+
+  function openTypeModal() {
+    if (!typeModal.hidden || typeBusy) return;
+    typeModal.hidden = false;
+    typeModal._trigger = newBoard;
+    const card = typeModal.querySelector(".modal-card");
+    if (card) card.focus();
+  }
+
+  function closeTypeModal() {
+    if (typeModal.hidden) return;
+    typeModal.hidden = true;
+    const trigger = typeModal._trigger;
+    typeModal._trigger = null;
+    if (trigger && trigger.isConnected) trigger.focus();
+  }
+
+  // progressive enhancement: without JS the link still opens the Excalidraw
+  // editor, the only kind that existed before drawDB
+  newBoard.addEventListener("click", (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openTypeModal();
+  });
+
+  document.getElementById("type-cancel").addEventListener("click", closeTypeModal);
+  typeModal.addEventListener("pointerdown", (event) => {
+    if (event.target === typeModal) closeTypeModal();
+  });
+
+  typeModal.addEventListener("click", async (event) => {
+    const choice = event.target.closest(".type-choice");
+    if (!choice || typeBusy) return;
+    const type = choice.dataset.type === "drawdb" ? "drawdb" : "excalidraw";
+    typeBusy = true;
+    for (const button of typeModal.querySelectorAll(".type-choice")) button.disabled = true;
+    try {
+      const res = await fetch("/api/boards", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roomId: currentRoom || undefined, type }),
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const created = await res.json();
+      if (!created || !created.id) throw new Error("no board id");
+      location.href = "/" + (type === "drawdb" ? "d" : "b") + "/" + encodeURIComponent(created.id);
+    } catch (error) {
+      typeBusy = false;
+      for (const button of typeModal.querySelectorAll(".type-choice")) button.disabled = false;
+      toast("สร้างกระดานไม่สำเร็จ", "error");
+    }
+  });
+
   /* ------------------------------------------------------------ modal trap */
   // While a dialog is open the rest of the page is inert, so Tab, clicks and
   // screen-reader navigation stay inside it. The open set is read from the DOM
@@ -4003,13 +4237,14 @@ ${roomModals}
     // Escape must still close the card menus it does have
     if (roomModal && !roomModal.hidden) closeRoomModal();
     else if (moveModal && !moveModal.hidden) closeMove();
+    else if (!typeModal.hidden) closeTypeModal();
     else if (!groupModal.hidden) closeGroupModal();
     else if (!gdelModal.hidden) closeGroupDelete();
     else if (!renameModal.hidden) closeRename();
     else if (!modal.hidden) closeDelete();
     else if (openMenu) hideMenus(true);
     else if (openRoomPick) hideRoomPicks(true);
-    else if (roomMenu && !roomMenu.hidden) closeRoomMenu(true);
+    else if (drawerOpen()) closeDrawer(true);
   });
   holdBtn.addEventListener("pointerdown", startHold);
   holdBtn.addEventListener("pointerup", stopHold);
@@ -4066,20 +4301,35 @@ ${roomModals}
         let added = 0;
         for (const board of boards) {
           if (known.has(board.id)) continue;
-          const href = "/b/" + encodeURIComponent(board.id);
+          const type = board.type === "drawdb" ? "drawdb" : "excalidraw";
+          const encoded = encodeURIComponent(board.id);
+          const href = "/" + (type === "drawdb" ? "d" : "b") + "/" + encoded;
+          const download =
+            type === "drawdb"
+              ? "/api/boards/" + encoded + "/diagram/export"
+              : "/scenes/" + encoded + ".excalidraw";
+          const shot =
+            type === "drawdb"
+              ? '<a class="shot" href="' + href + '"><img src="/preview/' + encoded + '.png" alt="" loading="lazy"></a>'
+              : '<a class="shot" href="' + href + '"><span class="placeholder">บันทึกบนเซิร์ฟเวอร์</span></a>';
+          const badge =
+            type === "drawdb"
+              ? '<span class="type-badge" data-type="drawdb" title="แผนภาพฐานข้อมูล">drawDB</span>'
+              : '<span class="type-badge" data-type="excalidraw" title="กระดาน Excalidraw">Excalidraw</span>';
           const card = document.createElement("article");
           card.className = "card";
           card.dataset.slug = board.id;
-          card.dataset.weight = weightFor(board.elements);
+          card.dataset.type = type;
+          card.dataset.weight = weightFor(type === "drawdb" ? 0 : board.elements);
           card.dataset.elements = String(board.elements ?? 0);
           card.dataset.group = "";
           card.dataset.groups = "";
-          card.dataset.search = (board.id + " " + (board.title || "")).toLowerCase();
+          card.dataset.search = (board.id + " " + (board.title || "") + " " + type).toLowerCase();
           card.innerHTML =
-            '<a class="shot" href="' + href + '"><span class="placeholder">บันทึกบนเซิร์ฟเวอร์</span></a>' +
-            '<div class="body"><h2><a class="title-link" href="' + href + '"></a></h2><p class="meta"></p>' +
+            shot +
+            '<div class="body"><div class="card-head"><h2><a class="title-link" href="' + href + '"></a></h2>' + badge + '</div><p class="meta"></p>' +
             '<div class="picks"><div class="group-pick" hidden><button type="button" class="card-group" aria-haspopup="true" aria-expanded="false">' +
-            '<span class="lbl">ไม่มีหมวด</span><span class="chev">' + ICONS.chevron + '</span></button>' +
+            '<span class="lbl">ไม่มีกลุ่ม</span><span class="chev">' + ICONS.chevron + '</span></button>' +
             '<div class="group-menu" hidden></div></div>' +
             '<div class="room-pick" hidden><button type="button" class="card-room" aria-haspopup="true" aria-expanded="false">' +
             '<span class="lbl">ย้ายห้อง</span><span class="chev">' + ICONS.chevron + '</span></button>' +
@@ -4098,9 +4348,11 @@ ${roomModals}
           const del = card.querySelector(".del");
           if (del) del.dataset.id = board.id;
           card.querySelector(".meta").textContent =
-            (board.elements ?? "?") + " องค์ประกอบ · " + fmtSize(board.bytes) + " · " + thaiDay(board.updated);
+            type === "drawdb"
+              ? "แผนภาพฐานข้อมูล · " + fmtSize(board.bytes) + " · " + thaiDay(board.updated)
+              : (board.elements ?? "?") + " องค์ประกอบ · " + fmtSize(board.bytes) + " · " + thaiDay(board.updated);
           card.querySelector(".meta").title = thaiDate(board.updated);
-          card.querySelector("a.iconbtn").href = "/scenes/" + encodeURIComponent(board.id) + ".excalidraw";
+          card.querySelector("a.iconbtn").href = download;
           paintCardTitle(card, board.id, board.title || board.id, board.subtitle || "");
           registerCard(card);
           added += 1;
@@ -4128,7 +4380,7 @@ ${roomModals}
   }
   layout();
   applyFilter();
-  syncRoomMenu();
+  syncSidebar();
   bootBoards();
   loadGroups();
 
