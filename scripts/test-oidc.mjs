@@ -11,8 +11,12 @@
  * a bad ID token (signature, issuer, audience, expiry, nonce), a good flow and
  * the resulting session, tampered cookies, the websocket upgrade, AUTH_REQUIRED
  * page redirects vs API 401s, open-redirect refusal, logout through
- * end_session, a missing/short SESSION_SECRET, roles from realm_access.roles
- * (and from a resource_access path), and AUTH_MODE=none staying unchanged.
+ * end_session without a stored id_token, a missing/short SESSION_SECRET, roles
+ * from realm_access.roles (and from a resource_access path), AUTH_MODE=none
+ * staying unchanged, and Microsoft Entra-shaped tokens: v2.0 tenant issuer,
+ * top-level roles, oid as the stable id, app roles granted from group object
+ * ids, a 150-group token whose cookie stays under 4KB, groups overage, and
+ * /common /organizations refused at startup.
  *
  * Node built-ins plus jose and ws, which the app already depends on.
  *
@@ -30,6 +34,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SignJWT, exportJWK, generateKeyPair } from "../app/node_modules/jose/dist/webapi/index.js";
 import WebSocket from "../app/node_modules/ws/index.js";
+import { createIdentity } from "../app/identity.mjs";
 
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
 const ROOT = resolve(HERE, "..");
@@ -161,12 +166,13 @@ const readBody = (req) =>
     req.on("error", no);
   });
 
-async function startIdp() {
+async function startIdp({ issuerPath = "/realms/boards" } = {}) {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   /* A realm path, the way Keycloak does it: issuer and every endpoint live
-   * under it, so discovery has to keep the path instead of replacing it. */
-  const realm = `${base}/realms/boards`;
+   * under it, so discovery has to keep the path instead of replacing it.
+   * Entra-shaped tests pass `/<tenant-id>/v2.0` instead. */
+  const realm = `${base}${issuerPath}`;
   const { privateKey, publicKey } = await generateKeyPair("RS256");
   const { privateKey: otherKey } = await generateKeyPair("RS256");
   const jwk = { ...(await exportJWK(publicKey)), kid: "test-key", alg: "RS256", use: "sig" };
@@ -209,12 +215,12 @@ async function startIdp() {
 
   const server = createHttpServer(async (req, res) => {
     const url = new URL(req.url || "/", base);
-    if (!url.pathname.startsWith("/realms/boards/")) {
+    if (!url.pathname.startsWith(`${issuerPath}/`)) {
       res.writeHead(404, { "content-type": "text/plain" });
       res.end("not found");
       return;
     }
-    const route = url.pathname.slice("/realms/boards".length);
+    const route = url.pathname.slice(issuerPath.length);
     if (route === "/.well-known/openid-configuration") {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(
@@ -455,6 +461,10 @@ try {
     sessionCookie = cookieNamed(res, "boards_session");
     assert.ok(sessionCookie, "a session cookie is set");
     assert.ok(sessionCookie.length < 4096, "session cookie stays under 4KB");
+    const stored = JSON.parse(
+      Buffer.from(sessionCookie.slice("boards_session=".length).split(".")[0], "base64url").toString("utf8"),
+    );
+    assert.equal(stored.it, undefined, "the raw id_token is never stored in the cookie");
     const me = await api(app.base, "/api/me", { cookie: sessionCookie });
     assert.equal(me.status, 200);
     assert.equal(me.body.id, "u-alice");
@@ -472,7 +482,7 @@ try {
     assert.deepEqual(me.body, { anonymous: true, authMode: "oidc", loginUrl: "/auth/login" });
   });
 
-  await step("logout clears the cookie and redirects to end_session with id_token_hint", async () => {
+  await step("logout clears the cookie and redirects to end_session with client_id", async () => {
     const res = await fetch(`${app.base}/auth/logout`, {
       method: "POST",
       headers: { cookie: sessionCookie },
@@ -484,8 +494,9 @@ try {
     assert.equal(target.origin, idp.base);
     assert.equal(target.pathname, "/realms/boards/end_session");
     assert.equal(target.searchParams.get("post_logout_redirect_uri"), `${app.base}/`);
-    const hint = target.searchParams.get("id_token_hint") || "";
-    assert.equal(hint.split(".").length, 3, "id_token_hint is a JWT");
+    assert.equal(target.searchParams.get("client_id"), "boards");
+    assert.equal(target.searchParams.get("id_token_hint"), null, "logout does not need a stored id_token");
+    assert.equal(target.searchParams.get("logout_hint"), null, "no email is sent as logout_hint");
   });
 
   await step("open redirects in returnTo are refused", async () => {
@@ -623,6 +634,129 @@ try {
     const me = await api(alt.base, "/api/me", { cookie });
     assert.equal(me.body.name, "carol");
   });
+
+  process.stdout.write("\nMicrosoft Entra ID-shaped tokens\n");
+
+  const ENTRA_TENANT = "72f988bf-86f1-41af-91ab-2d7cd011db47";
+  const entraIdp = await startIdp({ issuerPath: `/${ENTRA_TENANT}/v2.0` });
+  const entraEnv = {
+    ...oidcEnv,
+    OIDC_ISSUER: entraIdp.issuer,
+    OIDC_ROLES_CLAIM: "roles",
+  };
+  const entraUser = {
+    sub: "pairwise-sub-for-this-client",
+    oid: "00000000-0000-0000-0000-0000000000a1",
+    name: "Alice Entra",
+    preferred_username: "alice@contoso.com",
+    email: "alice@contoso.com",
+    roles: ["boards-admin"],
+  };
+  const entraApp = await startBoards(entraEnv);
+
+  await step("Entra v2.0 token: oid is the id, roles and name come from the top level", async () => {
+    entraIdp.state.user = entraUser;
+    try {
+      const first = await startFlow(entraApp.base);
+      const firstCookie = cookieNamed(await callback(first.callbackUrl, first.stateCookie), "boards_session");
+      const me = await api(entraApp.base, "/api/me", { cookie: firstCookie });
+      assert.equal(me.body.id, entraUser.oid, "oid wins over the pairwise sub");
+      assert.equal(me.body.name, "Alice Entra");
+      assert.equal(me.body.email, "alice@contoso.com");
+      assert.deepEqual(me.body.roles, ["boards-admin"]);
+
+      // same person, another login: rooms/owners key on this id, so it must not drift
+      const second = await startFlow(entraApp.base);
+      const secondCookie = cookieNamed(await callback(second.callbackUrl, second.stateCookie), "boards_session");
+      const again = await api(entraApp.base, "/api/me", { cookie: secondCookie });
+      assert.equal(again.body.id, me.body.id, "the same person keeps the same id across logins");
+    } finally {
+      entraIdp.state.user = { sub: "u-alice", name: "Alice Admin", email: "alice@example.com", roles: ["boards-admin"] };
+    }
+  });
+
+  const adminGroup = "11111111-1111-1111-1111-111111111111";
+  await step("150 group ids stay out of the cookie and still grant a configured role", async () => {
+    const groups = Array.from(
+      { length: 150 },
+      (_, index) => `00000000-0000-0000-0000-${String(index).padStart(12, "0")}`,
+    );
+    groups[149] = adminGroup; // the mapped group is last, so the whole list must be read
+    const grouped = await startBoards({ ...entraEnv, OIDC_ROLE_GROUPS: `boards-admin=${adminGroup}` });
+    entraIdp.state.user = { sub: "u-groupy", oid: "00000000-0000-0000-0000-0000000000b2", name: "Groupy User", roles: [] };
+    entraIdp.state.extraClaims = { groups };
+    try {
+      const flow = await startFlow(grouped.base);
+      const cookie = cookieNamed(await callback(flow.callbackUrl, flow.stateCookie), "boards_session");
+      assert.ok(cookie, "the login still succeeds with many groups");
+      assert.ok(cookie.length < 4096, `session cookie must stay under 4KB, got ${cookie.length}`);
+      const me = await api(grouped.base, "/api/me", { cookie });
+      assert.deepEqual(me.body.roles, ["boards-admin"], "the mapped group grants the role");
+    } finally {
+      entraIdp.state.user = { sub: "u-alice", name: "Alice Admin", email: "alice@example.com", roles: ["boards-admin"] };
+      entraIdp.state.extraClaims = {};
+    }
+  });
+
+  await step("groups overage logs a warning and the login still works", async () => {
+    const over = await startBoards({ ...entraEnv, OIDC_ROLE_GROUPS: `boards-admin=${adminGroup}` });
+    entraIdp.state.user = {
+      sub: "u-overage",
+      oid: "00000000-0000-0000-0000-0000000000c3",
+      name: "Overage User",
+      roles: ["boards-admin"],
+    };
+    entraIdp.state.extraClaims = {
+      _claim_names: { groups: "src1" },
+      _claim_sources: { src1: { endpoint: "https://graph.microsoft.com/v1.0/users/u/groups" } },
+    };
+    try {
+      const flow = await startFlow(over.base);
+      const res = await callback(flow.callbackUrl, flow.stateCookie);
+      assert.equal(res.status, 302, "overage is not a login failure");
+      const cookie = cookieNamed(res, "boards_session");
+      assert.ok(cookie, "a session is still issued");
+      await sleep(150);
+      assert.match(over.text(), /groups overage/i, "the overage is logged");
+      const me = await api(over.base, "/api/me", { cookie });
+      assert.deepEqual(me.body.roles, ["boards-admin"], "an app role still applies");
+    } finally {
+      entraIdp.state.user = { sub: "u-alice", name: "Alice Admin", email: "alice@example.com", roles: ["boards-admin"] };
+      entraIdp.state.extraClaims = {};
+    }
+  });
+
+  await step("an Entra issuer auto-defaults OIDC_ROLES_CLAIM to roles, and explicit config wins", async () => {
+    const base = {
+      AUTH_MODE: "oidc",
+      OIDC_ISSUER: `https://login.microsoftonline.com/${ENTRA_TENANT}/v2.0`,
+      OIDC_CLIENT_ID: "boards",
+      PUBLIC_URL: "https://boards.example.com",
+      SESSION_SECRET: "test-session-secret-at-least-32-bytes-long",
+    };
+    assert.equal(createIdentity(base).oidc.rolesClaim, "roles");
+    assert.equal(createIdentity({ ...base, OIDC_ROLES_CLAIM: "groups" }).oidc.rolesClaim, "groups");
+    assert.equal(
+      createIdentity({ ...base, OIDC_ISSUER: "https://sso.example.com/realms/boards" }).oidc.rolesClaim,
+      "realm_access.roles",
+      "Keycloak keeps its realm_access.roles default",
+    );
+  });
+
+  for (const alias of ["common", "organizations"]) {
+    await step(`Entra /${alias} issuer refuses to start`, async () => {
+      const { code, text } = await startExpectingExit({
+        AUTH_MODE: "oidc",
+        OIDC_ISSUER: `https://login.microsoftonline.com/${alias}/v2.0`,
+        OIDC_CLIENT_ID: "boards",
+        PUBLIC_URL: "http://127.0.0.1:5999",
+        SESSION_SECRET: "test-session-secret-at-least-32-bytes-long",
+      });
+      assert.ok(code !== 0 && code !== "timeout", "server must exit non-zero");
+      assert.match(text(), /Directory \(tenant\) ID/, "the message says which id to use");
+      assert.match(text(), /multi-tenant/i);
+    });
+  }
 } finally {
   for (const fn of cleanups.reverse()) {
     try {

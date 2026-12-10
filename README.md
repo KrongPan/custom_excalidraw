@@ -326,10 +326,11 @@ networks:
    `curl -H "x-user-id: fake" http://<host>:5001/api/me` ต้องได้ `{"anonymous":true}` หรือ **ต่อไม่ติดเลย** (ไม่มีทางเข้าตรง = ดีที่สุด)
    ถ้าได้ `{"id":"fake",…}` แปลว่ายังเปิดช่องอยู่ — และถ้า log ตอน start ขึ้นบรรทัด `warn AUTH_TRUSTED_PROXIES trusts …` ก็แปลว่า proxy list กว้างเกิน
 
-### เชื่อม SSO (Keycloak/OIDC)
+### เชื่อม SSO (Keycloak/Microsoft Entra ID/OIDC)
 
 โหมด `oidc` ให้แอปล็อกอินเองด้วย authorization code + PKCE (S256) แล้วเก็บ session ใน cookie ที่เซ็นด้วย `SESSION_SECRET`
-ไม่ต้องมี reverse proxy คั่น — ใช้ได้กับ Keycloak และ provider มาตรฐานที่ทำ discovery (`/.well-known/openid-configuration`) และ JWKS
+ไม่ต้องมี reverse proxy คั่น — ใช้ได้กับ Keycloak, Microsoft Entra ID (Azure AD) และ provider มาตรฐานที่ทำ discovery (`/.well-known/openid-configuration`) และ JWKS
+ตัวอย่าง Keycloak อยู่ในข้อ 1–3 ด้านล่าง; ถ้าใช้ Entra ให้ข้ามไปหัวข้อ **“3.1) Microsoft Entra ID”**
 
 **1) ตั้ง client ฝั่ง provider** (ตัวอย่าง Keycloak 26):
 
@@ -372,22 +373,90 @@ PORT=5001 node app/server.mjs
 เปิด `http://localhost:5001` → ถูกพาไปหน้า Keycloak → ล็อกอิน `alice` → กลับมาที่ catalog พร้อมชื่อและปุ่ม “ออกจากระบบ”
 ถ้าไม่ตั้ง `AUTH_REQUIRED` ผู้ใช้ที่ยังไม่ล็อกอินยังเปิดดูได้ (เห็นเฉพาะห้อง `everyone`) และจะมีปุ่ม “เข้าสู่ระบบ” ให้กด
 
-**4) ค่าที่ต้องตรงกัน**
+**3.1) Microsoft Entra ID (Azure AD)** — app registration แบบ single tenant + v2.0 endpoint
+
+แอปตรวจ `iss` ของ ID token กับ issuer ที่ตั้งไว้ตรง ๆ จึงรองรับเฉพาะ **tenant เดียว** และต้องใช้ issuer ที่มี **Directory (tenant) ID** เป็น GUID เท่านั้น
+ถ้าใส่ `/common`, `/organizations`, `/consumers`, โดเมน `contoso.onmicrosoft.com` หรือ endpoint v1 เซิร์ฟเวอร์จะไม่ยอม start และบอกค่าที่ถูกต้องใน log (ไม่รองรับ multi-tenant issuer validation)
+
+**สิ่งที่ควรขอจาก Microsoft/IT admin:**
+
+- **Directory (tenant) ID** เป็น GUID (Entra admin center → Overview → Directory ID) — ไม่ใช่ชื่อโดเมน
+- สิทธิ์สร้าง **App registration** (หรือให้ IT สร้างแล้วส่ง `OIDC_CLIENT_ID`/`OIDC_CLIENT_SECRET` มาให้) และสิทธิ์สร้าง client secret
+- ลงทะเบียน **redirect URI** `<PUBLIC_URL>/auth/callback` แบบ platform **Web** และเพิ่ม `<PUBLIC_URL>/` สำหรับ post-logout; ถ้า portal บังคับ ให้ใส่ **front-channel logout URL** เป็น `<PUBLIC_URL>/`
+- สิทธิ์ **assign app role** ให้ผู้ใช้/กลุ่มใน **Enterprise applications** (ไม่ใช่แค่สร้าง role ใน App registration)
+- ถ้าจะใช้กลุ่ม: **object ID ของกลุ่ม** (ไม่ใช่ชื่อกลุ่ม) และอนุญาตให้ส่ง **groups claim แบบ Group ID** ใน ID token
+- ยืนยันว่า tenant ไม่บล็อก user consent จนแอปขอ scope `openid profile email` ไม่ได้ (บาง org ต้องให้ admin consent ก่อน)
+- ไม่ต้องขอ `offline_access` หรือ refresh token — แอปใช้ session cookie อายุ `SESSION_TTL` แล้วล็อกอินใหม่เมื่อหมดอายุ
+- ถ้าองค์กรใช้ Conditional Access/MFA ผู้ใช้จะเจอหน้าของ Microsoft เอง แอปไม่ต้องตั้งค่าเพิ่ม
+
+**1) สร้าง App registration**
+
+1. Entra admin center → **Applications → App registrations → New registration**
+2. ตั้งชื่อ เช่น `Excalidraw Boards` และเลือก **Accounts in this organizational directory only (Single tenant)**
+3. **Redirect URI**: เลือก platform **Web** แล้วใส่ `<PUBLIC_URL>/auth/callback` เป๊ะ ๆ เช่น `https://boards.example.com/auth/callback` (ตอน dev ใช้ `http://localhost:5001/auth/callback` ได้) — เพิ่ม `<PUBLIC_URL>/` (เช่น `https://boards.example.com/`) เป็น redirect URI อีกตัวด้วย เพราะ Entra ต้องให้ `post_logout_redirect_uri` ตรงกับ redirect URI ที่ลงทะเบียนไว้ ไม่งั้น logout แล้วจะเจอ error `AADSTS50011`
+4. **Authentication → Front-channel logout URL**: ใส่ `<PUBLIC_URL>/` ถ้า portal ให้กรอก (แอปนี้ใช้ RP-initiated logout ผ่าน `end_session_endpoint` เป็นหลัก; ไม่ได้ประมวลผล front-channel logout — ค่า `/` แค่ให้ iframe ไม่ 404)
+5. **Certificates & secrets → New client secret** แล้วคัดลอกเฉพาะช่อง **Value** (ไม่ใช่ Secret ID) ไปเป็น `OIDC_CLIENT_SECRET` — ตั้งวันหมดอายุและวางแผน rotate; secret ที่หายไปจะทำให้ล็อกอินไม่ได้จนกว่าจะออกใหม่
+6. **Token configuration → Add groups claim** (เฉพาะเมื่อจะใช้ `OIDC_ROLE_GROUPS`): เลือก **Groups assigned to the application** (หรือ Security groups ตามนโยบาย) และรูปแบบ **Group ID** เพื่อให้ ID token มี object ID ของกลุ่ม; ถ้าไม่ใช้กลุ่มข้ามข้อนี้ได้
+7. ไม่ต้องเพิ่ม Microsoft Graph API permission สำหรับล็อกอิน — scope `openid profile email` พอ
+
+**2) สร้าง app role `boards-admin` และ assign ให้คน/กลุ่ม**
+
+1. App registration → **App roles → Create app role**
+   - Display name: `Boards Admin`
+   - Allowed member types: **Users/Groups**
+   - Value: `boards-admin` — ต้องตรงกับ `ROOM_ADMIN_ROLE` (ค่าเริ่มต้น `boards-admin`) เป๊ะ ๆ
+   - Description: อะไรก็ได้ แล้วติ๊ก **Enable**
+2. ไปที่ **Enterprise applications** → ค้นหาแอปชื่อเดียวกัน → **Users and groups → Add user/group** → เลือก role `Boards Admin`
+   - ต้อง assign ที่ Enterprise applications ไม่ใช่แค่สร้าง role ใน App registration; ถ้าไม่ assign ผู้ใช้จะล็อกอินได้แต่ `roles` จะว่าง
+3. ให้ผู้ใช้ **logout/login ใหม่** (หรือรอ propagation 5–10 นาที) เพื่อให้ `roles` claim ปรากฏใน ID token
+4. ถ้าให้สิทธิ์ผ่านกลุ่มแทนการ assign รายคน: สร้าง/เลือกกลุ่มใน Entra แล้ว assign กลุ่มนั้นกับ role `Boards Admin`; จากนั้นตั้ง `OIDC_ROLE_GROUPS=boards-admin=<group-object-id>` (คั่นหลายกลุ่มด้วย comma) — แอปจะให้ role เมื่อ `groups` claim มี object ID นั้น
+5. **Groups overage**: ถ้าผู้ใช้อยู่เกินเพดานกลุ่มของ Entra ID token จะมี `_claim_names.groups` แทนรายการกลุ่ม แอปจะ log warning และ **ล็อกอินต่อได้** แต่ role จาก `OIDC_ROLE_GROUPS` จะใช้ไม่ได้ในรอบนั้น — ทางแก้คือ assign app role โดยตรงให้ผู้ใช้ หรือลดจำนวนกลุ่ม
+
+**3) ตั้ง env แล้วรัน**
+
+```bash
+AUTH_MODE=oidc \
+AUTH_REQUIRED=1 \
+OIDC_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0 \
+OIDC_CLIENT_ID=<application-client-id> \
+OIDC_CLIENT_SECRET=<client-secret-value> \
+OIDC_ROLES_CLAIM=roles \
+PUBLIC_URL=https://boards.example.com \
+SESSION_SECRET="$(openssl rand -hex 32)" \
+node app/server.mjs
+```
+
+- `<tenant-id>` คือ **Directory (tenant) ID GUID**; อย่าใช้ `/common` หรือ `/organizations` — เซิร์ฟเวอร์จะปฏิเสธตอน start พร้อมบอกให้ใช้ tenant ID
+- `OIDC_ROLES_CLAIM=roles` ไม่ต้องใส่ก็ได้ เพราะแอป auto-default เป็น `roles` เมื่อ issuer host เป็น `login.microsoftonline.com`; แต่ใส่ให้ชัดเจนอ่านง่ายกว่า (ถ้าตั้งเอง ค่าที่ตั้งจะชนะ)
+- ถ้าใช้สิทธิ์จากกลุ่ม เพิ่ม `OIDC_ROLE_GROUPS=boards-admin=<group-object-id>`; claim ของกลุ่มค่าเริ่มต้นคือ `groups` (เปลี่ยนได้ด้วย `OIDC_GROUP_CLAIM`)
+- scope ค่าเริ่มต้นคือ `openid profile email` — **ไม่ต้องใส่ `offline_access`**
+- `PUBLIC_URL` ต้องเป็น origin ที่เบราว์เซอร์เห็นจริง และ redirect URI ใน App registration ต้องมีทั้ง `${PUBLIC_URL}/auth/callback` และ `${PUBLIC_URL}/` เป๊ะ ๆ
+
+**4) ตรวจว่าได้ผล**
+
+- เปิด `<PUBLIC_URL>` → ถูกพาไป `login.microsoftonline.com` → ล็อกอิน → กลับมาที่ `/auth/callback` → เห็นชื่อและปุ่ม “ออกจากระบบ”
+- กด logout → เบราว์เซอร์ไปที่ `end_session_endpoint` ของ Entra พร้อม `client_id` และ `post_logout_redirect_uri` แล้วกลับมาที่ `<PUBLIC_URL>/` (ถ้ามีหลายบัญชีลงชื่อไว้ Entra อาจแสดงหน้าเลือกบัญชี — ยัง logout ได้ปกติ; เราไม่ส่ง `logout_hint` เพราะ Entra ต้องการค่า `login_hint` ไม่ใช่ UPN/อีเมล)
+- ถ้าชื่อที่แสดงเป็นอีเมล: บาง guest account ไม่มี `name` claim แอปจะถอยไปใช้ `preferred_username` แล้ว `email` ตามลำดับ
+- ถ้า `roles` ว่าง: ตรวจว่า assign role ที่ **Enterprise applications** แล้ว, ยังไม่หมดอายุ secret และได้ล็อกอินใหม่หลัง assign
+- แอปใช้ `oid` เป็น id ของผู้ใช้ (stable กว่า `sub` ซึ่งเป็น pairwise กับ client นี้) และถอยไปใช้ `sub` เมื่อไม่มี `oid` — คนเดิมจึงได้ id เดิมทุกครั้งที่ล็อกอิน และห้อง/เจ้าของห้องยังผูกกับคนเดิม
+
+**5) ค่าที่ต้องตรงกัน**
 
 | ที่ | ค่า |
 |---|---|
 | redirect URI ใน client | `${PUBLIC_URL}/auth/callback` เป๊ะ ๆ (scheme/host/port ต้องตรงกับที่เบราว์เซอร์เห็น) |
 | `PUBLIC_URL` | origin ที่เบราว์เซอร์ใช้จริง เช่น `https://boards.example.com` — ใช้สร้าง redirect URI และตัดสินว่า cookie ต้อง `Secure` ไหม (https = Secure) |
-| `OIDC_ISSUER` | issuer ที่ตรงกับ `iss` ใน ID token เช่น `https://sso.example.com/realms/boards` (อย่าใส่ slash เกิน) |
-| post-logout | `${PUBLIC_URL}/` ต้องอยู่ในรายการ post logout redirect URI ของ client ไม่งั้น Keycloak จะไม่พากลับ |
+| `OIDC_ISSUER` | issuer ที่ตรงกับ `iss` ใน ID token เช่น `https://sso.example.com/realms/boards`; สำหรับ Entra ใช้ `https://login.microsoftonline.com/<tenant-id>/v2.0` (GUID ของ tenant เท่านั้น — `/common` และ `/organizations` ถูกปฏิเสธตอน start) อย่าใส่ slash เกิน |
+| post-logout | `${PUBLIC_URL}/` ต้องอยู่ใน post logout redirect URI ของ client (Keycloak) หรือลงทะเบียนเป็น redirect URI ใน App registration ของ Entra และถูกส่งเป็น `post_logout_redirect_uri` ไปที่ `end_session_endpoint` ไม่งั้นผู้ใช้จะไม่ถูกพากลับ |
 
-- **session cookie**: `boards_session` เป็น HttpOnly, SameSite=Lax, `Path=/`, อายุ `SESSION_TTL` (ค่าเริ่มต้น 8h), `Secure` เมื่อ `PUBLIC_URL` เป็น https — ข้างในมีแค่ id/name/email/roles/exp (และ id_token เมื่อยังเก็บใต้ 4KB เพื่อใช้ตอน logout) เซ็นด้วย HMAC-SHA256 จาก `SESSION_SECRET`; cookie ที่แก้ไข/หมดอายุถือเป็น anonymous
+- **session cookie**: `boards_session` เป็น HttpOnly, SameSite=Lax, `Path=/`, อายุ `SESSION_TTL` (ค่าเริ่มต้น 8h), `Secure` เมื่อ `PUBLIC_URL` เป็น https — ข้างในมีแค่ id/name/email/ชื่อ role (ไม่เกิน 8)/exp **ไม่เก็บ id_token และไม่เก็บ group ids** เซ็นด้วย HMAC-SHA256 จาก `SESSION_SECRET`; cookie ที่แก้ไข/หมดอายุถือเป็น anonymous
+- **logout ผ่าน provider**: เรียก `end_session_endpoint` ด้วย `client_id` และ `post_logout_redirect_uri` (ไม่มี id_token ใน cookie จึงไม่ใช้ `id_token_hint`; ไม่ส่ง `logout_hint` เพราะ Entra กำหนดให้ใช้ค่า `login_hint` ไม่ใช่ UPN/อีเมล — ถ้ามีหลายบัญชี Entra อาจให้เลือกบัญชี); discovery ล่มก็ยังล้าง cookie ฝั่งแอปแล้วกลับ `/`
 - **state/nonce/PKCE** เก็บใน cookie `boards_oidc_state` อายุ 10 นาที (HttpOnly, SameSite=Lax) — callback ที่ state ไม่ตรงหรือไม่มี cookie ตอบ `400`
 - **returnTo ต้องเป็น path เดียวกันเท่านั้น**: `/b/...`, `/new` ฯลฯ; ค่าที่เป็น `//evil.example`, `https://…` หรือมี `\` ถูกปฏิเสธแล้วกลับไป `/` (กัน open redirect)
 - **`SESSION_SECRET` บังคับในโหมด oidc** และต้องยาวอย่างน้อย 32 ตัวอักษร — ไม่มี/สั้นเกิน เซิร์ฟเวอร์ไม่ยอม start (เหมือน config ผิดตัวอื่น) การเปลี่ยน secret = ทุก session หลุดพร้อมกัน
 - **`AUTH_REQUIRED=1` + oidc**: หน้า `/`, `/index.html`, `/b/<id>`, `/new` ตอบ `302` ไป `/auth/login?returnTo=<path>`; `/api/*`, `/scenes/…`, `/gallery/…` และ WebSocket ยัง `401` (ไม่ redirect) เพื่อให้สคริปต์เห็นการปฏิเสธจริง — `/api/health`, `/api/me`, `/auth/*`, `/assets/*` เข้าถึงได้เสมอ
 - **โหมด `header` ยังใช้ได้เหมือนเดิม** (ไม่ต้องมี OIDC) และ `AUTH_MODE=none` คือค่าเริ่มต้นที่พฤติกรรมไม่เปลี่ยน — เลือกได้ทีละโหมดเท่านั้น
-- ข้อจำกัดที่รู้: session เก็บใน cookie จึงเรียก logout ฝั่ง provider แบบ back-channel ไม่ได้; ถ้า role เปลี่ยนที่ provider ผู้ใช้จะเห็นค่าใหม่เมื่อ session หมดอายุ (หรือ logout/login ใหม่); ยังไม่มี refresh token — session หมดอายุแล้วต้องล็อกอินใหม่
+- ข้อจำกัดที่รู้: session เก็บใน cookie จึงเรียก logout ฝั่ง provider แบบ back-channel/front-channel ไม่ได้ (ใช้ RP-initiated logout แทน); Entra รองรับเฉพาะ single tenant — `/common` และ `/organizations` ไม่รองรับ; ถ้า groups overage เกิดขึ้น role จาก `OIDC_ROLE_GROUPS` จะใช้ไม่ได้ในรอบนั้น (app role ที่ assign ตรงยังใช้ได้); ถ้า role เปลี่ยนที่ provider ผู้ใช้จะเห็นค่าใหม่เมื่อ session หมดอายุ (หรือ logout/login ใหม่); ยังไม่มี refresh token — session หมดอายุแล้วต้องล็อกอินใหม่
 
 **ใครถูกบันทึกบ้าง** (ทุกฟิลด์เป็น optional — ข้อมูลเก่าที่ไม่มีฟิลด์นี้ยังอ่าน/เขียนได้ปกติ):
 
@@ -466,15 +535,17 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 | `AUTH_HEADER_NAME` | `x-user-name` | header ของชื่อที่แสดง (รองรับไทย) |
 | `AUTH_HEADER_EMAIL` | `x-user-email` | header ของอีเมล |
 | `AUTH_HEADER_ROLES` | `x-user-roles` | header ของสิทธิ์ คั่นด้วย comma |
-| `OIDC_ISSUER` | — | issuer ของ provider เช่น `https://sso.example.com/realms/boards` — discovery อ่านจาก `<issuer>/.well-known/openid-configuration` (บังคับในโหมด `oidc`) |
+| `OIDC_ISSUER` | — | issuer ของ provider เช่น `https://sso.example.com/realms/boards`; Entra ใช้ `https://login.microsoftonline.com/<tenant-id>/v2.0` (GUID เท่านั้น) — discovery อ่านจาก `<issuer>/.well-known/openid-configuration` (บังคับในโหมด `oidc`) |
 | `OIDC_CLIENT_ID` | — | client id ที่ลงทะเบียนกับ provider (บังคับ) |
 | `OIDC_CLIENT_SECRET` | (ว่าง) | client secret ของ confidential client; ไม่ใส่ = public client (ต้องเปิด PKCE ซึ่งแอปส่ง S256 ให้ทุกครั้ง) |
 | `PUBLIC_URL` | — | origin ที่เบราว์เซอร์ใช้เปิดแอป เช่น `https://boards.example.com` — redirect URI คือ `${PUBLIC_URL}/auth/callback` และ post-logout คือ `${PUBLIC_URL}/` (บังคับ, ห้ามมี path) |
-| `OIDC_SCOPES` | `openid profile email` | scope ที่ขอ; ต้องมี `openid` |
+| `OIDC_SCOPES` | `openid profile email` | scope ที่ขอ; ต้องมี `openid`; ไม่ต้องใส่ `offline_access` (แอปไม่ใช้ refresh token) |
 | `SESSION_SECRET` | — | กุญแจ HMAC สำหรับเซ็น state/session cookie — **อย่างน้อย 32 ตัวอักษร** และต้องไม่ซ้ำกับ secret อื่น (`openssl rand -hex 32`); โหมด `oidc` ไม่มี/สั้นเกิน = ไม่ยอม start |
 | `SESSION_TTL` | `8h` | อายุ session; รับ `30m`, `8h`, `7d` หรือจำนวนวินาที (1 วินาที – 30 วัน) |
-| `OIDC_ROLES_CLAIM` | `realm_access.roles` | path ใน ID token ที่เก็บ roles (คั่นด้วยจุด) — Keycloak ใช้ค่าเริ่มต้นนี้; ถ้าใช้ `resource_access.<client>.roles` ก็ใส่ path เต็ม |
-| `OIDC_NAME_CLAIM` | `name` | path ของชื่อที่แสดง; ถ้าไม่มีจะถอยไปใช้ `preferred_username` แล้ว `email` ตามลำดับ |
+| `OIDC_ROLES_CLAIM` | `realm_access.roles` (Entra: `roles`) | path ใน ID token ที่เก็บ roles (คั่นด้วยจุด) — Keycloak ใช้ `realm_access.roles`; ถ้า issuer host เป็น `login.microsoftonline.com` และไม่ได้ตั้งค่านี้ แอปจะใช้ `roles` ให้อัตโนมัติ; ค่าที่ตั้งเองชนะเสมอ |
+| `OIDC_GROUP_CLAIM` | `groups` | path ของ claim ที่เก็บ group object IDs ใช้กับ `OIDC_ROLE_GROUPS` (Entra ส่งเป็น array ของ GUID) |
+| `OIDC_ROLE_GROUPS` | (ว่าง) | แมป role จากกลุ่ม: `role=group-object-id` คั่นหลายรายการด้วย comma เช่น `boards-admin=1111…,viewer=2222…` — group ID ตรงแบบไม่คำนึงถึงตัวพิมพ์เล็ก-ใหญ่; role ที่แมปจะถูกใส่ก่อน roles ปกติ จึงไม่ถูก roles อื่นตัดออกจากเพดาน 8 role; ถ้า token มี `_claim_names.groups` (overage) จะ log warning และข้ามการแมปกลุ่ม |
+| `OIDC_NAME_CLAIM` | `name` | path ของชื่อที่แสดง; ถ้าไม่มีจะถอยไปใช้ `preferred_username` แล้ว `email` ตามลำดับ (id ผู้ใช้ใช้ `oid` ก่อน `sub`) |
 | `ROOM_ADMIN_ROLE` | `boards-admin` | ชื่อ role ที่ถือว่าเป็นผู้ดูแลทุกห้อง (เห็น/จัดการได้หมด) — role มาจาก claim ข้างบน จึงใช้ร่วมกับ `oidc` ได้ |
 | `ALLOWED_ORIGINS` | (ว่าง) | origin อื่นที่ยิงคำขอเขียนข้อมูลเข้ามาได้ นอกเหนือจาก host ของตัวเอง (คั่นด้วย comma เช่น `https://boards.example.com`); ค่าที่ผิดรูปแบบ = ไม่ยอม start |
 
@@ -493,7 +564,7 @@ node scripts/test-history.mjs          # history 2 ชั้น: ทุก 30 �
 node scripts/test-history-restore.mjs  # กู้คืน: เขียนทับด้วย snapshot ที่เลือก, เก็บ scene เดิมก่อนเสมอ (undo ได้), 400/404, broadcast, save ที่ค้างใน debounce ถูกเขียนก่อน
 node scripts/test-board-meta.mjs       # เปลี่ยนชื่อ/คำอธิบาย + broadcast
 node scripts/test-identity.mjs         # ชั้นตัวตน: AUTH_MODE none/header, trusted proxy, AUTH_REQUIRED 401 + WS 401, /api/me, createdBy/updatedBy/by, กู้คืน, config ผิดต้องไม่ start
-node scripts/test-oidc.mjs             # OIDC กับ mock IdP ในโปรเซส: state/nonce/PKCE, ID token ผิด (ลายเซ็น/iss/aud/exp/nonce), session cookie, WS, AUTH_REQUIRED redirect, open redirect, logout, SESSION_SECRET, roles
+node scripts/test-oidc.mjs             # 27 เคสกับ mock IdP: state/nonce/PKCE, ID token ผิด (ลายเซ็น/iss/aud/exp/nonce), session cookie <4KB และไม่เก็บ id_token, WS, AUTH_REQUIRED redirect, open redirect, logout ผ่าน end_session, SESSION_SECRET, roles, Entra v2.0 (oid/roles/150 groups/overage และปฏิเสธ /common)
 node scripts/test-rooms.mjs            # ห้อง: migrate ครั้งแรก, ทุกคนในห้อง everyone, กระดาน/หมวด/พรีวิว/WS ของห้องอื่น = 404, ย้ายห้องถอดหมวด, เจ้าของคนสุดท้าย, ลบห้องไม่ว่าง 409, catalog ทีละห้องตามสิทธิ์
 node scripts/test-access.mjs           # สิทธิ์เข้าถึง: AUTH_MODE=none เท่ากับเดิม, anonymous เห็นเฉพาะห้อง everyone, ลบกระดาน/ลบหมวดเฉพาะเจ้าของห้อง (403), AUTH_REQUIRED ปิดหน้า/ไฟล์/WS (401), CSRF จาก Origin + ALLOWED_ORIGINS
 node scripts/test-board-presence.mjs   # presence, sid ซ้ำ, heartbeat, relay เฟรม pointer/เลเซอร์
