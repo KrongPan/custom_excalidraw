@@ -19,6 +19,7 @@
  */
 import { PrismaClient } from "@prisma/client";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomBytes } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -29,6 +30,15 @@ const IMPORT_MARKER = "legacy-json-v1";
 const DEFAULT_ROOM_NAME = "ทั่วไป";
 const ROOM_ID_RE = /^room_[0-9a-f]{8}$/;
 const GROUP_ID_RE = /^grp_[0-9a-f]{8}$/;
+
+/* The three statuses every room starts with. `kind` is what code can rely on
+ * after a rename; `isDefault` marks a seeded row for the UI, not a lock. */
+const DEFAULT_STATUSES = [
+  { key: "todo", name: "ToDo", color: "slate", kind: "todo" },
+  { key: "in_progress", name: "InProgress", color: "amber", kind: "in_progress" },
+  { key: "done", name: "Done", color: "teal", kind: "done" },
+];
+const STATUS_KINDS = new Set(DEFAULT_STATUSES.map((status) => status.kind));
 
 const txStore = new AsyncLocalStorage();
 
@@ -61,9 +71,11 @@ function open() {
 async function ensureSchema() {
   try {
     await prisma.$queryRawUnsafe('SELECT 1 FROM "Board" LIMIT 1');
+    // a database written before statuses existed has Board but no Status
+    await prisma.$queryRawUnsafe('SELECT 1 FROM "Status" LIMIT 1');
     return;
   } catch {
-    /* fresh database: fall through to the migration runner */
+    /* fresh or older database: fall through to the migration runner */
   }
   const here = dirname(fileURLToPath(import.meta.url));
   const cli = join(here, "node_modules", "prisma", "build", "index.js");
@@ -186,6 +198,7 @@ export async function getBoardMeta(id) {
   if (board.subtitle) meta.subtitle = board.subtitle;
   if (Array.isArray(board.tags) && board.tags.length) meta.tags = board.tags;
   if (board.roomId) meta.roomId = board.roomId;
+  if (board.statusId) meta.statusId = board.statusId;
   if (board.createdById || board.createdByName) {
     meta.createdBy = { id: board.createdById || null, name: board.createdByName || null };
   }
@@ -221,6 +234,19 @@ export async function putBoardMeta(id, meta) {
       const category = await db.category.findUnique({ where: { id: groupId } });
       if (category) await db.boardCategory.create({ data: { boardId: id, categoryId: groupId } });
     }
+    // A board always has a status when it has a room: keep the current one if
+    // it still belongs there, otherwise (new board or a room move) use ToDo.
+    const saved = await db.board.findUnique({ where: { id }, select: { roomId: true, statusId: true } });
+    if (!saved) return;
+    let nextStatus = null;
+    if (saved.roomId) {
+      if (saved.statusId) {
+        const current = await db.status.findUnique({ where: { id: saved.statusId }, select: { roomId: true } });
+        if (current && current.roomId === saved.roomId) nextStatus = saved.statusId;
+      }
+      if (!nextStatus) nextStatus = (await todoStatus(saved.roomId))?.id || null;
+    }
+    if (nextStatus !== saved.statusId) await db.board.update({ where: { id }, data: { statusId: nextStatus } });
   });
 }
 
@@ -236,6 +262,7 @@ export async function clearBoardMeta(id) {
         subtitle: null,
         tags: null,
         roomId: null,
+        statusId: null,
         createdById: null,
         createdByName: null,
         updatedById: null,
@@ -311,6 +338,215 @@ export async function putGroupStore(groups) {
   });
 }
 
+/* ----------------------------------------------------------------- statuses */
+
+const statusView = (row) => ({
+  id: row.id,
+  roomId: row.roomId,
+  name: row.name,
+  color: row.color,
+  order: row.order,
+  kind: row.kind || null,
+  isDefault: row.isDefault,
+  createdAt: row.createdAt.toISOString(),
+  updatedAt: row.updatedAt.toISOString(),
+});
+
+const STATUS_ORDER = [{ order: "asc" }, { createdAt: "asc" }, { id: "asc" }];
+
+/** Deterministic ids let the migration and the import seed the same rows. */
+function defaultStatusId(roomId, key) {
+  const match = /^room_([0-9a-f]{8})$/.exec(roomId);
+  const suffix = match ? match[1] : randomBytes(4).toString("hex");
+  return `status_${suffix}_${key}`;
+}
+
+const newStatusId = () => `status_${randomBytes(4).toString("hex")}`;
+const statusName = (value) => {
+  if (typeof value !== "string") return null;
+  const name = [...value.trim()].slice(0, 40).join("");
+  return name || null;
+};
+const statusColor = (value) => {
+  if (typeof value !== "string") return null;
+  const color = value.trim().slice(0, 20);
+  return color || null;
+};
+const statusKind = (value) => {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value !== "string" || !STATUS_KINDS.has(value)) {
+    throw new Error(`status kind must be one of ${[...STATUS_KINDS].join(", ")}`);
+  }
+  return value;
+};
+
+/**
+ * Create any missing default statuses for one room. Called when a room is
+ * created (store write or legacy import); calling it twice keeps the rows it
+ * already finds, so a rename or a deleted default is never resurrected.
+ */
+async function seedDefaultStatuses(roomId) {
+  const room = text(roomId, 200);
+  if (!room) return;
+  const db = client();
+  for (let order = 0; order < DEFAULT_STATUSES.length; order += 1) {
+    const spec = DEFAULT_STATUSES[order];
+    const id = defaultStatusId(room, spec.key);
+    if (await db.status.findUnique({ where: { id }, select: { id: true } })) continue;
+    await db.status.create({
+      data: { id, roomId: room, name: spec.name, color: spec.color, order, kind: spec.kind, isDefault: true },
+    });
+  }
+}
+
+/** The room's ToDo after a rename, else its first remaining status. */
+async function todoStatus(roomId) {
+  const rows = await client().status.findMany({ where: { roomId }, orderBy: STATUS_ORDER });
+  return rows.find((row) => row.kind === "todo") || rows.find((row) => row.name.trim().toLowerCase() === "todo") || rows[0] || null;
+}
+
+/** Every status in a room, in display order. */
+export async function listStatuses(roomId) {
+  const room = text(roomId, 200);
+  if (!room) return [];
+  const rows = await client().status.findMany({ where: { roomId: room }, orderBy: STATUS_ORDER });
+  return rows.map(statusView);
+}
+
+/** Add a status at `order` (append when omitted), renumbering the list. */
+export async function createStatus(roomId, input = {}) {
+  const room = text(roomId, 200);
+  if (!room) throw new Error("roomId is required");
+  const name = statusName(input?.name);
+  if (!name) throw new Error("status name is required");
+  const color = statusColor(input?.color) || "slate";
+  const kind = statusKind(input?.kind);
+  const wantedOrder = input?.order;
+  return transaction(async () => {
+    const db = client();
+    if (!(await db.room.findUnique({ where: { id: room }, select: { id: true } }))) {
+      throw new Error(`unknown room ${room}`);
+    }
+    const siblings = await db.status.findMany({ where: { roomId: room }, orderBy: STATUS_ORDER });
+    let position = siblings.length;
+    if (wantedOrder !== undefined && wantedOrder !== null) {
+      if (!Number.isInteger(wantedOrder) || wantedOrder < 0) throw new Error("status order must be a whole number");
+      position = Math.min(wantedOrder, siblings.length);
+    }
+    let id;
+    do {
+      id = newStatusId();
+    } while (await db.status.findUnique({ where: { id }, select: { id: true } }));
+    await db.status.create({
+      data: { id, roomId: room, name, color, order: position, kind, isDefault: false },
+    });
+    const ordered = [...siblings, { id }];
+    ordered.splice(position, 0, ordered.pop());
+    for (let at = 0; at < ordered.length; at += 1) {
+      await db.status.update({ where: { id: ordered[at].id }, data: { order: at } });
+    }
+    return statusView(await db.status.findUnique({ where: { id } }));
+  });
+}
+
+/** Rename, recolour, retag or move one status; `order` renumbers the list. */
+export async function updateStatus(roomId, id, patch = {}) {
+  const room = text(roomId, 200);
+  const statusId = text(id, 200);
+  if (!room || !statusId) throw new Error("roomId and status id are required");
+  return transaction(async () => {
+    const db = client();
+    const row = await db.status.findFirst({ where: { id: statusId, roomId: room } });
+    if (!row) throw new Error(`unknown status ${statusId}`);
+    const data = {};
+    if (Object.hasOwn(patch, "name")) {
+      const name = statusName(patch.name);
+      if (!name) throw new Error("status name is required");
+      data.name = name;
+    }
+    if (Object.hasOwn(patch, "color")) {
+      const color = statusColor(patch.color);
+      if (!color) throw new Error("status color is required");
+      data.color = color;
+    }
+    if (Object.hasOwn(patch, "kind")) data.kind = statusKind(patch.kind);
+    const moving = Object.hasOwn(patch, "order");
+    if (moving) {
+      if (!Number.isInteger(patch.order) || patch.order < 0) throw new Error("status order must be a whole number");
+      const siblings = (await db.status.findMany({ where: { roomId: room }, orderBy: STATUS_ORDER })).filter(
+        (entry) => entry.id !== statusId,
+      );
+      const position = Math.min(patch.order, siblings.length);
+      const ordered = [...siblings];
+      ordered.splice(position, 0, row);
+      for (let at = 0; at < ordered.length; at += 1) {
+        await db.status.update({
+          where: { id: ordered[at].id },
+          data: { ...(ordered[at].id === statusId ? data : {}), order: at },
+        });
+      }
+    } else if (Object.keys(data).length) {
+      await db.status.update({ where: { id: statusId }, data });
+    }
+    return statusView(await db.status.findUnique({ where: { id: statusId } }));
+  });
+}
+
+/**
+ * Remove a status. Every board in it moves to the room's ToDo in the same
+ * transaction; when the ToDo itself is removed, the first remaining status is
+ * the fallback (and a room with no status left leaves its boards unset).
+ */
+export async function deleteStatus(roomId, id) {
+  const room = text(roomId, 200);
+  const statusId = text(id, 200);
+  if (!room || !statusId) throw new Error("roomId and status id are required");
+  return transaction(async () => {
+    const db = client();
+    const row = await db.status.findFirst({ where: { id: statusId, roomId: room } });
+    if (!row) throw new Error(`unknown status ${statusId}`);
+    const remaining = await db.status.findMany({
+      where: { roomId: room, id: { not: statusId } },
+      orderBy: STATUS_ORDER,
+    });
+    const fallback =
+      remaining.find((entry) => entry.kind === "todo") ||
+      remaining.find((entry) => entry.name.trim().toLowerCase() === "todo") ||
+      remaining[0] ||
+      null;
+    const moved = await db.board.updateMany({
+      where: { statusId },
+      data: { statusId: fallback?.id ?? null },
+    });
+    await db.status.delete({ where: { id: statusId } });
+    for (let at = 0; at < remaining.length; at += 1) {
+      await db.status.update({ where: { id: remaining[at].id }, data: { order: at } });
+    }
+    return { status: statusView(row), fallbackStatusId: fallback?.id ?? null, movedBoards: moved.count };
+  });
+}
+
+/** Put one board in a status (null clears it). The status must be in its room. */
+export async function setBoardStatus(boardId, statusId) {
+  const id = text(boardId, 200);
+  if (!id) throw new Error("board id is required");
+  return transaction(async () => {
+    const db = client();
+    const board = await db.board.findUnique({ where: { id } });
+    if (!board) throw new Error(`unknown board ${id}`);
+    if (statusId === null || statusId === undefined || statusId === "") {
+      await db.board.update({ where: { id }, data: { statusId: null } });
+      return null;
+    }
+    const wanted = text(statusId, 200);
+    const status = await db.status.findUnique({ where: { id: wanted } });
+    if (!status) throw new Error(`unknown status ${wanted}`);
+    if (!board.roomId || status.roomId !== board.roomId) throw new Error("status belongs to another room");
+    await db.board.update({ where: { id }, data: { statusId: wanted } });
+    return statusView(status);
+  });
+}
+
 /* ------------------------------------------------------------------- rooms */
 
 const memberView = (row) => ({
@@ -349,6 +585,7 @@ export async function putRoomStore(rooms) {
   return transaction(async () => {
     const db = client();
     const ids = rooms.map((room) => room.id);
+    const existing = new Set((await db.room.findMany({ select: { id: true } })).map((row) => row.id));
     if (ids.length) {
       await db.roomMember.deleteMany({ where: { roomId: { notIn: ids } } });
       await db.room.deleteMany({ where: { id: { notIn: ids } } });
@@ -356,6 +593,13 @@ export async function putRoomStore(rooms) {
       await db.roomMember.deleteMany({});
       await db.room.deleteMany({});
     }
+    // statuses belong to a room; a removed room leaves no column behind, and a
+    // board that named it loses the status with the room
+    await db.status.deleteMany({ where: ids.length ? { roomId: { notIn: ids } } : {} });
+    await db.board.updateMany({
+      where: ids.length ? { roomId: { notIn: ids } } : {},
+      data: { statusId: null },
+    });
     if (!ids.length) return;
     await db.roomMember.deleteMany({ where: { roomId: { in: ids } } });
     for (const room of rooms) {
@@ -373,6 +617,7 @@ export async function putRoomStore(rooms) {
         create: { id: room.id, ...row, createdAt, updatedAt },
         update: { ...row, updatedAt },
       });
+      if (!existing.has(room.id)) await seedDefaultStatuses(room.id);
       const members = Array.isArray(room.members) ? room.members : [];
       // one row per user: the API never returns a duplicate, so a caller that
       // sends one twice still gets one row (createMany's skipDuplicates is not
@@ -600,6 +845,7 @@ export async function importLegacy(dataDir) {
 
     for (const room of roomList) {
       await db.room.create({ data: roomRow(room) });
+      await seedDefaultStatuses(room.id);
       const members = Array.isArray(room.members) ? room.members : [];
       for (const member of members) {
         if (!member?.userId) continue;
@@ -668,6 +914,7 @@ export async function importLegacy(dataDir) {
         updatedAt: now,
       };
       await db.room.create({ data: roomRow(room) });
+      await seedDefaultStatuses(room.id);
       await db.board.updateMany({ data: { roomId: room.id } });
       await db.category.updateMany({ data: { roomId: room.id } });
     } else if (rooms.length) {
@@ -675,6 +922,16 @@ export async function importLegacy(dataDir) {
       await db.board.updateMany({ where: { OR: [{ roomId: null }, { roomId: "" }] }, data: { roomId: home.id } });
     }
     await scopeCategories();
+    const importedRooms = await db.room.findMany({ select: { id: true } });
+    for (const room of importedRooms) await seedDefaultStatuses(room.id);
+    const todos = new Map();
+    for (const status of await db.status.findMany({ where: { kind: "todo" }, orderBy: STATUS_ORDER })) {
+      if (!todos.has(status.roomId)) todos.set(status.roomId, status.id);
+    }
+    for (const board of await db.board.findMany({ where: { statusId: null }, select: { id: true, roomId: true } })) {
+      const statusId = board.roomId ? todos.get(board.roomId) : null;
+      if (statusId) await db.board.update({ where: { id: board.id }, data: { statusId } });
+    }
     await db.importMarker.create({ data: { id: IMPORT_MARKER } });
     return true;
   });

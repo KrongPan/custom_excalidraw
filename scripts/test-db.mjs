@@ -9,8 +9,10 @@
  *   - init() creates the schema in a fresh DATA_DIR and is safe to call twice;
  *   - the legacy import runs exactly once, keeps the JSON bytes untouched, and
  *     survives a second boot without duplicating a row;
- *   - a board's metadata round-trips (title, tags, room, category, actors) and
- *     clearing it keeps the row for history;
+ *   - a board's metadata round-trips (title, tags, room, category, actors, status)
+ *     and clearing it keeps the row for history;
+ *   - every room owns three default statuses, a board starts in ToDo, and status
+ *     CRUD reorders while deleting a status moves its boards in the same transaction;
  *   - a transaction commits or rolls back as a unit, and nested calls join it;
  *   - concurrent writers on WAL do not lose an update.
  *
@@ -46,6 +48,16 @@ test.after(async () => {
 });
 
 const scene = (name) => `${JSON.stringify({ type: "excalidraw", version: 2, elements: [], appState: { name }, files: {} })}\n`;
+
+const room = (id, name = "ทั่วไป") => ({
+  id,
+  name,
+  color: "violet",
+  everyone: true,
+  members: [],
+  createdAt: new Date(),
+  updatedAt: new Date(),
+});
 
 async function legacyFixture(dir) {
   const now = "2026-01-01T00:00:00.000Z";
@@ -114,6 +126,13 @@ test("the legacy import runs once and leaves the JSON untouched", async () => {
   assert.equal(meta.roomId, "room_aaaaaaaa");
   assert.equal(meta.groupId, "grp_11112222");
   assert.deepEqual(meta.createdBy, { id: "u-1", name: "หนึ่ง" });
+  const statuses = await store.listStatuses("room_aaaaaaaa");
+  assert.deepEqual(statuses.map((status) => status.name), ["ToDo", "InProgress", "Done"]);
+  assert.deepEqual(statuses.map((status) => status.order), [0, 1, 2]);
+  assert.ok(statuses.every((status) => status.isDefault));
+  const todo = statuses.find((status) => status.kind === "todo");
+  assert.equal((await store.getBoardMeta("board-a")).statusId, todo.id, "the imported board starts in ToDo");
+  assert.equal((await store.getBoardMeta("board-b")).statusId, todo.id, "a board without meta.json does too");
   const history = await store.getHistoryIndex("board-a");
   assert.deepEqual(Object.keys(history), ["2026-01-01T00-00-00-000Z.json.gz"]);
 
@@ -200,6 +219,102 @@ test("concurrent writers keep every row", async () => {
   const ids = (await store.listBoardIdsFromDb()).sort();
   assert.deepEqual(ids, Array.from({ length: 12 }, (_, i) => `board-${i}`).sort());
   for (const i of [0, 5, 11]) assert.equal((await store.getBoardMeta(`board-${i}`)).title, `title ${i}`);
+});
+
+test("each room starts with its own ToDo / InProgress / Done", async () => {
+  const dir = await freshDir();
+  await boot(dir);
+  await store.putRoomStore([room("room_aaaaaaaa"), room("room_bbbbbbbb", "ห้องบี")]);
+
+  const first = await store.listStatuses("room_aaaaaaaa");
+  assert.deepEqual(first.map((status) => status.name), ["ToDo", "InProgress", "Done"]);
+  assert.deepEqual(first.map((status) => status.kind), ["todo", "in_progress", "done"]);
+  assert.deepEqual(first.map((status) => status.order), [0, 1, 2]);
+  assert.deepEqual(first.map((status) => status.color), ["slate", "amber", "teal"]);
+  assert.ok(first.every((status) => status.isDefault && status.roomId === "room_aaaaaaaa"));
+
+  const second = await store.listStatuses("room_bbbbbbbb");
+  assert.deepEqual(second.map((status) => status.name), ["ToDo", "InProgress", "Done"]);
+  assert.notEqual(first[0].id, second[0].id, "rooms do not share status rows");
+
+  await store.putBoardMeta("board-a", { title: "ก", roomId: "room_aaaaaaaa" });
+  const meta = await store.getBoardMeta("board-a");
+  assert.equal(meta.statusId, first.find((status) => status.kind === "todo").id, "a new board starts in ToDo");
+
+  // a room move re-files the board under the new room's ToDo
+  await store.setBoardStatus("board-a", first[2].id);
+  await store.putBoardMeta("board-a", { title: "ก", roomId: "room_bbbbbbbb" });
+  assert.equal((await store.getBoardMeta("board-a")).statusId, second[0].id);
+
+  // editing a room does not seed a second set
+  await store.putRoomStore([{ ...room("room_aaaaaaaa"), name: "ใหม่" }, room("room_bbbbbbbb", "ห้องบี")]);
+  assert.equal((await store.listStatuses("room_aaaaaaaa")).length, 3);
+});
+
+test("status CRUD reorders, and deleting a status moves its boards", async () => {
+  const dir = await freshDir();
+  await boot(dir);
+  await store.putRoomStore([room("room_aaaaaaaa"), room("room_bbbbbbbb", "ห้องบี")]);
+  const [todo, inProgress] = await store.listStatuses("room_aaaaaaaa");
+
+  const review = await store.createStatus("room_aaaaaaaa", { name: "Review", color: "rose", order: 1 });
+  assert.deepEqual(
+    (await store.listStatuses("room_aaaaaaaa")).map((status) => status.name),
+    ["ToDo", "Review", "InProgress", "Done"],
+  );
+  assert.deepEqual(
+    (await store.listStatuses("room_aaaaaaaa")).map((status) => status.order),
+    [0, 1, 2, 3],
+  );
+  assert.equal(review.isDefault, false);
+
+  const renamed = await store.updateStatus("room_aaaaaaaa", review.id, { name: "QA", color: "violet", order: 3 });
+  assert.equal(renamed.name, "QA");
+  assert.equal(renamed.color, "violet");
+  assert.deepEqual(
+    (await store.listStatuses("room_aaaaaaaa")).map((status) => status.name),
+    ["ToDo", "InProgress", "Done", "QA"],
+  );
+  assert.deepEqual(
+    (await store.listStatuses("room_aaaaaaaa")).map((status) => status.order),
+    [0, 1, 2, 3],
+  );
+
+  await store.putBoardMeta("board-a", { title: "ก", roomId: "room_aaaaaaaa" });
+  assert.equal((await store.getBoardMeta("board-a")).statusId, todo.id);
+  await store.setBoardStatus("board-a", renamed.id);
+  assert.equal((await store.getBoardMeta("board-a")).statusId, renamed.id);
+  // editing metadata without naming a status keeps the board where it is
+  await store.putBoardMeta("board-a", { title: "ก", roomId: "room_aaaaaaaa" });
+  assert.equal((await store.getBoardMeta("board-a")).statusId, renamed.id);
+
+  await store.putBoardMeta("board-b", { title: "ข", roomId: "room_bbbbbbbb" });
+  await assert.rejects(
+    store.setBoardStatus("board-b", renamed.id),
+    /another room/,
+    "a board cannot take a status from another room",
+  );
+
+  const deleted = await store.deleteStatus("room_aaaaaaaa", renamed.id);
+  assert.equal(deleted.fallbackStatusId, todo.id);
+  assert.equal(deleted.movedBoards, 1);
+  assert.equal((await store.getBoardMeta("board-a")).statusId, todo.id, "the board falls back in the same commit");
+
+  // deleting the ToDo itself uses the first status left, never a dangling id
+  const withoutTodo = await store.deleteStatus("room_aaaaaaaa", todo.id);
+  assert.equal(withoutTodo.fallbackStatusId, inProgress.id);
+  assert.equal((await store.getBoardMeta("board-a")).statusId, inProgress.id);
+  assert.deepEqual(
+    (await store.listStatuses("room_aaaaaaaa")).map((status) => status.name),
+    ["InProgress", "Done"],
+  );
+
+  await assert.rejects(store.createStatus("room_aaaaaaaa", { name: "  " }), /name is required/);
+
+  // removing a room removes its statuses and clears the boards that pointed at them
+  await store.putRoomStore([room("room_bbbbbbbb", "ห้องบี")]);
+  assert.deepEqual(await store.listStatuses("room_aaaaaaaa"), []);
+  assert.equal((await store.getBoardMeta("board-a")).statusId, undefined);
 });
 
 test("DATABASE_URL wins over DATA_DIR", async () => {

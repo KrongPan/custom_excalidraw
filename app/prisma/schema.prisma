@@ -17,19 +17,19 @@ datasource db {
 /// A person the app has actually seen through identity. Members can be listed
 /// before they ever sign in, so memberships store the id as a plain string.
 model User {
-  id         String   @id
-  name       String?
+  id          String   @id
+  name        String?
   firstSeenAt DateTime @default(now())
-  lastSeenAt DateTime @default(now())
+  lastSeenAt  DateTime @default(now())
 }
 
 model Room {
-  id        String       @id
+  id        String   @id
   name      String
   color     String
-  everyone  Boolean      @default(false)
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
+  everyone  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
   createdBy String?
   updatedBy String?
 
@@ -66,22 +66,45 @@ model Category {
 /// room that was removed and then reads as an admin-only orphan, exactly as the
 /// file sidecar did. Scenes are files; this row is only what used to be meta.json.
 model Board {
-  id          String    @id
-  title       String?
-  subtitle    String?
-  tags        Json?
-  roomId      String?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-  createdById String?
+  id            String    @id
+  title         String?
+  subtitle      String?
+  tags          Json?
+  roomId        String?
+  /// The board's column. Null only while a board has no room (or before the
+  /// import fills it in); a room move re-files it under the new room's ToDo.
+  statusId      String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  createdById   String?
   createdByName String?
-  updatedById String?
+  updatedById   String?
   updatedByName String?
   /// The editor's typed name (x-boards-name) is a soft actor, not an identity.
-  updatedBySoft Boolean @default(false)
-  deletedAt   DateTime?
+  updatedBySoft Boolean   @default(false)
+  deletedAt     DateTime?
 
   @@index([roomId])
+  @@index([statusId])
+}
+
+/// A column in a room's board workflow. Each room owns its list, seeded with
+/// ToDo / InProgress / Done; a room may add, rename, recolour, reorder or delete
+/// statuses later. `kind` marks the three seeded semantics (todo, in_progress,
+/// done) so code can find the room's ToDo after a rename; a later custom status
+/// has no kind. `isDefault` says the row was seeded, not that it cannot change.
+model Status {
+  id        String   @id
+  roomId    String
+  name      String
+  color     String
+  order     Int
+  kind      String?
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([roomId, order])
 }
 
 /// Board ↔ category join table. Today's UI keeps one category per board, but the
@@ -99,11 +122,11 @@ model BoardCategory {
 /// The snapshot annotations that used to be history/index.json. Files stay on
 /// disk; this table only names the actor and the time for each .gz.
 model HistoryNote {
-  boardId  String
-  name     String
-  actorId  String?
+  boardId   String
+  name      String
+  actorId   String?
   actorName String?
-  savedAt  DateTime
+  savedAt   DateTime
 
   @@id([boardId, name])
 }
