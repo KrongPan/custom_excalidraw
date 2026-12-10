@@ -2421,7 +2421,7 @@ async function openEditor(boardId = BOARD) {
     })()`);
     check("catalog search finds the renamed board", search.visible === 1 && search.slugs[0] === BOARD, JSON.stringify(search));
 
-    /* one board, several หมวดหมู่: it becomes a card in every section */
+    /* one board, several กลุ่ม: it becomes a card in every section */
     await cdp.click("#q");
     // React keeps its own value tracker, so a bare el.value = "" is ignored and
     // the search would keep filtering everything below (sections look ungrouped)
@@ -2534,7 +2534,7 @@ async function openEditor(boardId = BOARD) {
         menu.radios.some((row) => row.id === "" && !row.checked),
       JSON.stringify(menu),
     );
-    check("the menu offers a way to create another หมวด", menu.create === true, JSON.stringify(menu));
+    check("the menu offers a way to create another กลุ่ม", menu.create === true, JSON.stringify(menu));
 
     /* choosing another row replaces the membership in one PATCH and closes it */
     await cdp.evaluate(`(() => {
@@ -2560,7 +2560,7 @@ async function openEditor(boardId = BOARD) {
     const menuAfter = await cdp.evaluate(`document.querySelector('.card[data-slug="${BOARD}"] .group-menu').hidden`);
     check("the popover closes once the choice is saved", menuAfter === true, String(menuAfter));
 
-    /* ไม่มีหมวด is a row like any other: it sends groupId: null */
+    /* ไม่มีกลุ่ม is a row like any other: it sends groupId: null */
     await cdp.click(`.card[data-slug="${BOARD}"] .card-group`);
     await cdp.waitFor(
       `!document.querySelector('.card[data-slug="${BOARD}"] .group-menu').hidden`,
@@ -2575,12 +2575,12 @@ async function openEditor(boardId = BOARD) {
     );
     const afterClear = await untilMeta((body) => body.groupId === null, "the group cleared");
     check(
-      "ไม่มีหมวด clears the membership for good",
+      "ไม่มีกลุ่ม clears the membership for good",
       JSON.stringify(afterClear.groupIds) === JSON.stringify([]),
       JSON.stringify(afterClear),
     );
     const noneLabel = await cdp.evaluate(`document.querySelector('.board-section[data-group="__none__"] .card[data-slug="${BOARD}"] .card-group .lbl').textContent.trim()`);
-    check("the ungrouped card reads ไม่มีหมวด", noneLabel === "ไม่มีหมวด", noneLabel);
+    check("the ungrouped card reads ไม่มีกลุ่ม", noneLabel === "ไม่มีกลุ่ม", noneLabel);
     await dropGroups();
 
     await cdp.viewport(393, 852, true);
