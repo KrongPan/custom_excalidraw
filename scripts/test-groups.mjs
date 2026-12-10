@@ -347,7 +347,7 @@ test("groups API", async (t) => {
 /* ------------------------------------------------------------ single group */
 
 /*
- * One board, one หมวดหมู่. Every check below drives the real HTTP API; the
+ * One board, one กลุ่ม. Every check below drives the real HTTP API; the
  * sidecar and the list endpoint are re-read each time so a shape change cannot
  * hide behind a cached response.
  */
@@ -479,7 +479,7 @@ test("a board lives in one group", async (t) => {
     assert.deepEqual(await savedMeta(ids.one), { groupId: ids.b, roomId: defaultRoom });
   });
 
-  await t.test("deleting a group moves its boards to ไม่มีหมวดหมู่", async () => {
+  await t.test("deleting a group moves its boards to ไม่มีกลุ่ม", async () => {
     assert.equal((await patchMeta(ids.one, { groupId: ids.b })).status, 200);
     assert.equal((await patchMeta(ids.two, { groupId: ids.b })).status, 200);
 

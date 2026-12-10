@@ -471,7 +471,7 @@ async function main() {
         subtitle: scene.meta.subtitle || "",
         tags: scene.meta.tags || [],
         // meta.json may remember the board's one group; the API is
-        // authoritative, this only avoids a flash of "ไม่มีหมวดหมู่" on first paint
+        // authoritative, this only avoids a flash of "ไม่มีกลุ่ม" on first paint
         groupId,
         // []/[id] so a card written by an older page still reads a membership
         groupIds: groupId ? [groupId] : [],

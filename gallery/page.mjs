@@ -223,7 +223,7 @@ ${roomRows}
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="move-title" tabindex="-1">
     <h2 id="move-title">ย้ายกระดานไปห้องอื่น?</h2>
     <p id="move-detail"></p>
-    <p class="modal-hint">หมวดของกระดานนี้จะถูกล้าง เพราะหมวดเป็นของห้องเดิม</p>
+    <p class="modal-hint">กลุ่มของกระดานนี้จะถูกล้าง เพราะกลุ่มเป็นของห้องเดิม</p>
     <p class="modal-note" id="move-note" hidden></p>
     <div class="modal-actions">
       <button class="ghost" type="button" id="move-cancel">ยกเลิก</button>
@@ -281,9 +281,9 @@ ${roomRows}
             <div class="group-pick" hidden>
               <button type="button" class="card-group" data-slug="${escapeHtml(
                 entry.slug,
-              )}" aria-haspopup="true" aria-expanded="false" aria-label="หมวดของ ${escapeHtml(
+              )}" aria-haspopup="true" aria-expanded="false" aria-label="กลุ่มของ ${escapeHtml(
                 entry.title,
-              )}"><span class="lbl">ไม่มีหมวด</span><span class="chev">${ICON_CHEVRON}</span></button>
+              )}"><span class="lbl">ไม่มีกลุ่ม</span><span class="chev">${ICON_CHEVRON}</span></button>
               <div class="group-menu" hidden></div>
             </div>
             <div class="room-pick"${showRooms && roomList.length > 1 ? "" : " hidden"}>
@@ -510,7 +510,7 @@ try {
   a.auth-link:hover { background: var(--surface-hover); border-color: var(--line-strong); color: var(--accent-text); }
   /* the main column carries the gutter: the sidebar sits flush to the viewport
      edge, the boards start where its border ends */
-  #boards { padding: 18px 22px 0; }
+  #boards { padding: 18px var(--gutter) 0; }
   .grid {
     display: grid; gap: 15px;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -558,7 +558,7 @@ try {
   .sect-head h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: .1px; }
   .sect-count { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
   .sect-head h2 + .sect-count { margin-right: 2px; }
-  /* หมวดหุบ/กางได้: ลูกศรหมุน 90° แล้วกริดของหมวดนั้นซ่อน แต่หัวข้อยังอยู่ */
+  /* กลุ่มหุบ/กางได้: ลูกศรหมุน 90° แล้วกริดของกลุ่มนั้นซ่อน แต่หัวข้อยังอยู่ */
   .sect-toggle {
     display: inline-flex; align-items: center; justify-content: center;
     width: 21px; height: 21px; padding: 0; margin-left: -3px; border-radius: 6px;
@@ -569,7 +569,7 @@ try {
   .sect-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .board-section[data-collapsed="1"] .sect-toggle { transform: rotate(-90deg); }
   .board-section[data-collapsed="1"] .grid { display: none; }
-  /* การค้นหาต้องโชว์ของที่เจอเสมอ แม้หมวดนั้นจะถูกหุบไว้ */
+  /* การค้นหาต้องโชว์ของที่เจอเสมอ แม้กลุ่มนั้นจะถูกหุบไว้ */
   #sections.searching .board-section[data-collapsed="1"] .grid { display: grid; }
   .sect-btn {
     font: inherit; font-size: 11px; padding: 3px 8px; cursor: pointer; border-radius: var(--radius);
@@ -578,7 +578,7 @@ try {
   .sect-btn:hover { color: var(--ink); border-color: var(--line-strong); background: var(--surface-hover); }
   .sect-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .sect-btn.danger:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-bg-hover); }
-  /* หมวดของกระดาน: a compact single-choice list. The trigger keeps the old
+  /* กลุ่มของกระดาน: a compact single-choice list. The trigger keeps the old
      .card-group class so existing selectors/CSS still find it; the menu sits in
      the card's flow, so on a 393px screen it can never poke out sideways or be
      clipped by the rounded card. */
@@ -627,7 +627,9 @@ try {
   /* the room rail beside the boards: one link per room, the active one filled
      with the accent wash; on a phone the same rail slides in as a drawer */
   .shell { display: flex; align-items: stretch; min-height: 100vh; }
-  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  /* the column gutter: the board grid and the footer both read it, so the
+     timestamp starts on the same line as the first card at every width */
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; --gutter: 22px; }
   .side {
     flex: none; width: 240px; padding: 14px 12px 18px;
     position: sticky; top: 0; align-self: flex-start;
@@ -778,6 +780,11 @@ try {
     display: flex; flex-direction: column; overflow: hidden;
     background: var(--surface);
     border: 1px solid var(--line); border-radius: var(--radius-card);
+    /* A card is always its own stacking context. The bento preview is a
+       negative-z child painted above the card's surface; without this, that
+       only happened during :hover, when transform created a stacking context,
+       so the picture looked hover-revealed and stayed hidden on touch. */
+    isolation: isolate;
     transition: border-color .14s ease, transform .14s ease;
   }
   /* .card sets display:flex, which would otherwise override the hidden attribute
@@ -898,7 +905,7 @@ try {
      flip is delayed to the end of the close (see below) so the fade is seen */
   html[data-bar="folded"] #groupbar,
   header[data-bar="folded"] #groupbar { opacity: 0; visibility: hidden; }
-  /* ยังไม่มีหมวด: the bar holds the only way to create the first group, so a
+  /* ยังไม่มีกลุ่ม: the bar holds the only way to create the first group, so a
      saved fold must not hide it. The preference stays untouched and folds the
      bar again as soon as the first group exists. */
   html[data-bar-empty="1"] .group-wrap,
@@ -1121,7 +1128,8 @@ try {
     /* the field keeps its own fill, so a card scrolling underneath the bar can
        never read through the search box */
     input[type="search"] { background: var(--surface); }
-    #boards { padding: 14px 14px 0; }
+    .main { --gutter: 14px; }
+    #boards { padding: 14px var(--gutter) 0; }
     #groupbar {
       max-width: none; margin: 0 0 18px; padding: 8px 14px;
       border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
@@ -1266,7 +1274,7 @@ try {
   }
   .holdbtn .lbl { position: relative; }
   .holdbtn:disabled { cursor: default; }
-  footer { margin: 26px 0 0; color: var(--muted); font-size: 11px; }
+  footer { margin: 26px 0 0; padding: 0 var(--gutter); color: var(--muted); font-size: 11px; }
   .empty { margin: 38px 0; color: var(--muted); font-size: 13px; }
   /* shown only when the catalogue and the server disagree: the static cards
      stay put and this banner explains why they may be stale */
@@ -1360,7 +1368,7 @@ ${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
     <span class="count" id="count">${entries.length} กระดาน</span>
     <span class="grow"></span>
     <input type="search" id="q" placeholder="ค้นหากระดาน…" aria-label="ค้นหากระดาน" autocomplete="off" spellcheck="false">
-    <button type="button" id="bar-toggle" class="bar-toggle" aria-expanded="true" aria-controls="groupbar" title="ย่อหมวดหมู่" aria-label="ย่อหมวดหมู่"${hasGroupHints ? "" : " hidden"}><span class="chev">${ICON_CHEVRON}</span></button>
+    <button type="button" id="bar-toggle" class="bar-toggle" aria-expanded="true" aria-controls="groupbar" title="ย่อกลุ่ม" aria-label="ย่อกลุ่ม"${hasGroupHints ? "" : " hidden"}><span class="chev">${ICON_CHEVRON}</span></button>
     <span id="bar-summary" class="bar-summary" hidden aria-live="polite"><span class="txt"></span></span>
     <div class="bar-actions">
       <div id="view-switch" class="view-switch" role="radiogroup" aria-label="รูปแบบการแสดงผล">
@@ -1375,8 +1383,8 @@ ${authBlock}    </div>
   <div id="groupwrap" class="group-wrap">
     <div class="group-clip">
       <div id="groupbar" hidden>
-        <div id="group-chips" role="group" aria-label="กรองตามหมวดหมู่"></div>
-        <button id="group-new" type="button">+ หมวดใหม่</button>
+        <div id="group-chips" role="group" aria-label="กรองตามกลุ่ม"></div>
+        <button id="group-new" type="button">+ กลุ่มใหม่</button>
       </div>
     </div>
   </div>
@@ -1430,14 +1438,14 @@ ${cards}
 </div>
 <div class="modal" id="group-modal" hidden>
   <form class="modal-card" id="group-form" role="dialog" aria-modal="true" aria-labelledby="group-modal-title" novalidate tabindex="-1">
-    <h2 id="group-modal-title">หมวดใหม่</h2>
-    <p id="group-modal-sub">ตั้งชื่อหมวดเพื่อจัดกลุ่มกระดานในหน้ารวมนี้</p>
+    <h2 id="group-modal-title">กลุ่มใหม่</h2>
+    <p id="group-modal-sub">ตั้งชื่อกลุ่มเพื่อจัดกระดานในหน้ารวมนี้</p>
     <label class="field" for="group-name">
-      <span>ชื่อหมวด</span>
+      <span>ชื่อกลุ่ม</span>
       <input id="group-name" maxlength="60" autocomplete="off" spellcheck="false" required>
     </label>
     <fieldset class="colors" id="group-colors">
-      <legend>สีของหมวด</legend>
+      <legend>สีของกลุ่ม</legend>
       <label class="swatch" title="ม่วง" style="--sw: var(--g-violet)"><input type="radio" name="group-color" value="violet" aria-label="ม่วง" checked><span></span></label>
       <label class="swatch" title="น้ำเงิน" style="--sw: var(--g-blue)"><input type="radio" name="group-color" value="blue" aria-label="น้ำเงิน"><span></span></label>
       <label class="swatch" title="เขียวน้ำทะเล" style="--sw: var(--g-teal)"><input type="radio" name="group-color" value="teal" aria-label="เขียวน้ำทะเล"><span></span></label>
@@ -1448,17 +1456,17 @@ ${cards}
     <p class="modal-note" id="group-note" hidden></p>
     <div class="modal-actions">
       <button class="ghost" type="button" id="group-cancel">ยกเลิก</button>
-      <button class="primary" type="submit" id="group-save">บันทึกหมวด</button>
+      <button class="primary" type="submit" id="group-save">บันทึกกลุ่ม</button>
     </div>
   </form>
 </div>
 <div class="modal" id="group-del-modal" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="group-del-title" tabindex="-1">
-    <h2 id="group-del-title">ลบหมวดนี้?</h2>
+    <h2 id="group-del-title">ลบกลุ่มนี้?</h2>
     <p id="group-del-detail"></p>
     <div class="modal-actions">
       <button class="ghost" type="button" id="group-del-cancel">ยกเลิก</button>
-      <button class="dangerbtn" type="button" id="group-del-confirm">ลบหมวด</button>
+      <button class="dangerbtn" type="button" id="group-del-confirm">ลบกลุ่ม</button>
     </div>
   </div>
 </div>
@@ -1489,13 +1497,13 @@ ${roomModals}
   const bannerText = banner.querySelector(".banner-text");
   const NO_BOARDS_TEXT = "ยังไม่มีกระดานในเซิร์ฟเวอร์นี้ — กด “+ กระดานใหม่” เพื่อเริ่ม";
   const NO_MATCH_TEXT = "ไม่พบกระดานที่ตรงกับชื่อนี้";
-  const NO_GROUP_TEXT = "ไม่มีกระดานในหมวดนี้ — เลือก “ทั้งหมด” หรือย้ายกระดานเข้าหมวดนี้";
+  const NO_GROUP_TEXT = "ไม่มีกระดานในกลุ่มนี้ — เลือก “ทั้งหมด” หรือย้ายกระดานเข้ากลุ่มนี้";
   // the page shows one room, so "empty" is empty here, not empty everywhere
   const ROOM_EMPTY_TEXT = "ห้องนี้ยังไม่มีกระดาน — กด “+ กระดานใหม่” เพื่อเริ่ม";
   const SERVER_DOWN_TEXT =
     "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — รายการที่เห็นคือชุดที่สร้างไว้ตอน build จึงอาจไม่ใช่ข้อมูลล่าสุด";
   const STALE_LIST_TEXT = "เซิร์ฟเวอร์ไม่ได้ส่งรายการกระดานมา — ยังแสดงชุดที่สร้างไว้แทน";
-  const GROUPS_DOWN_TEXT = "โหลดรายการหมวดไม่สำเร็จ — แสดงกระดานทั้งหมดโดยไม่แบ่งหมวด";
+  const GROUPS_DOWN_TEXT = "โหลดรายการกลุ่มไม่สำเร็จ — แสดงกระดานทั้งหมดโดยไม่แบ่งกลุ่ม";
 
   function showBanner(text) {
     bannerText.textContent = text;
@@ -1546,10 +1554,10 @@ ${roomModals}
     return thaiDay(ms) + " " + new Date(ms).getFullYear();
   }
   const NONE_KEY = "__none__";
-  // กรองด้วยชิป: "all" = ทุกหมวด, otherwise a group id
+  // กรองด้วยชิป: "all" = ทุกกลุ่ม, otherwise a group id
   let activeGroup = "all";
   let groups = [];
-  /* board slug -> the one group it is filed under (a missing entry = ไม่มีหมวดหมู่).
+  /* board slug -> the one group it is filed under (a missing entry = ไม่มีกลุ่ม).
      /api/groups + /api/boards groupId win over the data-group hint the build
      wrote into each card. */
   const membership = new Map();
@@ -1564,7 +1572,7 @@ ${roomModals}
      sections, and the menu must stay open under the pointer for the next tick. */
   let openMenu = null;
 
-  /* ซึ่งหมวดที่ผู้ใช้หุบไว้ — จำใน localStorage เพื่อให้เปิดหน้ามาแล้วยังหุบอยู่ */
+  /* ซึ่งกลุ่มที่ผู้ใช้หุบไว้ — จำใน localStorage เพื่อให้เปิดหน้ามาแล้วยังหุบอยู่ */
   const COLLAPSE_KEY = "boards-collapsed";
   const collapsed = (() => {
     try {
@@ -1593,8 +1601,8 @@ ${roomModals}
     const toggle = section.querySelector(".sect-toggle");
     if (toggle) {
       toggle.setAttribute("aria-expanded", on ? "false" : "true");
-      toggle.title = on ? "กางหมวดนี้" : "หุบหมวดนี้";
-      toggle.setAttribute("aria-label", (on ? "กางหมวด " : "หุบหมวด ") + (section.dataset.name || ""));
+      toggle.title = on ? "กางกลุ่มนี้" : "หุบกลุ่มนี้";
+      toggle.setAttribute("aria-label", (on ? "กางกลุ่ม " : "หุบกลุ่ม ") + (section.dataset.name || ""));
     }
   }
 
@@ -1632,7 +1640,7 @@ ${roomModals}
     return null;
   }
 
-  /* a board's group id, or "" when it is under ไม่มีหมวดหมู่. A stale id — the
+  /* a board's group id, or "" when it is under ไม่มีกลุ่ม. A stale id — the
      group was deleted elsewhere — also reads as none, never as a dangling row. */
   function groupOf(slug) {
     const raw = membership.get(slug);
@@ -1648,7 +1656,7 @@ ${roomModals}
 
   function menuLabel(id) {
     const group = id ? groupById(id) : null;
-    return group ? group.name : "ไม่มีหมวด";
+    return group ? group.name : "ไม่มีกลุ่ม";
   }
 
   function dotFor(color) {
@@ -2401,7 +2409,7 @@ ${roomModals}
       roomDeleteBtn.setAttribute("data-armed", "1");
       roomDeleteBtn.textContent = "ยืนยันลบห้อง";
       roomDeleteArmed = setTimeout(disarmRoomDelete, 4000);
-      showRoomNote("กดอีกครั้งเพื่อลบห้องนี้ — กระดานและหมวดต้องว่างก่อน");
+      showRoomNote("กดอีกครั้งเพื่อลบห้องนี้ — กระดานและกลุ่มต้องว่างก่อน");
       return;
     }
     disarmRoomDelete();
@@ -2424,7 +2432,7 @@ ${roomModals}
         if (!ok) {
           showRoomNote(
             status === 409
-              ? "ห้องนี้ยังมีกระดานหรือหมวดอยู่ — ย้ายหรือลบให้หมดก่อนจึงจะลบห้องได้"
+              ? "ห้องนี้ยังมีกระดานหรือกลุ่มอยู่ — ย้ายหรือลบให้หมดก่อนจึงจะลบห้องได้"
               : status === 403
                 ? "เฉพาะเจ้าของห้องเท่านั้นที่ลบห้องได้"
                 : "ลบห้องไม่สำเร็จ",
@@ -2657,7 +2665,7 @@ ${roomModals}
   }
 
   /* Every copy gets its own trigger + menu; the label reads the one group name
-     or ไม่มีหมวด. Rebuilt whenever groups or membership change. */
+     or ไม่มีกลุ่ม. Rebuilt whenever groups or membership change. */
   function syncMenus() {
     for (const pick of boardsEl.querySelectorAll(".group-pick")) {
       const card = pick.closest(".card");
@@ -2670,7 +2678,7 @@ ${roomModals}
       const trigger = pick.querySelector("button.card-group");
       if (trigger) {
         trigger.dataset.slug = slug;
-        trigger.setAttribute("aria-label", "หมวดของ " + cardTitle(slug));
+        trigger.setAttribute("aria-label", "กลุ่มของ " + cardTitle(slug));
         trigger.setAttribute("aria-expanded", openMenu && openMenu.slug === slug ? "true" : "false");
         const lbl = trigger.querySelector(".lbl");
         if (lbl) lbl.textContent = menuLabel(own);
@@ -2683,8 +2691,8 @@ ${roomModals}
         const add = document.createElement("button");
         add.type = "button";
         add.className = "group-create";
-        add.textContent = "+ หมวดใหม่";
-        add.setAttribute("aria-label", "สร้างหมวดใหม่และใส่ " + cardTitle(slug) + " ไว้ในหมวด");
+        add.textContent = "+ กลุ่มใหม่";
+        add.setAttribute("aria-label", "สร้างกลุ่มใหม่และใส่ " + cardTitle(slug) + " ไว้ในกลุ่ม");
         frag.appendChild(add);
         menu.replaceChildren(frag);
         menu.hidden = !(openMenu && openMenu.slug === slug);
@@ -2705,13 +2713,13 @@ ${roomModals}
         label.appendChild(document.createTextNode(text));
         frag.appendChild(label);
       };
-      addRow("", "ไม่มีหมวด", !own);
+      addRow("", "ไม่มีกลุ่ม", !own);
       for (const group of groups) addRow(group.id, group.name, own === group.id);
       const add = document.createElement("button");
       add.type = "button";
       add.className = "group-create";
-      add.textContent = "+ หมวดใหม่";
-      add.setAttribute("aria-label", "สร้างหมวดใหม่และใส่ " + cardTitle(slug) + " ไว้ในหมวด");
+      add.textContent = "+ กลุ่มใหม่";
+      add.setAttribute("aria-label", "สร้างกลุ่มใหม่และใส่ " + cardTitle(slug) + " ไว้ในกลุ่ม");
       frag.appendChild(add);
       menu.replaceChildren(frag);
       menu.hidden = !(openMenu && openMenu.slug === slug);
@@ -2721,7 +2729,7 @@ ${roomModals}
   }
 
   /* Choosing a row is the board's whole membership: one PATCH with groupId
-     (null for ไม่มีหมวด), the popover closes at once, and the card moves to its
+     (null for ไม่มีกลุ่ม), the popover closes at once, and the card moves to its
      new section. A failed write puts the membership back and says so. */
   function commitGroup(slug, nextId, message) {
     const before = groupOf(slug);
@@ -2735,7 +2743,7 @@ ${roomModals}
       .then(({ ok, status }) => {
         if (!ok) throw new Error(String(status));
         const group = nextId ? groupById(nextId) : null;
-        toast(message || (group ? "ตั้งหมวดของ “" + title + "” เป็น " + group.name : "ย้าย “" + title + "” ไปไม่มีหมวดหมู่แล้ว"));
+        toast(message || (group ? "ตั้งกลุ่มของ “" + title + "” เป็น " + group.name : "ย้าย “" + title + "” ไปไม่มีกลุ่มแล้ว"));
       })
       .catch((error) => {
         // put back what the server still holds, then re-render from it
@@ -2746,15 +2754,15 @@ ${roomModals}
         const status = Number(error && error.message) || 0;
         toast(
           status === 404
-            ? "ไม่พบหมวดหรือกระดานนี้แล้ว — ยังไม่ได้บันทึก"
-            : "บันทึกหมวดไม่สำเร็จ (เซิร์ฟเวอร์ไม่รับค่า)",
+            ? "ไม่พบกลุ่มหรือกระดานนี้แล้ว — ยังไม่ได้บันทึก"
+            : "บันทึกกลุ่มไม่สำเร็จ (เซิร์ฟเวอร์ไม่รับค่า)",
           "error",
         );
       });
   }
 
   /* ---------------------------------------------------------------- layout */
-  // Cards are laid out into one section per group plus a final "ไม่มีหมวดหมู่"
+  // Cards are laid out into one section per group plus a final "ไม่มีกลุ่ม"
   // section. A board is filed under exactly one group, so it appears in exactly
   // one section (or under __none__). The master nodes stay detached.
   function layout() {
@@ -2797,7 +2805,7 @@ ${roomModals}
       const section = document.createElement("section");
       section.className = "board-section";
       section.dataset.group = key;
-      const label = group ? group.name : "ไม่มีหมวดหมู่";
+      const label = group ? group.name : "ไม่มีกลุ่ม";
       section.dataset.name = label;
       const head = document.createElement("div");
       head.className = "sect-head";
@@ -2817,7 +2825,7 @@ ${roomModals}
         rename.dataset.act = "group-rename";
         rename.dataset.group = group.id;
         rename.textContent = "แก้ชื่อ";
-        rename.setAttribute("aria-label", "แก้ชื่อหมวด " + group.name);
+        rename.setAttribute("aria-label", "แก้ชื่อกลุ่ม " + group.name);
         head.appendChild(rename);
         // a member works with the room's groups but does not delete them
         if (mayDeleteHere()) {
@@ -2827,7 +2835,7 @@ ${roomModals}
           del.dataset.act = "group-del";
           del.dataset.group = group.id;
           del.textContent = "ลบ";
-          del.setAttribute("aria-label", "ลบหมวด " + group.name);
+          del.setAttribute("aria-label", "ลบกลุ่ม " + group.name);
           head.appendChild(del);
         }
       }
@@ -2837,8 +2845,8 @@ ${roomModals}
       toggle.dataset.act = "section-toggle";
       toggle.dataset.group = key;
       toggle.setAttribute("aria-expanded", "true");
-      toggle.title = "หุบหมวดนี้";
-      toggle.setAttribute("aria-label", "หุบหมวด " + label);
+      toggle.title = "หุบกลุ่มนี้";
+      toggle.setAttribute("aria-label", "หุบกลุ่ม " + label);
       toggle.innerHTML = ICONS.chevron;
       head.prepend(toggle);
       section.appendChild(head);
@@ -2868,7 +2876,7 @@ ${roomModals}
   }
 
   function renderChips() {
-    // zero groups: the bar keeps only the "+ หมวดใหม่" chip, so there is no
+    // zero groups: the bar keeps only the "+ กลุ่มใหม่" chip, so there is no
     // "ทั้งหมด" row to show and nothing to filter by
     if (!groups.length) {
       groupChips.replaceChildren();
@@ -3137,7 +3145,7 @@ ${roomModals}
       del.setAttribute("aria-label", "ลบ " + name);
     }
     const pick = card.querySelector("button.card-group");
-    if (pick) pick.setAttribute("aria-label", "หมวดของ " + name);
+    if (pick) pick.setAttribute("aria-label", "กลุ่มของ " + name);
     const download = card.querySelector(".actions a[download]");
     if (download) download.setAttribute("aria-label", "ดาวน์โหลด " + name);
   }
@@ -3290,7 +3298,7 @@ ${roomModals}
     if (barToggle) {
       if (groupsSettled) barToggle.hidden = groups.length === 0;
       barToggle.setAttribute("aria-expanded", folded ? "false" : "true");
-      barToggle.title = folded ? "ขยายหมวดหมู่" : "ย่อหมวดหมู่";
+      barToggle.title = folded ? "ขยายกลุ่ม" : "ย่อกลุ่ม";
       barToggle.setAttribute("aria-label", barToggle.title);
       // a filter that is still on while its chips are hidden needs a hint dot
       if (folded && activeGroup !== "all") barToggle.dataset.filter = "1";
@@ -3306,7 +3314,7 @@ ${roomModals}
     // "no groups at all" still removes it. inert keeps the chips out of the tab
     // order and the a11y tree from the first frame of the close.
     // An empty-but-loaded catalogue keeps the bar for its one child, the
-    // "+ หมวดใหม่" chip that creates the first group.
+    // "+ กลุ่มใหม่" chip that creates the first group.
     const hasGroups = groups.length > 0;
     groupbar.hidden = !groupsLoaded;
     groupChips.hidden = !hasGroups;
@@ -3360,10 +3368,10 @@ ${roomModals}
   }
 
   function groupErrorText(status) {
-    if (status === 409) return "มีชื่อหมวดนี้อยู่แล้ว";
-    if (status === 400) return "ชื่อหมวดไม่ถูกต้อง — ต้องไม่ว่างและไม่ยาวเกิน 60 ตัวอักษร";
-    if (status === 404) return "ไม่พบหมวดนี้แล้ว อาจถูกลบจากที่อื่น";
-    return "บันทึกหมวดไม่สำเร็จ";
+    if (status === 409) return "มีชื่อกลุ่มนี้อยู่แล้ว";
+    if (status === 400) return "ชื่อกลุ่มไม่ถูกต้อง — ต้องไม่ว่างและไม่ยาวเกิน 60 ตัวอักษร";
+    if (status === 404) return "ไม่พบกลุ่มนี้แล้ว อาจถูกลบจากที่อื่น";
+    return "บันทึกกลุ่มไม่สำเร็จ";
   }
 
   function normalizeGroup(raw) {
@@ -3495,13 +3503,13 @@ ${roomModals}
     groupEditId = group ? group.id : null;
     groupAssignSlug = group ? null : assignSlug || null;
     groupBusy = false;
-    groupTitle.textContent = group ? "แก้ชื่อหมวด" : "หมวดใหม่";
+    groupTitle.textContent = group ? "แก้ชื่อกลุ่ม" : "กลุ่มใหม่";
     groupSub.textContent = group
-      ? "เปลี่ยนชื่อหรือสีของหมวดนี้ — กระดานข้างในไม่ถูกย้าย"
+      ? "เปลี่ยนชื่อหรือสีของกลุ่มนี้ — กระดานข้างในไม่ถูกย้าย"
       : groupAssignSlug
-        ? "ตั้งชื่อหมวดแรก — กระดาน “" + cardTitle(groupAssignSlug) + "” จะถูกใส่ในหมวดนี้"
-        : "ตั้งชื่อหมวดเพื่อจัดกลุ่มกระดานในหน้ารวมนี้";
-    groupSave.textContent = group ? "บันทึกการแก้ไข" : "สร้างหมวด";
+        ? "ตั้งชื่อกลุ่มแรก — กระดาน “" + cardTitle(groupAssignSlug) + "” จะถูกใส่ในกลุ่มนี้"
+        : "ตั้งชื่อกลุ่มเพื่อจัดกระดานในหน้ารวมนี้";
+    groupSave.textContent = group ? "บันทึกการแก้ไข" : "สร้างกลุ่ม";
     groupNote.hidden = true;
     groupNote.textContent = "";
     groupName.value = group ? group.name : "";
@@ -3539,7 +3547,7 @@ ${roomModals}
     if (groupBusy) return;
     const name = groupName.value.trim();
     if (!name) {
-      showGroupNote("ชื่อหมวดต้องไม่ว่าง");
+      showGroupNote("ชื่อกลุ่มต้องไม่ว่าง");
       groupName.focus();
       return;
     }
@@ -3563,15 +3571,15 @@ ${roomModals}
           const old = groupById(editing);
           const keep = old ? old.name : editing;
           groups = groups.map((item) => (item.id === group.id ? group : item));
-          toast("แก้ชื่อหมวดเป็น “" + group.name + "” แล้ว" + (keep === group.name ? "" : ""));
+          toast("แก้ชื่อกลุ่มเป็น “" + group.name + "” แล้ว" + (keep === group.name ? "" : ""));
         } else {
           groups = groups.concat([group]);
           // from a board's popover the combined toast comes after the PATCH
-          if (!assignSlug) toast("สร้างหมวด “" + group.name + "” แล้ว");
+          if (!assignSlug) toast("สร้างกลุ่ม “" + group.name + "” แล้ว");
         }
         groupBusy = false;
         groupSave.disabled = false;
-        groupSave.textContent = editing ? "บันทึกการแก้ไข" : "สร้างหมวด";
+        groupSave.textContent = editing ? "บันทึกการแก้ไข" : "สร้างกลุ่ม";
         const trigger = groupModal._trigger;
         groupModal.hidden = true;
         syncModals();
@@ -3590,7 +3598,7 @@ ${roomModals}
           commitGroup(
             assignSlug,
             group.id,
-            "สร้างหมวด “" + group.name + "” แล้ว และใส่ “" + cardTitle(assignSlug) + "” ไว้ในหมวดนี้",
+            "สร้างกลุ่ม “" + group.name + "” แล้ว และใส่ “" + cardTitle(assignSlug) + "” ไว้ในกลุ่มนี้",
           );
         } else if (trigger && trigger.isConnected) {
           trigger.focus();
@@ -3599,8 +3607,8 @@ ${roomModals}
       .catch((err) => {
         groupBusy = false;
         groupSave.disabled = false;
-        groupSave.textContent = editing ? "บันทึกการแก้ไข" : "สร้างหมวด";
-        showGroupNote(err && err.message ? err.message : "บันทึกหมวดไม่สำเร็จ");
+        groupSave.textContent = editing ? "บันทึกการแก้ไข" : "สร้างกลุ่ม";
+        showGroupNote(err && err.message ? err.message : "บันทึกกลุ่มไม่สำเร็จ");
         groupName.focus();
       });
   });
@@ -3623,9 +3631,9 @@ ${roomModals}
     gdelBusy = false;
     const n = countIn(group.id);
     gdelDetail.textContent =
-      "ลบหมวด “" + group.name + "” — กระดาน " + n + " ใบจะย้ายไปอยู่ที่ “ไม่มีหมวดหมู่” และไม่ถูกลบ";
+      "ลบกลุ่ม “" + group.name + "” — กระดาน " + n + " ใบจะย้ายไปอยู่ที่ “ไม่มีกลุ่ม” และไม่ถูกลบ";
     gdelConfirm.disabled = false;
-    gdelConfirm.textContent = "ลบหมวด";
+    gdelConfirm.textContent = "ลบกลุ่ม";
     gdelModal.hidden = false;
     gdelModal._trigger = trigger || null;
     gdelConfirm.focus();
@@ -3651,7 +3659,7 @@ ${roomModals}
     apiJson("DELETE", "/api/groups/" + encodeURIComponent(group.id))
       .then(({ ok, status, data }) => {
         if (!ok) {
-          throw new Error(status === 403 ? "เฉพาะเจ้าของห้องที่ลบหมวดได้" : groupErrorText(status));
+          throw new Error(status === 403 ? "เฉพาะเจ้าของห้องที่ลบกลุ่มได้" : groupErrorText(status));
         }
         const moved = data && Number.isFinite(data.moved) ? data.moved : local;
         groups = groups.filter((item) => item.id !== group.id);
@@ -3667,7 +3675,7 @@ ${roomModals}
         if (activeGroup === group.id) activeGroup = "all";
         gdelBusy = false;
         gdelConfirm.disabled = false;
-        gdelConfirm.textContent = "ลบหมวด";
+        gdelConfirm.textContent = "ลบกลุ่ม";
         const trigger = gdelModal._trigger;
         gdelModal.hidden = true;
         syncModals();
@@ -3676,19 +3684,19 @@ ${roomModals}
         layout();
         applyFilter();
         // one group per board: every member of the deleted group lands under
-        // ไม่มีหมวดหมู่, so there is no "still in another group" to report
+        // ไม่มีกลุ่ม, so there is no "still in another group" to report
         const away = toNone || moved;
         toast(
-          "ลบหมวด “" + group.name + "” แล้ว · " +
-            (away ? "ย้าย " + away + " ใบไปไม่มีหมวดหมู่" : "ไม่มีกระดานถูกย้าย"),
+          "ลบกลุ่ม “" + group.name + "” แล้ว · " +
+            (away ? "ย้าย " + away + " ใบไปไม่มีกลุ่ม" : "ไม่มีกระดานถูกย้าย"),
         );
         if (trigger && trigger.isConnected) trigger.focus();
       })
       .catch((err) => {
         gdelBusy = false;
         gdelConfirm.disabled = false;
-        gdelConfirm.textContent = "ลบหมวด";
-        toast(err && err.message ? err.message : "ลบหมวดไม่สำเร็จ", "error");
+        gdelConfirm.textContent = "ลบกลุ่ม";
+        toast(err && err.message ? err.message : "ลบกลุ่มไม่สำเร็จ", "error");
       });
   });
 
@@ -4160,7 +4168,7 @@ ${roomModals}
             '<a class="shot" href="' + href + '"><span class="placeholder">บันทึกบนเซิร์ฟเวอร์</span></a>' +
             '<div class="body"><h2><a class="title-link" href="' + href + '"></a></h2><p class="meta"></p>' +
             '<div class="picks"><div class="group-pick" hidden><button type="button" class="card-group" aria-haspopup="true" aria-expanded="false">' +
-            '<span class="lbl">ไม่มีหมวด</span><span class="chev">' + ICONS.chevron + '</span></button>' +
+            '<span class="lbl">ไม่มีกลุ่ม</span><span class="chev">' + ICONS.chevron + '</span></button>' +
             '<div class="group-menu" hidden></div></div>' +
             '<div class="room-pick" hidden><button type="button" class="card-room" aria-haspopup="true" aria-expanded="false">' +
             '<span class="lbl">ย้ายห้อง</span><span class="chev">' + ICONS.chevron + '</span></button>' +

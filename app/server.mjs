@@ -1177,7 +1177,7 @@ async function stampMetaActor(id, actor, { created = false } = {}) {
 /*
  * `gallery/scenes/<id>/meta.json` is an optional sidecar:
  * { title, subtitle, tags, groupId, roomId }. It holds the board's display
- * name and the one หมวดหมู่ it is filed under while the scene file stays a pure
+ * name and the one กลุ่ม it is filed under while the scene file stays a pure
  * Excalidraw document. A board belongs to at most one group; the older
  * `groupIds` array is still read (its first live entry wins) so sidecars
  * written by the many-to-many release keep working, and the boot migration
@@ -1437,7 +1437,7 @@ async function apiMetaPatch(res, req, id) {
 
 /*
  * `DATA_DIR/.groups.json` is the one file behind the board categories
- * ("หมวดหมู่"): a plain JSON document, hand-editable like the board folders.
+ * ("กลุ่ม"): a plain JSON document, hand-editable like the board folders.
  *
  *   { "version": 1, "groups": [ { id, name, color, createdAt, updatedAt } ] }
  *
@@ -1716,7 +1716,7 @@ async function apiGroupDelete(res, req, id) {
       groups.splice(index, 1);
       await writeGroupStore(groups);
 
-      // Every board filed under the group loses it and reads as ไม่มีหมวดหมู่.
+      // Every board filed under the group loses it and reads as ไม่มีกลุ่ม.
       // Only the membership key is rewritten: title/subtitle/tags stay exactly
       // as they were, and a leftover `groupIds` array from the many-to-many
       // release goes with it.
@@ -2665,7 +2665,7 @@ async function migrateRooms() {
  * the old shape (`groupIds`: [...]) is rewritten with the one group it keeps —
  * its first entry that still exists — and with the `groupId` field alone. A
  * board whose stored ids all vanished keeps no group, so it falls back to
- * "ไม่มีหมวดหมู่" instead of dangling.
+ * "ไม่มีกลุ่ม" instead of dangling.
  * Written sidecars no longer match, so a second boot does nothing, and only a
  * boot that actually trimmed something logs.
  */
