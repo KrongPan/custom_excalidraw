@@ -262,7 +262,9 @@ try {
       "createdAt",
       "updatedAt",
       "count",
+      "tagDetails",
     ]);
+    assert.ok(Array.isArray(listed.body.groups[0].tagDetails));
     assert.equal(listed.body.groups[0].roomId, anonRoom);
     const history = await api(anon.base, `/api/boards/${encodeURIComponent(anonId)}/history`);
     assert.equal(history.status, 200);
