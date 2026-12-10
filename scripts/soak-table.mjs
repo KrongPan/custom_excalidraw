@@ -46,7 +46,7 @@ import WebSocket from "../app/node_modules/ws/index.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
-const APP_DIST = path.join(ROOT, "app/dist");
+const APP_DIST = process.env.APP_DIST || path.join(ROOT, "app/dist");
 const CHROME =
   process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const FAIL_DIR = "/tmp/table-soak";
@@ -389,15 +389,18 @@ function cellAt(elements, gridId, r, c) {
   );
 }
 
-/** text -> the props a rebuild must keep, for every label bound to a grid cell. */
-function labelStyles(elements, gridId) {
+/** slot "r:c" -> the label bound to that cell, with the props a rebuild must keep.
+ *  A rebuild mints new label ids, so slots are what survives a comparison. */
+function cellLabels(elements, gridId) {
   const byId = new Map((elements || []).map((el) => [el.id, el]));
   const out = new Map();
   for (const el of elements || []) {
     if (el.type !== "text" || el.isDeleted || !el.containerId) continue;
     const cd = byId.get(el.containerId)?.customData;
     if (!cd?.grid || cd.grid !== gridId) continue;
-    out.set(el.text, {
+    out.set(`${cd.r}:${cd.c}`, {
+      id: el.id,
+      text: el.text,
       fontFamily: el.fontFamily,
       fontSize: el.fontSize,
       textAlign: el.textAlign,
@@ -2163,22 +2166,24 @@ class Soak {
       let scene0 = await this.live();
       const hasLabel = (elements) =>
         elements.some((el) => el.type === "text" && !el.isDeleted && el.containerId && (el.text ?? "").trim());
+      const cellSlots = () => liveCells(scene0, grid).map((el) => [el.customData.r, el.customData.c]);
       if (!hasLabel(scene0)) {
         // nothing typed yet: a label with a look is what this op is about
-        await page.typeIntoCell(grid, 0, 0, "Total");
-        await page.typeIntoCell(grid, 1, 1, "ยอดรวม");
+        const slots = cellSlots();
+        await page.typeIntoCell(grid, ...slots[0], "Total");
+        if (slots[1]) await page.typeIntoCell(grid, ...slots[1], "ยอดรวม");
         scene0 = await this.live();
       }
-      const cells = liveCells(scene0, grid);
-      const short = scene0.filter((el) => {
-        if (el.type !== "text" || el.isDeleted || !el.containerId) return false;
-        if (!cells.some((cell) => cell.id === el.containerId)) return false;
-        return (el.text ?? "").length > 0 && (el.text ?? "").length <= 8 && !el.text.includes("\n");
-      });
+      const short = [...cellLabels(scene0, grid)]
+        .slice(0, 3)
+        .map(([slot, label]) => ({ ...label, slot }))
+        .filter((label) => (label.text ?? "").length > 0 && (label.text ?? "").length <= 8 && !label.text.includes("\n"));
       if (!short.length) {
-        await page.typeIntoCell(grid, 2, 0, "12.50");
+        const slots = cellSlots();
+        const last = slots[slots.length - 1];
+        await page.typeIntoCell(grid, ...last, "12.50");
         scene0 = await this.live();
-        short.push(...scene0.filter((el) => el.type === "text" && !el.isDeleted && (el.text ?? "").trim()));
+        short.push(...[...cellLabels(scene0, grid)].map(([slot, label]) => ({ ...label, slot })));
       }
       if (!short.length) throw new Fail("ui-missing", `grid ${grid} has no short label to restyle`);
       const wanted = {
@@ -2188,6 +2193,7 @@ class Soak {
         strokeColor: pick(rng, ["#c92a2a", "#1971c2"]),
       };
       const ids = short.slice(0, 3).map((el) => el.id);
+      const slots = short.slice(0, 3).map((el) => el.slot);
       const patch = Object.entries(wanted)
         .map(([key, value]) => `${key}: ${JSON.stringify(value)}`)
         .join(", ");
@@ -2202,7 +2208,7 @@ class Soak {
       })()`);
       if (!applied) throw new Fail("ui-missing", `grid ${grid} took no restyle`);
       await sleep(200);
-      const before = labelStyles(await this.live(), grid);
+      const before = cellLabels(await this.live(), grid);
       // the rebuild path: the panel's update button when the panel will open,
       // otherwise a row insert — both recreate every cell and its label
       let rebuilt = false;
@@ -2221,14 +2227,15 @@ class Soak {
         await sleep(150);
         await page.toggleHeader();
       }
-      const after = labelStyles(await this.live(), grid);
-      for (const el of short.slice(0, 3)) {
-        const was = before.get(el.text);
-        const now = after.get(el.text);
-        if (!was || !now) throw new Fail("font-lost", `label "${el.text}" did not survive the update`, [el.id]);
+      const after = cellLabels(await this.live(), grid);
+      for (const slot of slots) {
+        const was = before.get(slot);
+        const now = after.get(slot);
+        if (!was) continue;
+        if (!now) throw new Fail("font-lost", `the label in ${slot} did not survive the update`, [was.id]);
         for (const key of Object.keys(wanted)) {
           if (now[key] !== was[key]) {
-            throw new Fail("font-changed", `"${el.text}" ${key}: ${was[key]} -> ${now[key]} after the table update`, [el.id]);
+            throw new Fail("font-changed", `${slot} ${key}: ${was[key]} -> ${now[key]} after the table update`, [was.id]);
           }
         }
       }
