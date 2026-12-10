@@ -2944,6 +2944,8 @@ export default function App() {
       <button
         type="button"
         className={`save-pill ${status}`}
+        data-testid="save-status"
+        data-state={status}
         onClick={retrySave}
         // a status while nothing can be done; a real button again when a click retries
         role={status === "error" ? undefined : "status"}
@@ -3169,6 +3171,7 @@ export default function App() {
       />
       <a
         className="back-fab"
+        data-testid="back-to-catalog"
         href={roomId ? `/?room=${encodeURIComponent(roomId)}` : "/"}
         aria-label={room ? `กลับไปหน้ารวมกระดาน ห้อง ${room.name}` : "กลับไปหน้ารวมกระดาน"}
         title={room ? `กลับไปห้อง ${room.name}` : "กลับไปหน้ารวมกระดาน"}

@@ -587,6 +587,22 @@ node scripts/soak-table.mjs --seeds 1..8 --ops 40 --json
 node scripts/soak-table.mjs --probe               # พิมพ์รูปทรงทุกก้าว
 ```
 
+### E2E suite (WebdriverIO)
+
+ชุดทดสอบ browser endpoint เต็มชุดอยู่ที่ `e2e/` — ตั้งเซิร์ฟเวอร์, สามตัวตน (alice/bob/carol ผ่าน identity proxy),
+ข้อมูลตัวอย่าง, mock OIDC และ build gallery ให้เองทั้งหมด ไม่ต้องรันเซิร์ฟเวอร์หรือเตรียม `DATA_DIR` ก่อน
+ใช้ Chrome ที่ติดตั้งในเครื่อง (`CHROME_BIN` ถ้าไม่ได้อยู่ที่ path มาตรฐานของ macOS):
+
+```bash
+npm install
+npm run test:e2e          # desktop: catalog, groups, editor, table, live sync, access, OIDC
+npm run test:e2e:mobile   # 375×812: drawer, overflow, board list, editor
+```
+
+ชุดนี้ครอบคลุมการค้นหา/สลับมุมมอง/ธีม/ห้อง/สิทธิ์, สร้าง-แก้-ลบหมวด, วาดรูป+พิมพ์ข้อความไทย+undo/redo+history,
+ตาราง (แทรก/สีหัว/ขอบ +/−/merge), live sync สองหน้าต่าง, สิทธิ์ลบ/ห้องที่มองไม่เห็น, OIDC login/cookie/logout
+และ layout มือถือ สกรีนช็อตของเทสต์ที่พังลง `test-report/failures/` พร้อม `test-report/server.log`
+
 ถ้าแก้ UI ให้รัน e2e เพิ่ม (ต้องมีเซิร์ฟเวอร์ที่เสิร์ฟ build ล่าสุด + headless Chrome)
 
 `e2e-ui.mjs` สร้างและลบกระดาน/หมวดจริง จึงยอมรันเฉพาะเซิร์ฟเวอร์ที่ `DATA_DIR` อยู่ใต้ temp

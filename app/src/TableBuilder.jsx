@@ -84,7 +84,7 @@ export default function TableBuilder({ open, onClose, onInsert, selected, cells,
   };
 
   return (
-    <aside className={`panel${open ? " open" : ""}`} aria-hidden={!open} inert={!open}>
+    <aside data-testid="table-panel" className={`panel${open ? " open" : ""}`} aria-hidden={!open} inert={!open}>
       <div className="panel-head">
         <span className="panel-title">ตาราง</span>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="ปิด" title="ปิด">

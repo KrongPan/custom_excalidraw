@@ -1,0 +1,16 @@
+{
+  "name": "excalidraw-boards-e2e",
+  "private": "true",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Browser end-to-end suite (Playwright) for the self-hosted Excalidraw boards app",
+  "scripts": {
+    "test:e2e": "node e2e/run.mjs",
+    "test:e2e:ui": "node e2e/run.mjs --ui",
+    "test:e2e:headed": "node e2e/run.mjs --headed"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "jose": "6.3.1"
+  }
+}
