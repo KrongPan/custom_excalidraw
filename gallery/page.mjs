@@ -159,9 +159,12 @@ export function renderPage(entries, generatedAt, catalogue = null) {
         </a>`;
     })
     .join("\n");
+  const currentRoom = roomList.find((room) => room.id === roomId) || null;
+  const roomTitle = currentRoom ? currentRoom.name : "Boards";
   const roomSidebar = showRooms
     ? `  <aside class="side" id="sidebar" aria-label="ห้อง">
-    <div class="side-head"><span>ห้อง</span><span class="side-head-meta"><span class="side-count" id="side-count">${roomList.length}</span><button type="button" class="side-close" id="side-close" aria-label="ปิดรายการห้อง"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" /></svg></button></span></div>
+    <div class="side-brand"><img src="/gallery/logo-64.png" alt="" width="24" height="24" decoding="async"><b>Boards</b><span class="grow"></span><button type="button" class="side-close" id="side-close" aria-label="ปิดรายการห้อง"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" /></svg></button></div>
+    <div class="side-head"><span>ห้องของฉัน</span><span class="side-head-meta"><span class="side-count" id="side-count" title="จำนวนห้อง">${roomList.length} ห้อง</span></span></div>
     <nav class="side-rooms" id="side-rooms" aria-label="รายชื่อห้อง">
 ${roomRows}
     </nav>
@@ -441,11 +444,11 @@ try {
   /* slim product bar: full-bleed, hairline bottom, content held to the grid */
   header {
     position: sticky; top: 0; z-index: 20;
-    margin: 0 0 22px; padding: 9px 0;
+    margin: 0; padding: 9px 0;
     border-bottom: 1px solid var(--line);
     background: var(--surface);
   }
-  .top { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; max-width: 1180px; margin: 0 auto; padding: 0 22px; }
+  .top { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 0 22px; }
   /* the phone layout pulls these three into one row; wider screens keep them
      as direct flex items of .top */
   .bar-actions { display: contents; }
@@ -505,9 +508,9 @@ try {
     background: var(--surface); color: var(--ink); font-size: 12.5px;
   }
   a.auth-link:hover { background: var(--surface-hover); border-color: var(--line-strong); color: var(--accent-text); }
-  /* the .layout row carries the page gutters now, so the rail and the boards
-     share one 1180px column instead of each centring its own copy */
-  #boards { padding: 0; }
+  /* the main column carries the gutter: the sidebar sits flush to the viewport
+     edge, the boards start where its border ends */
+  #boards { padding: 18px 22px 0; }
   .grid {
     display: grid; gap: 15px;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -515,7 +518,7 @@ try {
   /* --- groups: second header row, filter chips, section headings --------- */
   #groupbar {
     display: flex; align-items: center; flex-wrap: wrap; gap: 7px;
-    max-width: 1180px; margin: 8px auto 0; padding: 8px 22px 0; border-top: 1px solid var(--line);
+    margin: 8px 0 0; padding: 8px 22px 0; border-top: 1px solid var(--line);
   }
   #groupbar[hidden] { display: none; }
   #group-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
@@ -623,16 +626,20 @@ try {
      menus, so a 393px screen cannot push them sideways. */
   /* the room rail beside the boards: one link per room, the active one filled
      with the accent wash; on a phone the same rail slides in as a drawer */
-  .layout {
-    display: flex; align-items: flex-start; gap: 26px;
-    max-width: 1180px; margin: 0 auto; padding: 0 22px;
-  }
-  .layout-main { flex: 1; min-width: 0; }
+  .shell { display: flex; align-items: stretch; min-height: 100vh; }
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .side {
-    flex: none; width: 190px; padding: 16px 0 24px;
-    position: sticky; top: 54px; align-self: flex-start;
-    max-height: calc(100vh - 54px); overflow: auto; overscroll-behavior: contain;
+    flex: none; width: 240px; padding: 14px 12px 18px;
+    position: sticky; top: 0; align-self: flex-start;
+    height: 100vh; max-height: 100vh; overflow: auto; overscroll-behavior: contain;
+    background: var(--surface); border-right: 1px solid var(--line);
   }
+  .side-brand {
+    display: flex; align-items: center; gap: 8px;
+    margin: 0 0 14px; padding: 2px 8px 0;
+  }
+  .side-brand img { width: 24px; height: 24px; flex: none; }
+  .side-brand b { font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
   .side-head {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     margin: 0 0 6px; padding: 0 8px; font-size: 10.5px; font-weight: 600;
@@ -1114,7 +1121,7 @@ try {
     /* the field keeps its own fill, so a card scrolling underneath the bar can
        never read through the search box */
     input[type="search"] { background: var(--surface); }
-    .layout { padding: 0 14px; gap: 0; }
+    #boards { padding: 14px 14px 0; }
     #groupbar {
       max-width: none; margin: 0 0 18px; padding: 8px 14px;
       border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
@@ -1127,7 +1134,9 @@ try {
   @media (max-width: 520px) {
     .top > .grow { display: none; }
     #count { order: 1; }
-    #bar-toggle { order: 2; }
+    /* the chips scroll sideways on a phone, so the fold chevron would only
+       sit next to the room name looking like a room menu: drop it */
+    #bar-toggle { display: none; }
     .bar-summary { display: none; }
     .bar-actions { display: flex; flex: 1 1 100%; align-items: center; gap: 9px; order: 3; }
     .bar-actions #view-switch { order: 0; }
@@ -1337,6 +1346,9 @@ try {
   }
 } catch (err) {}
 </script>
+<div class="shell">
+${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
+  <div class="main">
 <header>
   <div class="top">
     ${
@@ -1344,8 +1356,7 @@ try {
         ? `<button type="button" class="side-toggle" id="side-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="เปิดรายการห้อง" title="ห้อง"><span class="side-bars" aria-hidden="true"></span></button>
     `
         : ""
-    }<img class="brand" src="/gallery/logo-64.png" alt="" width="30" height="30" decoding="async">
-    <h1>Boards</h1>
+    }<h1 id="room-title">${escapeHtml(roomTitle)}</h1>
     <span class="count" id="count">${entries.length} กระดาน</span>
     <span class="grow"></span>
     <input type="search" id="q" placeholder="ค้นหากระดาน…" aria-label="ค้นหากระดาน" autocomplete="off" spellcheck="false">
@@ -1375,9 +1386,6 @@ ${authBlock}    </div>
   <button class="banner-retry" type="button">ลองอีกครั้ง</button>
   <button class="banner-close" type="button" aria-label="ปิดข้อความแจ้งเตือน" title="ปิด">✕</button>
 </div>
-<div class="layout">
-${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
-  <div class="layout-main">
 <main id="boards">
 <div id="sections">
 <div class="grid" id="grid">
