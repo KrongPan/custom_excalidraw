@@ -530,21 +530,55 @@ function fitTextToBox(value, maxWidth, maxHeight, prefer, fontFamily = FONT_SANS
   return { fontSize: size, lines };
 }
 
-export function attachCellText(cell, value, { groupIds = [], customData, id } = {}) {
+/** The label of every filled cell, keyed `row:col`. Tombstones never count. */
+export function cellTexts(elements, cellById) {
+  const out = new Map();
+  for (const el of elements) {
+    // a tombstone still carries its old text: letting it through brought a
+    // deleted generation back the next time the table was rebuilt
+    if (el.type !== "text" || el.isDeleted || !el.text || !el.containerId) continue;
+    const cellMeta = cellById.get(el.containerId)?.customData;
+    if (!cellMeta) continue;
+    out.set(`${cellMeta.r}:${cellMeta.c}`, el);
+  }
+  return out;
+}
+
+/** The parts of a label's look that a rebuild must carry over. */
+export function textStyle(el) {
+  return {
+    fontFamily: el.fontFamily,
+    fontSize: el.fontSize,
+    textAlign: el.textAlign,
+    verticalAlign: el.verticalAlign,
+    strokeColor: el.strokeColor,
+    lineHeight: el.lineHeight,
+  };
+}
+
+export function attachCellText(cell, value, { groupIds = [], customData, id, style } = {}) {
   const padX = Math.min(CELL_PAD_X, Math.max(4, cell.width * 0.12));
   const innerWidth = Math.max(8, cell.width - padX * 2);
+  // a label the user restyled keeps its own font: a rebuild recreates the element,
+  // and a recreated label that only got its string back came back monochrome,
+  // left-aligned and in the default face
+  const family = style?.fontFamily ?? FONT_SANS;
   const preferred = Math.max(8, Math.min(20, Math.round(cell.height * 0.36)));
-  const fontSize = fitFontSize(value, innerWidth, preferred, FONT_SANS);
-  const inner = text(cell.x + padX, cell.y + cell.height / 2 - (fontSize * LINE_HEIGHT) / 2, value, fontSize, FONT_SANS, {
+  const fontSize =
+    Number(style?.fontSize) > 0 ? Number(style.fontSize) : fitFontSize(value, innerWidth, preferred, family);
+  const top = style?.verticalAlign === "top" ? cell.y + Math.min(CELL_PAD_Y, 6) : cell.y + cell.height / 2 - (fontSize * LINE_HEIGHT) / 2;
+  const inner = text(cell.x + padX, top, value, fontSize, family, {
     roughness: 0,
     groupIds,
+    ...(style?.strokeColor ? { color: style.strokeColor } : {}),
     ...(id ? { id } : {}),
   });
   // text() hardcodes containerId/verticalAlign/autoResize — bind the cell by hand
   inner.containerId = cell.id;
-  inner.verticalAlign = "middle";
+  inner.verticalAlign = style?.verticalAlign ?? "middle";
   inner.autoResize = false;
-  inner.textAlign = "left";
+  inner.textAlign = style?.textAlign ?? "left";
+  if (Number(style?.lineHeight) > 0) inner.lineHeight = style.lineHeight;
   inner.width = round(innerWidth);
   inner.height = round(fontSize * LINE_HEIGHT);
   if (customData) inner.customData = customData;

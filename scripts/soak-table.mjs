@@ -389,6 +389,25 @@ function cellAt(elements, gridId, r, c) {
   );
 }
 
+/** text -> the props a rebuild must keep, for every label bound to a grid cell. */
+function labelStyles(elements, gridId) {
+  const byId = new Map((elements || []).map((el) => [el.id, el]));
+  const out = new Map();
+  for (const el of elements || []) {
+    if (el.type !== "text" || el.isDeleted || !el.containerId) continue;
+    const cd = byId.get(el.containerId)?.customData;
+    if (!cd?.grid || cd.grid !== gridId) continue;
+    out.set(el.text, {
+      fontFamily: el.fontFamily,
+      fontSize: el.fontSize,
+      textAlign: el.textAlign,
+      verticalAlign: el.verticalAlign,
+      strokeColor: el.strokeColor,
+    });
+  }
+  return out;
+}
+
 /** grid|r|c -> text, for every text bound to a grid cell. */
 function textSlots(elements) {
   const byId = new Map((elements || []).map((el) => [el.id, el]));
@@ -1565,6 +1584,7 @@ const OPS = [
   ["split", 3],
   ["header", 2],
   ["color", 2],
+  ["font", 2],
   ["title", 2],
   ["grow-row", 2],
   ["grow-col", 2],
@@ -2133,6 +2153,87 @@ class Soak {
       }
       await this.opLog(`color ${before} -> ${next}`);
       return `color ${before} → ${next}`;
+    }
+
+    if (name === "font") {
+      // restyle a few short labels the way the text toolbar does, then let the
+      // panel rebuild the table: a rebuild recreates the label element, so this
+      // is where a label used to come back in the default face, alignment and
+      // colour. Every prop the user set must survive the update.
+      let scene0 = await this.live();
+      const hasLabel = (elements) =>
+        elements.some((el) => el.type === "text" && !el.isDeleted && el.containerId && (el.text ?? "").trim());
+      if (!hasLabel(scene0)) {
+        // nothing typed yet: a label with a look is what this op is about
+        await page.typeIntoCell(grid, 0, 0, "Total");
+        await page.typeIntoCell(grid, 1, 1, "ยอดรวม");
+        scene0 = await this.live();
+      }
+      const cells = liveCells(scene0, grid);
+      const short = scene0.filter((el) => {
+        if (el.type !== "text" || el.isDeleted || !el.containerId) return false;
+        if (!cells.some((cell) => cell.id === el.containerId)) return false;
+        return (el.text ?? "").length > 0 && (el.text ?? "").length <= 8 && !el.text.includes("\n");
+      });
+      if (!short.length) {
+        await page.typeIntoCell(grid, 2, 0, "12.50");
+        scene0 = await this.live();
+        short.push(...scene0.filter((el) => el.type === "text" && !el.isDeleted && (el.text ?? "").trim()));
+      }
+      if (!short.length) throw new Fail("ui-missing", `grid ${grid} has no short label to restyle`);
+      const wanted = {
+        fontFamily: pick(rng, [1, 3]),
+        fontSize: pick(rng, [14, 18]),
+        textAlign: pick(rng, ["center", "right"]),
+        strokeColor: pick(rng, ["#c92a2a", "#1971c2"]),
+      };
+      const ids = short.slice(0, 3).map((el) => el.id);
+      const patch = Object.entries(wanted)
+        .map(([key, value]) => `${key}: ${JSON.stringify(value)}`)
+        .join(", ");
+      const applied = await page.cdp.evaluate(`(() => {
+        const api = window.__boardsApi;
+        const ids = new Set(${JSON.stringify(ids)});
+        const next = api.getSceneElements().map((el) => (ids.has(el.id)
+          ? { ...el, ${patch}, version: el.version + 1, versionNonce: 11 }
+          : el));
+        api.updateScene({ elements: next });
+        return ids.size;
+      })()`);
+      if (!applied) throw new Fail("ui-missing", `grid ${grid} took no restyle`);
+      await sleep(200);
+      const before = labelStyles(await this.live(), grid);
+      // the rebuild path: the panel's update button when the panel will open,
+      // otherwise a row insert — both recreate every cell and its label
+      let rebuilt = false;
+      try {
+        await page.clickCell(grid, 0, 0);
+        await sleep(200);
+        await page.update();
+        rebuilt = true;
+      } catch {
+        rebuilt = false;
+      }
+      if (!rebuilt) {
+        // the header checkbox is the same update path and moves no geometry:
+        // flip it and flip it back so the table ends where it started
+        await page.toggleHeader();
+        await sleep(150);
+        await page.toggleHeader();
+      }
+      const after = labelStyles(await this.live(), grid);
+      for (const el of short.slice(0, 3)) {
+        const was = before.get(el.text);
+        const now = after.get(el.text);
+        if (!was || !now) throw new Fail("font-lost", `label "${el.text}" did not survive the update`, [el.id]);
+        for (const key of Object.keys(wanted)) {
+          if (now[key] !== was[key]) {
+            throw new Fail("font-changed", `"${el.text}" ${key}: ${was[key]} -> ${now[key]} after the table update`, [el.id]);
+          }
+        }
+      }
+      await this.opLog(`font ${JSON.stringify(wanted)} kept on ${ids.length} labels`);
+      return `font ${wanted.fontFamily}/${wanted.fontSize}px kept`;
     }
 
     if (name === "title") {

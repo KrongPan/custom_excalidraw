@@ -32,6 +32,8 @@ import {
   attachCellText,
   buildGrid,
   cellSpan,
+  cellTexts,
+  textStyle,
   healGrid,
   gridMetrics,
   isGridCell,
@@ -1980,15 +1982,13 @@ export default function App() {
       const cellIds = new Set(mine.filter((el) => isGridCell(el, meta.grid)).map((el) => el.id));
       // a cell's text is bound by containerId, not by customData: pick up both
       // shapes so older boards (whose text lost customData) migrate cleanly
-      const texts = new Map();
-      for (const el of all) {
-        // a tombstone still carries its old text: letting it through brought a
-        // deleted generation back the next time the table was rebuilt
-        if (el.type !== "text" || el.isDeleted || !el.text || !el.containerId) continue;
-        if (!cellIds.has(el.containerId)) continue;
-        const cellMeta = byId.get(el.containerId)?.customData;
-        if (cellMeta) texts.set(`${cellMeta.r}:${cellMeta.c}`, el.text);
-      }
+      // the label of every filled slot. Its style travels with it: a rebuild
+      // recreates the label element, and one that only got its string back came
+      // back in the default face, size, alignment and colour
+      const labels = cellTexts(
+        all.filter((el) => el.containerId && cellIds.has(el.containerId)),
+        byId,
+      );
       const staleText = new Set(
         all.filter((el) => el.type === "text" && el.containerId && cellIds.has(el.containerId)).map((el) => el.id),
       );
@@ -2039,14 +2039,17 @@ export default function App() {
         const { r: nr, c: nc } = el.customData;
         const source = map ? map(nr, nc) : [nr, nc];
         if (!source) continue;
-        const value = texts.get(`${source[0]}:${source[1]}`);
-        if (!value) continue;
+        const label = labels.get(`${source[0]}:${source[1]}`);
+        if (!label?.text) continue;
+        const value = label.text;
+        const style = textStyle(label);
         const { r, c } = el.customData;
         restored.push(
           attachCellText(el, value, {
             groupIds: el.groupIds ?? [],
             customData: { grid: meta.grid, r, c },
             id: `${el.id}-t`,
+            style,
           }),
         );
       }
