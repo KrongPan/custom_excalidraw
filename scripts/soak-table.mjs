@@ -510,27 +510,42 @@ function checkScene(elements) {
       push("cell-meta", `grid ${gid}: rows/cols are not positive integers (${rows}×${cols})`);
       continue;
     }
-    if (list.length !== rows * cols) {
-      push("grid-arity", `grid ${gid}: ${rows}×${cols} = ${rows * cols} cells expected, scene has ${list.length}`);
+    // a merged cell covers several slots, so the count that must equal rows*cols
+    // is the number of covered slots, not the number of rectangles
+    const covered = list.reduce((sum, cell) => sum + (Number(cell.customData.rowSpan) || 1) * (Number(cell.customData.colSpan) || 1), 0);
+    if (covered !== rows * cols) {
+      push("grid-arity", `grid ${gid}: ${rows}×${cols} = ${rows * cols} slots expected, the cells cover ${covered}`);
     }
 
     // slots ----------------------------------------------------------
+    // a merged cell owns every slot of its span, so the slot map is filled from
+    // the span rather than from the cell's top-left corner alone
+    const hasSpans = list.some((cell) => (Number(cell.customData.rowSpan) || 1) > 1 || (Number(cell.customData.colSpan) || 1) > 1);
     const slots = new Map();
+    const owners = new Map();
     for (const cell of list) {
       const { r, c } = cell.customData;
       if (!Number.isInteger(r) || !Number.isInteger(c) || r < 0 || c < 0 || r >= rows || c >= cols) {
         push("cell-range", `grid ${gid}: cell ${cell.id} sits at r=${r} c=${c} outside ${rows}×${cols}`, [cell.id]);
         continue;
       }
-      const key = `${r}:${c}`;
-      if (slots.has(key)) push("cell-duplicate", `grid ${gid}: two cells claim r=${r} c=${c}`, [cell.id, slots.get(key).id]);
-      slots.set(key, cell);
+      const spanRows = Number(cell.customData.rowSpan) || 1;
+      const spanCols = Number(cell.customData.colSpan) || 1;
+      for (let rr = r; rr < Math.min(rows, r + spanRows); rr += 1) {
+        for (let cc = c; cc < Math.min(cols, c + spanCols); cc += 1) {
+          const key = `${rr}:${cc}`;
+          if (owners.has(key)) push("cell-duplicate", `grid ${gid}: two cells cover r=${rr} c=${cc}`, [cell.id, owners.get(key)]);
+          owners.set(key, cell.id);
+        }
+      }
+      slots.set(`${r}:${c}`, cell);
     }
     for (let r = 0; r < rows; r += 1) {
       for (let c = 0; c < cols; c += 1) {
-        if (!slots.has(`${r}:${c}`)) push("cell-missing", `grid ${gid}: no cell at r=${r} c=${c}`);
+        if (!owners.has(`${r}:${c}`)) push("cell-missing", `grid ${gid}: no cell at r=${r} c=${c}`);
       }
     }
+    if (hasSpans) continue; // track geometry is checked by e2e-table-merge, which knows spans
 
     // tiling ---------------------------------------------------------
     const all = [...slots.values()];
@@ -1280,6 +1295,8 @@ class Page {
       label: "the removal pill",
     });
     await this.pressPill(axis === "row" ? ".grid-add-row-del" : ".grid-add-col-del");
+    // the cell that was selected may be the one just removed
+    this.lastCell = null;
     return grid;
   }
 
@@ -1436,6 +1453,8 @@ const OPS = [
   ["undo", 3],
   ["redo", 2],
   ["insert", 2],
+  ["merge", 3],
+  ["split", 3],
   ["header", 2],
   ["color", 2],
   ["title", 2],
@@ -1655,6 +1674,83 @@ class Soak {
     }
 
     const grid = await this.ensureSelected();
+
+    if (name === "merge" || name === "split") {
+      const spanOf = (el) => ({ rs: Number(el.customData.rowSpan) || 1, cs: Number(el.customData.colSpan) || 1 });
+      const cellsOf = (elements) => elements.filter((el) => el.type === "rectangle" && !el.isDeleted && el.customData?.grid === grid && typeof el.customData.r === "number" && typeof el.customData.c === "number");
+      // every slot of the grid covered exactly once: the one rule a merge or a
+      // split must never break, whatever else it gets wrong
+      const tiling = (elements) => {
+        const slots = new Map();
+        for (const el of cellsOf(elements)) {
+          const { rs, cs } = spanOf(el);
+          for (let r = el.customData.r; r < el.customData.r + rs; r += 1) {
+            for (let c = el.customData.c; c < el.customData.c + cs; c += 1) {
+              const key = `${r}:${c}`;
+              const seen = slots.get(key);
+              if (seen && seen !== el.id) return `slot ${key} is covered by both ${seen} and ${el.id}`;
+              slots.set(key, el.id);
+            }
+          }
+        }
+        return slots.size ? null : "the grid has no cells";
+      };
+
+      if (name === "merge") {
+        const plain = new Map(cellsOf(await this.live())
+          .filter((el) => spanOf(el).rs === 1 && spanOf(el).cs === 1)
+          .map((el) => [`${el.customData.r}:${el.customData.c}`, el]));
+        const pairs = [...plain.values()].filter((el) => plain.has(`${el.customData.r}:${el.customData.c + 1}`));
+        if (!pairs.length) {
+          await this.opLog("merge skipped: no two plain cells side by side");
+          return "no pair";
+        }
+        const one = pick(rng, pairs);
+        const two = plain.get(`${one.customData.r}:${one.customData.c + 1}`);
+        await page.clickCell(grid, one.customData.r, one.customData.c);
+        const point = await page.cellPoint(grid, two.customData.r, two.customData.c);
+        for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+          await page.cdp.mouse(type, point.x, point.y, { modifiers: 8 });
+        }
+        await sleep(150);
+        await this.page.clickMarked(
+          `[...document.querySelectorAll(".cell-edits .btn.grow")].find((node) => /รวมช่อง/.test(node.textContent))`,
+          "merge button",
+        );
+        const after = await page.settle();
+        const host = cellsOf(after.elements).find((el) => el.customData.r === one.customData.r && el.customData.c === one.customData.c);
+        if (!host || spanOf(host).cs !== 2) {
+          throw new Fail("merge", `merging r${one.customData.r}c${one.customData.c} with its right neighbour left ${host ? spanOf(host).cs : "no"} column(s)`);
+        }
+        const broken = tiling(after.elements);
+        if (broken) throw new Fail("merge-tiling", `after the merge, ${broken}`);
+        await this.opLog(`merge r${one.customData.r}c${one.customData.c}-r${two.customData.r}c${two.customData.c} grid=${grid}`);
+        return `merged ${one.id}+${two.id}`;
+      }
+
+      const merged = cellsOf(await this.live()).filter((el) => spanOf(el).rs > 1 || spanOf(el).cs > 1);
+      if (!merged.length) {
+        await this.opLog("split skipped: the selected table has no merged cell");
+        return "nothing to split";
+      }
+      const host = pick(rng, merged);
+      await page.clickCell(grid, host.customData.r, host.customData.c);
+      await this.page.clickMarked(
+        `[...document.querySelectorAll(".cell-edits .btn.grow")].find((node) => /แยกช่อง/.test(node.textContent))`,
+        "split button",
+      );
+      const after = await page.settle();
+      // only the chosen block has to come apart; other merges in the table stay
+      const still = cellsOf(after.elements).filter((el) => {
+        if (spanOf(el).rs <= 1 && spanOf(el).cs <= 1) return false;
+        return host.customData.r >= el.customData.r && host.customData.r < el.customData.r + spanOf(el).rs;
+      });
+      if (still.length) throw new Fail("split", `after the split the block at r${host.customData.r}c${host.customData.c} is still merged`);
+      const broken = tiling(after.elements);
+      if (broken) throw new Fail("split-tiling", `after the split, ${broken}`);
+      await this.opLog(`split r${host.customData.r}c${host.customData.c} grid=${grid}`);
+      return `split ${host.id}`;
+    }
 
     if (name === "cell-text" || name === "move" || name === "row-slider" || name === "col-slider") {
       const { cell } = await this.clickableCell(grid);

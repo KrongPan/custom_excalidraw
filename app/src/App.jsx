@@ -587,6 +587,9 @@ export default function App() {
   const meRef = useRef(null);
   // pending / saved / in-flight save bodies and the ids their acks carry
   const saveRef = useRef(createSaveBook());
+  // set while our own heal write is in flight, so its echo onChange does not
+  // heal the same scene a second time
+  const healEchoRef = useRef(false);
   // the board generation this tab has seen; a restore bumps it so saves and
   // frames composed before it can be refused instead of undoing the restore
   const boardEpochRef = useRef(0);
@@ -1036,13 +1039,17 @@ export default function App() {
   const queueSave = useCallback(
     (elements, appState, files) => {
       if (!boardId || goneRef.current) return;
+      // Always persist the tombstones as well. The store merges by id and keeps
+      // every element a save does not mention, so a live-only snapshot lets a
+      // cell that a merge deleted come back on the next reload or peer sync.
+      const scene = apiRef.current?.getSceneElementsIncludingDeleted?.() ?? elements;
       // the one place a theme reaches the disk: whatever appState Excalidraw
       // hands over (a heal pass, a peer's frame echoed back, a body built before
       // the toggle settled) is stamped with the choice this tab is showing, so a
       // board can only ever be saved in the theme its reader picked
-      const body = payloadFor(elements, { ...appState, theme: themeRef.current }, files);
+      const body = payloadFor(scene, { ...appState, theme: themeRef.current }, files);
       const book = saveRef.current;
-      if (staleSceneRef.current && Date.now() < staleUntilRef.current && sceneKey(elements) === staleSceneRef.current) {
+      if (staleSceneRef.current && Date.now() < staleUntilRef.current && sceneKey(scene) === staleSceneRef.current) {
         book.pending = null;
         return;
       }
@@ -1408,7 +1415,19 @@ export default function App() {
       // back and shrink the text into it once the edit is committed; the second
       // pass finds nothing to do, so this settles instead of looping.
       const api = apiRef.current;
-      const scene = api?.getSceneElementsIncludingDeleted?.() ?? elements;
+      // Heal the scene this change describes, never a later read. A rebuild
+      // (split, merge, insert) is followed by its own onChange; healing the
+      // *previous* generation from the store writes the old grid back over the
+      // new one, which is why "+1" and "update" looked like they did nothing.
+      const scene = elements;
+      // the heal write itself comes back as one onChange: repair it once, not
+      // again (syncRelations bumps versions, so a second pass is not guaranteed
+      // to settle on its own)
+      if (healEchoRef.current) {
+        healEchoRef.current = false;
+        queueSave(elements, appState, files);
+        return;
+      }
       // Excalidraw 0.18 keys: a group drag sets selectedElementsAreBeingDragged,
       // not a `draggingElement` field. The heal pass must stay out of every
       // live gesture, otherwise syncRelations and Excalidraw's own bound-arrow
@@ -1453,7 +1472,10 @@ export default function App() {
           window.requestAnimationFrame(() => {
             // a repair, not user intent: keep it out of the undo history so a
             // later Cmd+Z still steps over the edit that needed repairing
-            if (apiRef.current === api) api.updateScene({ elements: healed, captureUpdate: "NEVER" });
+            if (apiRef.current === api) {
+              healEchoRef.current = true;
+              api.updateScene({ elements: healed, captureUpdate: "NEVER" });
+            }
           });
           return;
         }
@@ -1639,7 +1661,10 @@ export default function App() {
     if (options.patch) {
       const book = saveRef.current;
       const wasSaving = isSaving(book);
-      const local = api.getSceneElements();
+      // merge against tombstones too: a correction that carries an older copy
+      // of a shape this tab replaced or deleted must not bring that copy back
+      // (a merged cell's swallowed cells, a dropped row's rectangles)
+      const local = api.getSceneElementsIncludingDeleted();
       const merged = mergeElements(local, remote.elements || []);
       if (merged.changed) api.updateScene({ elements: merged.elements });
       const full = api.getSceneElements();
@@ -1667,7 +1692,7 @@ export default function App() {
       return;
     }
 
-    const local = api.getSceneElements();
+    const local = api.getSceneElementsIncludingDeleted();
     const merged = mergeElements(local, remote.elements || []);
     if (merged.changed) api.updateScene({ elements: merged.elements });
 
@@ -1927,8 +1952,11 @@ export default function App() {
       if (!meta?.grid) throw new Error("คลิกเลือกช่องในตารางก่อน");
 
       forgetResizeDrag();
-      const all = api.getSceneElements();
-      const mine = all.filter((el) => el.customData?.grid === meta.grid);
+      // rebuild on the scene *with* tombstones: a cell an earlier merge hid is
+      // still part of the table, and dropping it here would let the save's
+      // merge-on-the-server bring it back next to the fresh generation
+      const all = api.getSceneElementsIncludingDeleted?.() ?? api.getSceneElements();
+      const mine = all.filter((el) => el.customData?.grid === meta.grid && !el.isDeleted);
       if (!mine.length) throw new Error("ไม่พบตารางที่เลือก");
 
       const cells = mine.filter((el) => isGridCell(el, meta.grid));
@@ -2008,7 +2036,22 @@ export default function App() {
           }),
         );
       }
-      const rebuilt = [...placed, ...restored];
+      // Excalidraw's updateScene drops an element that is not *newer* than the
+      // one in the scene (version, then versionNonce). Fresh cells are born at
+      // version 1 while the live cells they replace have moved on through
+      // edits, so a plain rebuild would be silently ignored — the grid state
+      // said "4 columns" while the canvas kept three. Lift every rebuilt
+      // element past its live namesake.
+      const liveVersions = new Map();
+      for (const el of [...mine, ...all.filter((one) => staleText.has(one.id))]) {
+        liveVersions.set(el.id, el.version ?? 0);
+      }
+      const rebuilt = [...placed, ...restored].map((el) => ({
+        ...el,
+        version: Math.max(el.version ?? 1, (liveVersions.get(el.id) ?? 0) + 1),
+        versionNonce: Math.floor(Math.random() * 2 ** 31),
+        updated: Date.now(),
+      }));
 
       // Rebuild in place, not at the end of the scene: the frame must stay
       // below its cells (and the table below later elements), exactly like a
@@ -2026,6 +2069,15 @@ export default function App() {
         nextElements.push(el);
       }
       if (!rebuiltPlaced) nextElements.push(...rebuilt);
+      // pin the old generation's ids as tombstones when they are gone from the
+      // rebuild: a dropped track must stay dropped after a reload or a peer sync
+      const rebuiltIds = new Set(nextElements.filter((el) => el.customData?.grid === meta.grid).map((el) => el.id));
+      for (const el of all) {
+        if (el.customData?.grid !== meta.grid || el.isDeleted) continue;
+        if (rebuiltIds.has(el.id)) continue;
+        nextElements.push({ ...el, isDeleted: true });
+        rebuiltIds.add(el.id);
+      }
       api.updateScene({
         elements: nextElements,
         // a rebuild keeps no selection: ids are positional, so the old pick
@@ -2037,8 +2089,12 @@ export default function App() {
       });
       revealElements(api, rebuilt);
       const after = api.getSceneElements();
+      setTimeout(() => {
+        const later = api.getSceneElements().filter((el) => el.customData?.grid === meta.grid).length;
+      }, 600);
       setSelectedGrid(describeGrid(after, meta.grid));
-      queueSave(after, api.getAppState(), api.getFiles());
+      const saved = api.getSceneElementsIncludingDeleted?.() ?? after;
+      queueSave(saved, api.getAppState(), api.getFiles());
       return rebuilt.length;
     },
     [describeGrid, forgetResizeDrag, queueSave],
@@ -2619,7 +2675,8 @@ export default function App() {
     const r1 = Math.max(...pick.map((cell) => cell.r + cell.rowSpan - 1));
     const c0 = Math.min(...pick.map((cell) => cell.c));
     const c1 = Math.max(...pick.map((cell) => cell.c + cell.colSpan - 1));
-    const result = mergeGridRange(api.getSceneElements(), grid, { r0, c0, r1, c1 });
+    const before = api.getSceneElementsIncludingDeleted?.() ?? api.getSceneElements();
+    const result = mergeGridRange(before, grid, { r0, c0, r1, c1 });
     if (!result.changed) throw new Error("รวมได้เฉพาะช่องที่อยู่ติดกันเป็นสี่เหลี่ยม");
     api.updateScene({
       elements: result.elements,
@@ -2628,7 +2685,10 @@ export default function App() {
     });
     const after = api.getSceneElements();
     setSelectedGrid(describeGrid(after, grid));
-    queueSave(after, api.getAppState(), api.getFiles());
+    // tombstones matter: the swallowed cells are only deleted, so the save has
+    // to carry them or a reload (or the peer tab) would bring them back
+    const saved = api.getSceneElementsIncludingDeleted?.() ?? after;
+    queueSave(saved, api.getAppState(), api.getFiles());
     return result.changed;
   }, [describeGrid, pickedCells, queueSave]);
 
@@ -2638,7 +2698,11 @@ export default function App() {
     if (!api) return 0;
     const pick = pickedCells();
     if (pick.length !== 1) throw new Error("เลือกช่องที่ถูกรวมไว้ช่องเดียว");
-    const result = splitGridCell(api.getSceneElements(), pick[0].grid, pick[0].id);
+    // split from the scene *with* tombstones: the cells an earlier merge
+    // swallowed are still there, and reviving them keeps their ids (and the
+    // text they own) instead of minting a new generation on every split
+    const input = api.getSceneElementsIncludingDeleted?.() ?? api.getSceneElements();
+    const result = splitGridCell(input, pick[0].grid, pick[0].id);
     if (!result.changed) throw new Error("ช่องนี้ไม่ได้ถูกรวมไว้");
     api.updateScene({
       elements: result.elements,
@@ -2647,7 +2711,8 @@ export default function App() {
     });
     const after = api.getSceneElements();
     setSelectedGrid(describeGrid(after, pick[0].grid));
-    queueSave(after, api.getAppState(), api.getFiles());
+    const saved = api.getSceneElementsIncludingDeleted?.() ?? after;
+    queueSave(saved, api.getAppState(), api.getFiles());
     return result.changed;
   }, [describeGrid, pickedCells, queueSave]);
 

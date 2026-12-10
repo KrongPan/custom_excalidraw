@@ -901,6 +901,48 @@ function remembersSize(cell) {
 }
 
 /**
+ * Per-track sizes of one grid, in track order.
+ *
+ * A plain cell remembers its own row height / column width (`rh` in
+ * `customData`); a merged cell also carries the size of every track it covers
+ * (`rowSizes` / `colSizes`), captured when it was merged or last resized. This
+ * is what keeps a whole-row merge, or a merge of the entire table, measurable:
+ * otherwise every track it swallows loses the plain cell that described it.
+ */
+function trackSizes(elements, gridId, axis) {
+  const rowsMode = axis === "row";
+  const sizes = new Map();
+  const put = (index, value) => {
+    const size = Number(value);
+    if (Number.isFinite(size) && size > 0 && !sizes.has(index)) sizes.set(index, round(size));
+  };
+  for (const cell of gridCells(elements, gridId)) {
+    const cd = cell.customData ?? {};
+    const { r0, c0, r1, c1 } = cellRange(cell);
+    const start = rowsMode ? r0 : c0;
+    const span = rowsMode ? r1 - r0 + 1 : c1 - c0 + 1;
+    const saved = rowsMode ? cd.rowSizes : cd.colSizes;
+    if (span > 1 && Array.isArray(saved) && saved.length === span && saved.every((n) => Number(n) > 0)) {
+      saved.forEach((size, i) => put(start + i, size));
+      continue;
+    }
+    if (span === 1) put(start, Number(rowsMode ? cd.rh : cd.cw) || (rowsMode ? cell.height : cell.width));
+  }
+  return sizes;
+}
+
+/** Sizes of the tracks in [from, to], or null when one of them is unknown. */
+function trackRun(elements, gridId, axis, from, to) {
+  const all = trackSizes(elements, gridId, axis);
+  const run = [];
+  for (let i = from; i <= to; i += 1) {
+    if (!all.has(i)) return null;
+    run.push(all.get(i));
+  }
+  return run;
+}
+
+/**
  * The value a majority of `values` agree on (rounded to 0.01); the median when
  * nothing has a majority. One mutant cell must not win against its siblings.
  */
@@ -940,52 +982,56 @@ export function snapGridTracks(elements, gridId) {
   const cells = gridCells(elements, gridId);
   if (cells.length < 2 && !cells.every(remembersSize)) return null;
 
-  // Only plain cells describe a track: a merged cell's height is the sum of the
-  // tracks it covers, so feeding it into a single row's consensus would fight
-  // the row's real cells. Every track must still have a plain cell.
+  // Every track needs a size, but not every track needs a plain cell: a merged
+  // cell remembers the sizes of the tracks it covers, so a whole-row (or even
+  // whole-table) merge still leaves the grid measurable.
   const spans = cells.map((cell) => ({ cell, ...cellSpan(cell) }));
-  const plain = spans.filter((entry) => entry.rowSpan === 1 && entry.colSpan === 1).map((entry) => entry.cell);
-  if (!plain.length) return null;
-  const rows = new Map();
-  const cols = new Map();
-  for (const cell of plain) {
-    const { r, c } = cell.customData;
-    if (!rows.has(r)) rows.set(r, []);
-    if (!cols.has(c)) cols.set(c, []);
-    rows.get(r).push(cell);
-    cols.get(c).push(cell);
+  const rowIntents = new Map();
+  const colIntents = new Map();
+  const push = (map, index, value) => {
+    const size = Number(value);
+    if (!Number.isFinite(size) || size <= 0) return;
+    if (!map.has(index)) map.set(index, []);
+    map.get(index).push(round(size));
+  };
+  for (const { cell, rowSpan, colSpan } of spans) {
+    const cd = cell.customData ?? {};
+    const r0 = cd.r | 0;
+    const c0 = cd.c | 0;
+    if (rowSpan > 1 && Array.isArray(cd.rowSizes) && cd.rowSizes.length === rowSpan) {
+      cd.rowSizes.forEach((size, i) => push(rowIntents, r0 + i, size));
+    }
+    if (colSpan > 1 && Array.isArray(cd.colSizes) && cd.colSizes.length === colSpan) {
+      cd.colSizes.forEach((size, i) => push(colIntents, c0 + i, size));
+    }
+    if (rowSpan === 1) push(rowIntents, r0, Number(cd.rh) || cell.height);
+    if (colSpan === 1) push(colIntents, c0, Number(cd.cw) || cell.width);
   }
   const lastRow = Math.max(...spans.map(({ cell, rowSpan }) => (cell.customData.r | 0) + rowSpan - 1));
   const lastCol = Math.max(...spans.map(({ cell, colSpan }) => (cell.customData.c | 0) + colSpan - 1));
-  for (let r = 0; r <= lastRow; r += 1) if (!rows.has(r)) return null;
-  for (let c = 0; c <= lastCol; c += 1) if (!cols.has(c)) return null;
-
-  // A track keeps what its cells were built with (or resized to by the sliders);
-  // only cells from older scenes, which carry no memory, fall back to agreement.
-  const trackSize = (group, key, measured) => {
-    const intent = group.map((cell) => Number(cell.customData?.[key]));
-    if (intent.length === group.length && intent.every((n) => Number.isFinite(n) && n > 0)) {
-      return consensus(intent);
-    }
-    return consensus(group.map((cell) => measured(cell)));
-  };
+  const knownRows = trackSizes(elements, gridId, "row");
+  const knownCols = trackSizes(elements, gridId, "col");
 
   const top = Math.min(...cells.map((cell) => cell.y));
   const left = Math.min(...cells.map((cell) => cell.x));
   const rowTop = new Map();
   const rowHeight = new Map();
+  const colLeft = new Map();
+  const colWidth = new Map();
   let cursor = top;
-  for (const r of [...rows.keys()].sort((a, b) => a - b)) {
-    const height = trackSize(rows.get(r), "rh", (cell) => cell.height);
+  for (let r = 0; r <= lastRow; r += 1) {
+    const intents = rowIntents.get(r);
+    const height = intents?.length ? consensus(intents) : knownRows.get(r);
+    if (!height) return null;
     rowTop.set(r, cursor);
     rowHeight.set(r, height);
     cursor += height;
   }
-  const colLeft = new Map();
-  const colWidth = new Map();
   cursor = left;
-  for (const c of [...cols.keys()].sort((a, b) => a - b)) {
-    const width = trackSize(cols.get(c), "cw", (cell) => cell.width);
+  for (let c = 0; c <= lastCol; c += 1) {
+    const intents = colIntents.get(c);
+    const width = intents?.length ? consensus(intents) : knownCols.get(c);
+    if (!width) return null;
     colLeft.set(c, cursor);
     colWidth.set(c, width);
     cursor += width;
@@ -1058,12 +1104,265 @@ export function fitCellTexts(elements, gridId) {
  * boxes. Returns null when the grid was already consistent.
  */
 export function healGrid(elements, gridId) {
-  const snapped = snapGridTracks(elements, gridId) ?? elements;
+  // Two live cells in one slot is not a shape the grid model can describe: the
+  // newer edit wins and the stale twin is tombstoned, so a race between two
+  // updates can never leave a table that double-covers a cell.
+  const deduped = dropDuplicateCells(elements, gridId) ?? elements;
+  const covered = dropCoveredCells(deduped, gridId) ?? deduped;
+  const filled = fillCoveredHoles(covered, gridId) ?? covered;
+  const rebound = rebindOrphanTexts(filled, gridId) ?? filled;
+  const merged = normalizeGridMeta(rebound, gridId) ?? rebound;
+  const single = oneTextPerCell(merged, gridId) ?? merged;
+  const snapped = snapGridTracks(single, gridId) ?? single;
   const fitted = fitCellTexts(snapped, gridId) ?? snapped;
   // an existing frame follows the new bounds; a missing one is not created here
   // (old boards migrate lazily, when a relation needs their frame)
   const framed = ensureGridFrame(fitted, gridId, { create: false }) ?? fitted;
   return framed === elements ? null : framed;
+}
+
+/**
+ * A cell shows one label. When a merge, a paste or a peer patch leaves two texts
+ * bound to the same cell they overlap and fight for the slot, so the label the
+ * user made first stays and the rest are tombstoned (undo brings them back).
+ */
+function oneTextPerCell(elements, gridId) {
+  const cells = new Set((elements || []).filter((el) => !el.isDeleted && isGridCell(el, gridId)).map((el) => el.id));
+  if (!cells.size) return null;
+  const seen = new Set();
+  const losers = new Set();
+  for (const el of elements || []) {
+    if (el.isDeleted || el.type !== "text" || !el.containerId || !cells.has(el.containerId)) continue;
+    if (seen.has(el.containerId)) losers.add(el.id);
+    else seen.add(el.containerId);
+  }
+  if (!losers.size) return null;
+  return elements.map((el) => (losers.has(el.id) ? bumpElement(el, { isDeleted: true }) : el));
+}
+
+/**
+ * rows and cols are not independent facts: they are how many slots the cells
+ * cover. An undo or a peer patch can restore only some cells of a rebuild, and
+ * then one table claims two sizes at once. The geometry decides, the cells
+ * follow it — color and header are copied from the majority for the same reason.
+ */
+function normalizeGridMeta(elements, gridId) {
+  const cells = (elements || []).filter((el) => !el.isDeleted && isGridCell(el, gridId));
+  if (cells.length < 2) return null;
+  const rows = Math.max(...cells.map((el) => (el.customData.r | 0) + Math.max(1, cellSpan(el).rowSpan)));
+  const cols = Math.max(...cells.map((el) => (el.customData.c | 0) + Math.max(1, cellSpan(el).colSpan)));
+  const tally = (read) => {
+    const counts = new Map();
+    for (const el of cells) {
+      const value = read(el);
+      counts.set(value, (counts.get(value) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+  };
+  const color = tally((el) => el.customData.color);
+  const headerRow = tally((el) => Boolean(el.customData.headerRow));
+  let touched = false;
+  const out = elements.map((el) => {
+    if (el.isDeleted || !isGridCell(el, gridId)) return el;
+    const cd = el.customData;
+    if ((cd.rows | 0) === rows && (cd.cols | 0) === cols && cd.color === color && Boolean(cd.headerRow) === headerRow) return el;
+    touched = true;
+    return bumpElement(el, { customData: { ...cd, rows, cols, color, headerRow } });
+  });
+  return touched ? out : null;
+}
+
+/**
+ * A cell that a rebuild replaced with a new id leaves its text behind: the
+ * rectangle is gone under that id but the label still points at it. The text is
+ * re-bound to the cell that owns its slot (or, for a label typed by hand with
+ * no slot of its own, the cell it sits in) and that cell remembers the label,
+ * instead of the text lingering as an orphan that never saves or renders again.
+ */
+function rebindOrphanTexts(elements, gridId) {
+  const live = (elements || []).filter((el) => !el.isDeleted && el.type === "rectangle" && isGridCell(el, gridId));
+  if (!live.length) return null;
+  const byId = new Set(live.map((el) => el.id));
+  const rebind = new Map();
+  for (const el of elements || []) {
+    if (el.isDeleted || el.type !== "text" || !el.containerId || byId.has(el.containerId)) continue;
+    const r = el.customData?.r;
+    const c = el.customData?.c;
+    const slot = typeof r === "number" && typeof c === "number"
+      ? live.find((cell) => (cell.customData.r | 0) === r && (cell.customData.c | 0) === c)
+      : null;
+    const cx = el.x + el.width / 2;
+    const cy = el.y + el.height / 2;
+    const host = slot ?? live.find((cell) => cx >= cell.x - 1 && cx <= cell.x + cell.width + 1 && cy >= cell.y - 1 && cy <= cell.y + cell.height + 1);
+    if (host) rebind.set(el.id, host);
+  }
+  if (!rebind.size) return null;
+  const held = new Map();
+  for (const [textId, host] of rebind) {
+    const list = held.get(host.id) ?? [];
+    list.push(textId);
+    held.set(host.id, list);
+  }
+  return elements.map((el) => {
+    const host = rebind.get(el.id);
+    if (host) {
+      return bumpElement(el, {
+        containerId: host.id,
+        customData: { ...el.customData, grid: host.customData.grid, r: host.customData.r, c: host.customData.c },
+      });
+    }
+    const ids = held.get(el.id);
+    if (!ids) return el;
+    const boundElements = (el.boundElements || []).filter((b) => b.type !== "text");
+    return bumpElement(el, { boundElements: [...boundElements, ...ids.map((id) => ({ type: "text", id }))] });
+  });
+}
+
+/**
+ * A grid with a merged cell always tiles it: no slot inside the block's bounds
+ * can be empty, because a person cannot delete one interior cell of a table.
+ * A rebuild that shrank a span, a peer patch or an undo can still leave a hole
+ * (the uncovered slot has no cell any more), so put a plain cell back there.
+ * A grid without merges is left alone: its cells are the user's to keep.
+ */
+function fillCoveredHoles(elements, gridId) {
+  const cells = (elements || []).filter((el) => isGridCell(el, gridId));
+  const spans = cells.filter((el) => {
+    const { rowSpan, colSpan } = cellSpan(el);
+    return rowSpan > 1 || colSpan > 1;
+  });
+  if (!spans.length) return null;
+  const metrics = gridMetrics(elements, gridId);
+  if (!metrics) return null;
+  const covered = new Set();
+  for (const el of cells) {
+    const { r0, c0, r1, c1 } = cellRange(el);
+    for (let r = r0; r <= r1; r += 1) for (let c = c0; c <= c1; c += 1) covered.add(`${r}:${c}`);
+  }
+  const template = cells.find((el) => {
+    const { rowSpan, colSpan } = cellSpan(el);
+    return rowSpan === 1 && colSpan === 1;
+  }) ?? cells[0];
+  const base = { ...template.customData };
+  delete base.rowSpan;
+  delete base.colSpan;
+  delete base.rowSizes;
+  delete base.colSizes;
+  const extra = [];
+  // a hole is usually the cell that was there before (an undo, a shrunken
+  // span) rather than a new slot: reviving the tombstone keeps its id, so the
+  // text bound to it comes back with it instead of being orphaned
+  const ghosts = (elements || []).filter(
+    (el) => el.isDeleted && el.type === "rectangle" && el.customData?.grid === gridId && typeof el.customData.r === "number",
+  );
+  const revived = new Map();
+  const revivedTexts = [];
+  const reviveCell = (ghost, row, col) => {
+    const sized = { x: round(col.left), y: round(row.top), width: round(col.width), height: round(row.height) };
+    revived.set(ghost.id, bumpElement(ghost, {
+      isDeleted: false,
+      ...sized,
+      customData: { ...ghost.customData, cw: round(col.width), rh: round(row.height) },
+    }));
+    for (const text of elements) {
+      if (text.isDeleted && text.type === "text" && text.containerId === ghost.id) {
+        revivedTexts.push(bumpElement(text, { isDeleted: false, containerId: ghost.id }));
+      }
+    }
+  };
+  for (const row of metrics.rows) {
+    for (const col of metrics.cols) {
+      if (covered.has(`${row.r}:${col.c}`)) continue;
+      const ghost = ghosts.find((el) => !revived.has(el.id) && (el.customData.r | 0) === row.r && (el.customData.c | 0) === col.c);
+      if (ghost) {
+        reviveCell(ghost, row, col);
+        continue;
+      }
+      extra.push({
+        ...template,
+        id: nextId("rect"[0]),
+        x: round(col.left),
+        y: round(row.top),
+        width: round(col.width),
+        height: round(row.height),
+        seed: randInt(2 ** 31),
+        version: 1,
+        versionNonce: randInt(2 ** 31),
+        updated: Date.now(),
+        boundElements: null,
+        customData: { ...base, r: row.r, c: col.c, cw: round(col.width), rh: round(row.height) },
+      });
+    }
+  }
+  if (!extra.length && !revived.size) return null;
+  const kept = elements.map((el) => revived.get(el.id) ?? el);
+  return [...kept.filter((el) => !revivedTexts.some((text) => text.id === el.id)), ...revivedTexts, ...extra];
+}
+
+/**
+ * A merged cell covers its slots. A plain cell left alive inside that span is
+ * not a table any longer: two cells double-cover the block, so the covered one
+ * is tombstoned (with its text) and the span wins. Same for a smaller merge that
+ * sits inside a bigger one. Without this, a rebuild, a peer patch or an undo can
+ * leave the old cells of a merge alive next to the block that swallowed them.
+ */
+function dropCoveredCells(elements, gridId) {
+  const cells = (elements || []).filter((el) => isGridCell(el, gridId));
+  const spans = cells
+    .map((el) => ({ el, ...cellSpan(el) }))
+    .filter((entry) => entry.rowSpan > 1 || entry.colSpan > 1)
+    .sort((a, b) => b.el.width * b.el.height - a.el.width * a.el.height || (b.el.version || 0) - (a.el.version || 0));
+  if (!spans.length) return null;
+  const kept = [];
+  const losers = new Set();
+  for (const entry of spans) {
+    const r0 = entry.el.customData.r | 0;
+    const c0 = entry.el.customData.c | 0;
+    const r1 = r0 + entry.rowSpan - 1;
+    const c1 = c0 + entry.colSpan - 1;
+    const swallowed = kept.some((host) => r0 >= host.r0 && r1 <= host.r1 && c0 >= host.c0 && c1 <= host.c1);
+    if (swallowed) losers.add(entry.el.id);
+    else kept.push({ host: entry.el, r0, c0, r1, c1 });
+  }
+  for (const el of cells) {
+    const { rowSpan, colSpan } = cellSpan(el);
+    if (rowSpan > 1 || colSpan > 1) continue;
+    const r = el.customData.r | 0;
+    const c = el.customData.c | 0;
+    if (kept.some((host) => host.host.id !== el.id && r >= host.r0 && r <= host.r1 && c >= host.c0 && c <= host.c1)) {
+      losers.add(el.id);
+    }
+  }
+  if (!losers.size) return null;
+  return elements.map((el) => {
+    if (losers.has(el.id)) return bumpElement(el, { isDeleted: true, containerId: null });
+    if (el.type === "text" && el.containerId && losers.has(el.containerId)) return bumpElement(el, { isDeleted: true, containerId: null });
+    return el;
+  });
+}
+
+/** Tombstone every live cell that shares a slot with a newer one. */
+function dropDuplicateCells(elements, gridId) {
+  const groups = new Map();
+  for (const el of elements || []) {
+    if (!isGridCell(el, gridId)) continue;
+    const key = `${el.customData.r | 0}:${el.customData.c | 0}`;
+    const list = groups.get(key) ?? [];
+    list.push(el);
+    groups.set(key, list);
+  }
+  const losers = new Set();
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    const [keep] = [...list].sort((a, b) => (b.version || 0) - (a.version || 0) || b.width * b.height - a.width * a.height);
+    for (const el of list) if (el !== keep) losers.add(el.id);
+  }
+  if (!losers.size) return null;
+  return elements.map((el) => {
+    if (losers.has(el.id)) return bumpElement(el, { isDeleted: true });
+    if (el.type === "text" && el.containerId && losers.has(el.containerId)) return bumpElement(el, { isDeleted: true });
+    return el;
+  });
 }
 
 /** Rectangle cells of one grid, deleted ones excluded; the frame is not a cell. */
@@ -1091,6 +1390,30 @@ export function gridMetrics(elements, gridId) {
     rowBottom.set(r1, Math.max(rowBottom.get(r1) ?? -Infinity, cell.y + cell.height));
     colLeft.set(c0, Math.min(colLeft.get(c0) ?? Infinity, cell.x));
     colRight.set(c1, Math.max(colRight.get(c1) ?? -Infinity, cell.x + cell.width));
+  }
+  // A merge that swallowed every cell of a track leaves no outside cell to
+  // measure it; the merged cell's own per-track sizes fill those holes.
+  for (const cell of cells) {
+    const cd = cell.customData ?? {};
+    const { r0, c0, r1, c1 } = cellRange(cell);
+    if (r1 > r0 && Array.isArray(cd.rowSizes) && cd.rowSizes.length === r1 - r0 + 1) {
+      let cursor = rowTop.get(r0) ?? cell.y;
+      cd.rowSizes.forEach((size, i) => {
+        if (!(Number(size) > 0)) return;
+        rowTop.set(r0 + i, round(cursor));
+        rowBottom.set(r0 + i, round(cursor + Number(size)));
+        cursor += Number(size);
+      });
+    }
+    if (c1 > c0 && Array.isArray(cd.colSizes) && cd.colSizes.length === c1 - c0 + 1) {
+      let cursor = colLeft.get(c0) ?? cell.x;
+      cd.colSizes.forEach((size, i) => {
+        if (!(Number(size) > 0)) return;
+        colLeft.set(c0 + i, round(cursor));
+        colRight.set(c0 + i, round(cursor + Number(size)));
+        cursor += Number(size);
+      });
+    }
   }
   const rows = [...rowTop.keys()]
     .sort((a, b) => a - b)
@@ -1189,10 +1512,30 @@ function resizeTrack(elements, gridId, { axis, index, size, min, max, rewrap = t
       changed += 1;
       // the track that was resized remembers its new size; a shifted cell keeps its own
       const moved = box.width !== el.width ? { cw: box.width } : box.height !== el.height ? { rh: box.height } : null;
+      // a merged cell also has to remember the track inside it, or the per-track
+      // memory it carries would put the old size back on the next heal
+      const span = cellRange(el);
+      const count = rowsMode ? span.r1 - span.r0 + 1 : span.c1 - span.c0 + 1;
+      const start = rowsMode ? span.r0 : span.c0;
+      let sizes = null;
+      if (count > 1 && index >= start && index < start + count) {
+        const key = rowsMode ? "rowSizes" : "colSizes";
+        const saved = el.customData?.[key];
+        sizes = Array.isArray(saved) && saved.length === count ? [...saved] : null;
+        if (!sizes) {
+          const known = trackSizes(elements, gridId, axis);
+          sizes = [];
+          for (let i = 0; i < count; i += 1) {
+            sizes.push(known.get(start + i) ?? round((rowsMode ? el.height : el.width) / count));
+          }
+        }
+        sizes[index - start] = next;
+      }
+      const patch = moved || sizes ? { ...moved, ...(sizes ? { [rowsMode ? "rowSizes" : "colSizes"]: sizes } : {}) } : null;
       return {
         ...el,
         ...box,
-        ...(moved && el.customData ? { customData: { ...el.customData, ...moved } } : {}),
+        ...(patch && el.customData ? { customData: { ...el.customData, ...patch } } : {}),
         version: (el.version || 1) + 1,
         versionNonce: randInt(1e9),
         updated: now,
@@ -1254,15 +1597,10 @@ export function mergeGridRange(elements, gridId, range) {
     }
   }
 
-  const keep = new Set(inside.map((cell) => cell.id));
-  const outside = cells.filter((cell) => !keep.has(cell.id));
-  const witness = (index, axis) =>
-    outside.some((cell) => {
-      const span = cellRange(cell);
-      return axis === "row" ? index >= span.r0 && index <= span.r1 : index >= span.c0 && index <= span.c1;
-    });
-  for (let r = r0; r <= r1; r += 1) if (!witness(r, "row")) return { elements: list, changed: 0, reason: "row" };
-  for (let c = c0; c <= c1; c += 1) if (!witness(c, "col")) return { elements: list, changed: 0, reason: "col" };
+  const rowSizes = trackRun(list, gridId, "row", r0, r1);
+  const colSizes = trackRun(list, gridId, "col", c0, c1);
+  if (!rowSizes) return { elements: list, changed: 0, reason: "row" };
+  if (!colSizes) return { elements: list, changed: 0, reason: "col" };
 
   const left = Math.min(...inside.map((el) => el.x));
   const top = Math.min(...inside.map((el) => el.y));
@@ -1274,6 +1612,9 @@ export function mergeGridRange(elements, gridId, range) {
       return span.r0 === r0 && span.c0 === c0;
     }) ?? inside[0];
   const drop = new Set(inside.filter((el) => el.id !== host.id).map((el) => el.id));
+  // The swallowed cells and their texts are tombstoned, never removed: the save
+  // path merges boards by keeping elements it was not sent, so an element that
+  // simply disappears here would come back on reload or from the other tab.
   const dropText = new Set(
     list.filter((el) => el.type === "text" && el.containerId && drop.has(el.containerId)).map((el) => el.id),
   );
@@ -1291,8 +1632,28 @@ export function mergeGridRange(elements, gridId, range) {
       colSpan: c1 - c0 + 1,
       cw: round(right - left),
       rh: round(bottom - top),
+      rowSizes,
+      colSizes,
     },
   });
+  // The words of the top-left cell win; when that cell is empty but the range
+  // is growing an existing merged block, the block's own words follow it up to
+  // the new host instead of vanishing.
+  const textIn = (cellIdValue) =>
+    list.find((el) => el.type === "text" && !el.isDeleted && el.containerId === cellIdValue);
+  const donor =
+    (textIn(host.id) && host) ||
+    inside
+      .filter((el) => {
+        const span = cellRange(el);
+        return span.r1 > span.r0 || span.c1 > span.c0;
+      })
+      .sort((a, b) => a.customData.r - b.customData.r || a.customData.c - b.customData.c)
+      .find((el) => textIn(el.id));
+  const hostText = donor ? textIn(donor.id) : null;
+  const centred = hostText
+    ? bumpElement(hostText, { ...refitCellText(hostText, merged, true), containerId: merged.id })
+    : null;
 
   const out = [];
   for (const el of list) {
@@ -1300,7 +1661,18 @@ export function mergeGridRange(elements, gridId, range) {
       out.push(merged);
       continue;
     }
-    if (drop.has(el.id) || dropText.has(el.id)) continue;
+    if (el.id === centred?.id) {
+      out.push(centred);
+      continue;
+    }
+    if (drop.has(el.id)) {
+      out.push(bumpElement(el, { isDeleted: true, containerId: null }));
+      continue;
+    }
+    if (dropText.has(el.id)) {
+      out.push(bumpElement(el, { isDeleted: true, containerId: null }));
+      continue;
+    }
     out.push(el);
   }
   return { elements: healGrid(out, gridId) ?? out, changed: 1, cellId: merged.id };
@@ -1308,7 +1680,7 @@ export function mergeGridRange(elements, gridId, range) {
 
 /** Split a merged cell back into the plain cells of its tracks. */
 export function splitGridCell(elements, gridId, cellId) {
-  const list = elements || [];
+  const list = dropDuplicateCells(elements || [], gridId) ?? (elements || []);
   const cell = gridCells(list, gridId).find((el) => el.id === cellId);
   if (!cell) return { elements: list, changed: 0, reason: "missing" };
   const { rowSpan, colSpan } = cellSpan(cell);
@@ -1316,53 +1688,134 @@ export function splitGridCell(elements, gridId, cellId) {
   const metrics = gridMetrics(list, gridId);
   if (!metrics) return { elements: list, changed: 0, reason: "missing" };
   const { r0, c0, r1, c1 } = cellRange(cell);
-  const rows = metrics.rows.filter((row) => row.r >= r0 && row.r <= r1);
-  const cols = metrics.cols.filter((col) => col.c >= c0 && col.c <= c1);
+  const cd = cell.customData ?? {};
+  // The merged cell carries the size of every track it covers; fall back to the
+  // grid metrics for cells merged before that memory existed.
+  const savedRows =
+    Array.isArray(cd.rowSizes) && cd.rowSizes.length === rowSpan && cd.rowSizes.every((n) => Number(n) > 0)
+      ? cd.rowSizes.map(Number)
+      : null;
+  const savedCols =
+    Array.isArray(cd.colSizes) && cd.colSizes.length === colSpan && cd.colSizes.every((n) => Number(n) > 0)
+      ? cd.colSizes.map(Number)
+      : null;
+  let rows = metrics.rows.filter((row) => row.r >= r0 && row.r <= r1);
+  let cols = metrics.cols.filter((col) => col.c >= c0 && col.c <= c1);
+  if (savedRows) {
+    let cursor = Math.min(cell.y, rows[0]?.top ?? cell.y);
+    rows = savedRows.map((height, i) => {
+      const entry = { r: r0 + i, top: round(cursor), height: round(height) };
+      cursor += height;
+      return entry;
+    });
+  }
+  if (savedCols) {
+    let cursor = Math.min(cell.x, cols[0]?.left ?? cell.x);
+    cols = savedCols.map((width, i) => {
+      const entry = { c: c0 + i, left: round(cursor), width: round(width) };
+      cursor += width;
+      return entry;
+    });
+  }
   if (rows.length !== rowSpan || cols.length !== colSpan) return { elements: list, changed: 0, reason: "range" };
 
-  const groupId = `g${gridId}`;
+  const groupIds = cell.groupIds?.length ? cell.groupIds : [`g${gridId}`];
+  const plainCd = (source, r, c, width, height) => {
+    const next = { ...source, r, c, cw: round(width), rh: round(height) };
+    delete next.rowSpan;
+    delete next.colSpan;
+    delete next.rowSizes;
+    delete next.colSizes;
+    return next;
+  };
+  // Cells swallowed by an earlier merge are still in the scene as tombstones.
+  // Reviving them (same ids, same text binding) is what keeps undo/redo and a
+  // reload from duplicating the cell that the split is bringing back.
+  const tombstones = new Map();
+  for (const el of list) {
+    if (el.type !== "rectangle" || !el.isDeleted) continue;
+    const other = el.customData;
+    if (!other || other.grid !== gridId || !Number.isFinite(other.r) || !Number.isFinite(other.c)) continue;
+    const r = other.r | 0;
+    const c = other.c | 0;
+    if (r < r0 || r > r1 || c < c0 || c > c1) continue;
+    const key = `${r}:${c}`;
+    if (!tombstones.has(key)) tombstones.set(key, el);
+  }
+  const liveText = (cellIdValue) => list.find((el) => el.type === "text" && !el.isDeleted && el.containerId === cellIdValue);
+  const leftoverText = (dead) => {
+    const bound = Array.isArray(dead.boundElements) ? dead.boundElements : [];
+    return bound.filter((entry) => !list.some((el) => el.id === entry.id && el.type === "text" && el.isDeleted));
+  };
+
   const fresh = [];
+  const hostText = liveText(cell.id);
   let first = true;
   for (const row of rows) {
     for (const col of cols) {
-      const base = {
+      const box = {
         x: round(col.left),
         y: round(row.top),
         width: round(col.width),
         height: round(row.height),
       };
       if (first) {
-        const cd = { ...cell.customData, r: row.r, c: col.c, cw: base.width, rh: base.height };
-        delete cd.rowSpan;
-        delete cd.colSpan;
-        fresh.push(bumpElement(cell, { ...base, customData: cd }));
+        const revived = bumpElement(cell, { ...box, customData: plainCd(cd, row.r, col.c, box.width, box.height) });
+        fresh.push(revived);
+        if (hostText) {
+          fresh.push(bumpElement(hostText, refitCellText(hostText, { ...box }, true)));
+        }
         first = false;
         continue;
       }
-      const cd = { ...cell.customData, r: row.r, c: col.c, cw: base.width, rh: base.height };
-      delete cd.rowSpan;
-      delete cd.colSpan;
-      const clone = {
+      const found = tombstones.get(`${row.r}:${col.c}`);
+      // Only a tombstone that still describes *this* box is the cell the split
+      // is bringing back. One left by an earlier generation (a row or column
+      // dropped since, a merge whose tracks moved) carries stale geometry and
+      // reviving it would put a cell back where the table no longer has a slot.
+      const dead =
+        found &&
+        Math.abs(found.x - box.x) <= 1.5 &&
+        Math.abs(found.y - box.y) <= 1.5 &&
+        Math.abs(found.width - box.width) <= 1.5 &&
+        Math.abs(found.height - box.height) <= 1.5
+          ? found
+          : null;
+      if (dead) {
+        fresh.push(
+          bumpElement(dead, {
+            ...box,
+            isDeleted: false,
+            groupIds,
+            boundElements: leftoverText(dead),
+            customData: plainCd(dead.customData ?? {}, row.r, col.c, box.width, box.height),
+          }),
+        );
+        continue;
+      }
+      fresh.push({
         ...cell,
-        ...base,
+        ...box,
         id: nextId("rect"[0]),
-        groupIds: cell.groupIds?.length ? cell.groupIds : [groupId],
+        groupIds,
         seed: randInt(2 ** 31),
+        boundElements: null,
         version: 1,
         versionNonce: randInt(2 ** 31),
         updated: Date.now(),
-        customData: cd,
-      };
-      fresh.push(clone);
+        customData: plainCd(cd, row.r, col.c, box.width, box.height),
+      });
     }
   }
 
+  const added = new Set(fresh.map((el) => el.id));
   const out = [];
   for (const el of list) {
     if (el.id === cell.id) {
       out.push(...fresh);
       continue;
     }
+    if (added.has(el.id)) continue;
     out.push(el);
   }
   return { elements: healGrid(out, gridId) ?? out, changed: 1, cellIds: fresh.map((el) => el.id) };
@@ -1395,6 +1848,16 @@ export function applySpanRects(cells, gridId, rects) {
     const right = Math.max(...inside.map((el) => el.x + el.width));
     const bottom = Math.max(...inside.map((el) => el.y + el.height));
     const host = inside.find((el) => (el.customData.r | 0) === r0 && (el.customData.c | 0) === c0) ?? inside[0];
+    // every covered track is a plain cell right now, so its size can be read
+    // before the merge hides it
+    const rowSizes = [];
+    const colSizes = [];
+    for (let i = 0; i < rowSpan; i += 1) {
+      rowSizes.push(round(inside.find((el) => (el.customData.r | 0) === r0 + i)?.height ?? 0));
+    }
+    for (let i = 0; i < colSpan; i += 1) {
+      colSizes.push(round(inside.find((el) => (el.customData.c | 0) === c0 + i)?.width ?? 0));
+    }
     const merged = bumpElement(host, {
       x: round(left),
       y: round(top),
@@ -1408,9 +1871,18 @@ export function applySpanRects(cells, gridId, rects) {
         colSpan,
         cw: round(right - left),
         rh: round(bottom - top),
+        rowSizes,
+        colSizes,
       },
     });
-    out = out.filter((el) => el.id === host.id || !inside.includes(el)).map((el) => (el.id === host.id ? merged : el));
+    const dropped = new Set(inside.filter((el) => el.id !== host.id).map((el) => el.id));
+    const hostText = out.find((el) => el.type === "text" && !el.isDeleted && el.containerId === host.id);
+    const centred = hostText ? { ...bumpElement(hostText, refitCellText(hostText, merged, true)) } : null;
+    out = out.filter((el) => {
+      if (el.type === "text" && el.containerId && dropped.has(el.containerId)) return false;
+      return el.id === host.id || el.id === centred?.id || !inside.includes(el);
+    });
+    out = out.map((el) => (el.id === host.id ? merged : el.id === centred?.id ? centred : el));
   }
   return out;
 }
