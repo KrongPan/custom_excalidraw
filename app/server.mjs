@@ -53,12 +53,23 @@ import { WebSocketServer } from "ws";
 import { createIdentity, decodeHeaderValue, isAnonymous } from "./identity.mjs";
 import { createOidc, validReturnTo } from "./oidc.mjs";
 import { mergeScene } from "./src/sceneMerge.js";
+import { renderDrawdbShell } from "./drawdbShell.mjs";
+import {
+  BOARD_TYPE_DRAWDB,
+  BOARD_TYPES,
+  DiagramError,
+  boardTypeOf,
+  createDrawdbBoards,
+  normalizeBoardType,
+} from "./drawdbBoards.mjs";
 import * as store from "./db.mjs";
 
 const PORT = Number(process.env.PORT || 5002);
 const DATA_DIR = resolve(process.env.DATA_DIR || "./gallery/scenes");
 const APP_DIR = resolve(process.env.APP_DIR || "./app/dist");
 const GALLERY_DIR = resolve(process.env.GALLERY_DIR || "./gallery/site");
+// drawDB is vendored and built separately; its SPA is mounted at /drawdb/.
+const DRAWDB_DIR = resolve(process.env.DRAWDB_DIR || "./vendor/drawdb/dist");
 const GALLERY_BUILD = process.env.GALLERY_BUILD ? resolve(process.env.GALLERY_BUILD) : "";
 /*
  * History is two tiers of gzip snapshots, not one copy per save: autosave made
@@ -269,6 +280,18 @@ async function readBody(req) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString("utf8");
+}
+
+/** The raw body, for binary uploads (the drawDB preview PNG). */
+async function readBufferBody(req, limit = MAX_BODY) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw Object.assign(new Error("body too large"), { status: 413 });
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }
 
 /**
@@ -1097,6 +1120,18 @@ function withBoardLock(id, fn) {
   );
   return next;
 }
+/* drawDB diagrams share the board folder with the Excalidraw scene, so one
+ * room/identity check governs both editors and the provider never learns how
+ * the lock is implemented. */
+const drawdb = createDrawdbBoards({
+  dataDir: DATA_DIR,
+  withBoardLock,
+  writeAtomic,
+  readMeta,
+  readVersion: (id) => store.getDrawdbVersion(id),
+  writeVersion: (id, version) => store.setDrawdbVersion(id, version),
+});
+
 
 /* ----------------------------------------------------------------- actors */
 
@@ -1175,16 +1210,12 @@ async function stampMetaActor(id, actor, { created = false } = {}) {
 /* --------------------------------------------------------------------- meta */
 
 /*
- * `gallery/scenes/<id>/meta.json` is an optional sidecar:
- * { title, subtitle, tags, groupId, roomId }. It holds the board's display
- * name and the one กลุ่ม it is filed under while the scene file stays a pure
- * Excalidraw document. A board belongs to at most one group; the older
- * `groupIds` array is still read (its first live entry wins) so sidecars
- * written by the many-to-many release keep working, and the boot migration
- * trims them to one.
- * Missing, empty or broken sidecars all read as "no metadata".
- * A legacy `<id>.meta.json` next to the flat scene is read until the board is
- * migrated into its folder.
+ * Board metadata lives in the database (app/db.mjs), not in a sidecar file:
+ * { title, subtitle, tags, groupId, roomId, type }. `type` is `excalidraw`
+ * unless the board was created as drawDB, and every legacy board defaults to
+ * Excalidraw. A board belongs to at most one group; the older `groupIds`
+ * array is still read on the way in (its first live entry wins) so rows
+ * written by the many-to-many release keep working.
  */
 
 const META_TITLE_MAX = 120;
@@ -1249,6 +1280,7 @@ function metaView(id, meta, { groupId = groupIdOf(meta), roomId, tagDetails = []
     groupId: groupId || null,
     groupIds: groupId ? [groupId] : [],
     roomId: roomId || (ROOM_ID_RE.test(filed) ? filed : null),
+    type: boardTypeOf(meta),
   };
 }
 
@@ -1375,6 +1407,11 @@ async function apiMetaPatch(res, req, id) {
       }
 
       const next = {};
+      // the kind is part of the board, not a create-time flag: a rename or a
+      // move must not turn a drawDB board back into an Excalidraw one. Only an
+      // explicit sidecar value is carried, so a legacy board keeps its old
+      // shape (absence still means Excalidraw).
+      if (current.type === "drawdb" || current.type === "excalidraw") next.type = current.type;
       const nextTitle = hasTitle ? title : typeof current.title === "string" ? current.title : "";
       if (nextTitle) next.title = nextTitle;
       if (typeof current.subtitle === "string" && current.subtitle) next.subtitle = current.subtitle;
@@ -1407,11 +1444,8 @@ async function apiMetaPatch(res, req, id) {
         if (typeof updatedAt === "string" && updatedAt) next.updatedAt = updatedAt;
       }
 
-      // nothing custom left: the sidecar goes away instead of holding `{}`
-      const empty =
-        !next.title && !next.subtitle && !next.tags && !nextGroup && !next.roomId && !createdBy && !updatedBy;
-      if (!empty) await writeMeta(id, next);
-      else await clearMeta(id);
+      // a board row always exists, so write it even when only the type is set
+      await writeMeta(id, next);
       return { meta: next, groupId: nextGroup, roomId: nextRoomId || null, moved: hasRoom };
     });
 
@@ -1427,7 +1461,8 @@ async function apiMetaPatch(res, req, id) {
     roomId: outcome.roomId,
     tagDetails: await store.getEffectiveTags(id),
   });
-  broadcast(id, { type: "meta", ...view });
+  // a meta frame's envelope type must stay "meta", so stamp it last
+  broadcast(id, { ...view, type: "meta" });
   log("meta", id, view.title, outcome.moved ? `→ ${outcome.roomId}` : "");
   scheduleGalleryRebuild();
   json(res, 200, view);
@@ -2171,6 +2206,7 @@ function plainCatalogueEntry(slug, meta, info, elements, roomId) {
     thumb: false,
     mtime: Math.round(info.mtimeMs),
     roomId,
+    type: boardTypeOf(meta),
   };
 }
 
@@ -2180,7 +2216,7 @@ async function catalogueEntries(boards, rooms, room) {
       const meta = await readMeta(board.slug);
       const boardRoom = roomOfMeta(rooms, meta);
       if (!boardRoom || boardRoom.id !== room.id) return null;
-      const entry = { ...board, roomId: boardRoom.id };
+      const entry = { ...board, roomId: boardRoom.id, type: boardTypeOf(meta) };
       if (typeof entry.mtime !== "number") entry.mtime = await sceneMtime(board.slug);
       return { index, entry };
     }),
@@ -2954,14 +2990,24 @@ async function apiList(res, req) {
   const visible = AUTH_OFF ? null : new Set(visibleRooms(rooms, req.user).map((room) => room.id));
   for (const [id, path] of await listBoards()) {
     try {
-      const info = await stat(path);
+      let info = await stat(path);
       const meta = await readMeta(id);
+      const type = boardTypeOf(meta);
       const room = roomOfMeta(rooms, meta);
       // a board of somebody else's room is not in this list, not even as a row
       if (visible && !(room ? visible.has(room.id) : isRoomAdmin(req.user))) continue;
       if (only !== undefined && room?.id !== only) continue;
       const groupId = groupIdOf(meta, live);
-      const elements = await countElements(id, path, info);
+      // drawDB keeps its document next to the placeholder scene; its size and
+      // mtime are what the card's "232 B" and sort order should follow.
+      if (type === BOARD_TYPE_DRAWDB) {
+        try {
+          info = await stat(join(boardDir(id), "drawdb.json"));
+        } catch {
+          /* created but never saved: keep the placeholder scene's stat */
+        }
+      }
+      const elements = type === BOARD_TYPE_DRAWDB ? 0 : await countElements(id, path, info);
       boards.push({
         id,
         title: meta?.title ? String(meta.title) : id,
@@ -2974,6 +3020,7 @@ async function apiList(res, req) {
         bytes: info.size,
         updated: info.mtimeMs,
         elements,
+        type,
       });
     } catch {
       /* racing delete */
@@ -2990,12 +3037,20 @@ async function apiList(res, req) {
 async function apiCreate(res, req) {
   let wanted = "";
   let roomWanted;
+  let type = "excalidraw";
   try {
     const raw = await readBody(req);
     if (raw.trim()) {
       const body = JSON.parse(raw);
       wanted = body?.name || "";
       roomWanted = body?.roomId;
+      if (body?.type !== undefined) {
+        const normalized = normalizeBoardType(body.type);
+        if (!normalized) {
+          return fail(res, 400, `expected "type" to be one of ${BOARD_TYPES.join(", ")}`);
+        }
+        type = normalized;
+      }
     }
   } catch {
     /* empty body is fine */
@@ -3013,12 +3068,111 @@ async function apiCreate(res, req) {
   boardEpochs.delete(id);
   await mkdir(boardDir(id), { recursive: true });
   await writeAtomic(scenePath(id), `${JSON.stringify(scene, null, 2)}\n`);
-  // the room is written before the actor: stampMetaActor merges into the sidecar
-  if (target.room) await writeMeta(id, { roomId: target.room.id });
+  // the room and kind are written before the actor: stampMetaActor merges into
+  // the same row, and the row already exists thanks to the scene write above
+  await writeMeta(id, {
+    ...(target.room ? { roomId: target.room.id } : {}),
+    type,
+  });
   await stampMetaActor(id, actorOfRequest(req), { created: true });
   log("created", id, target.room ? `in ${target.room.id}` : "");
   scheduleGalleryRebuild();
-  json(res, 201, { id, scene, roomId: target.room?.id || null });
+  json(res, 201, { id, scene, roomId: target.room?.id || null, type });
+}
+
+
+/* ------------------------------------------------------------- drawDB boards */
+
+/**
+ * A drawDB endpoint is still a board endpoint: the room check runs first, and a
+ * board created before drawDB existed answers 400, not a half-written diagram.
+ */
+async function drawdbBoard(req, res, id) {
+  const access = await enterBoard(req, res, id);
+  if (!access) return null;
+  if (boardTypeOf(access.meta) !== BOARD_TYPE_DRAWDB) {
+    fail(res, 400, "board is not a drawDB board");
+    return null;
+  }
+  return access;
+}
+
+function drawdbError(res, error) {
+  if (error instanceof DiagramError) return fail(res, error.status, error.message);
+  throw error;
+}
+
+async function apiDrawdbGet(res, req, id) {
+  if (!(await drawdbBoard(req, res, id))) return;
+  json(res, 200, await drawdb.read(id));
+}
+
+async function apiDrawdbPut(res, req, id) {
+  if (!(await drawdbBoard(req, res, id))) return;
+  const body = await readJsonObject(req, res);
+  if (!body) return;
+  if (!Number.isInteger(body.version) || body.version < 0) {
+    return fail(res, 400, 'expected "version" to be a non-negative integer');
+  }
+  try {
+    const saved = await drawdb.save(id, body.version, body.diagram, actorOfRequest(req));
+    if (saved.conflict) {
+      return fail(res, 409, "diagram changed in another tab", { version: saved.version });
+    }
+    json(res, 200, { version: saved.version, updatedAt: saved.updatedAt });
+  } catch (error) {
+    drawdbError(res, error);
+  }
+}
+
+async function apiDrawdbPreviewPut(res, req, id) {
+  if (!(await drawdbBoard(req, res, id))) return;
+  let buffer;
+  try {
+    buffer = await readBufferBody(req, 6 * 1024 * 1024);
+  } catch (error) {
+    return fail(res, error.status || 400, error.message);
+  }
+  try {
+    await drawdb.writePreview(id, buffer);
+    json(res, 200, { ok: true, bytes: buffer.length });
+  } catch (error) {
+    drawdbError(res, error);
+  }
+}
+
+async function apiDrawdbExport(res, req, id) {
+  if (!(await drawdbBoard(req, res, id))) return;
+  const envelope = await drawdb.read(id);
+  if (!envelope.diagram) return fail(res, 404, "diagram not found");
+  send(res, 200, `${JSON.stringify(envelope.diagram, null, 2)}\n`, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Disposition": `attachment; filename="${id}.drawdb.json"`,
+    "Cache-Control": "no-store",
+  });
+}
+
+async function apiDrawdbHistory(res, req, id) {
+  if (!(await drawdbBoard(req, res, id))) return;
+  json(res, 200, await drawdb.listSnapshots(id));
+}
+
+async function apiDrawdbRestore(res, req, id) {
+  if (!(await drawdbBoard(req, res, id))) return;
+  const body = await readJsonObject(req, res);
+  if (!body) return;
+  if (typeof body.name !== "string" || !body.name) {
+    return fail(res, 400, 'expected "name" of a snapshot');
+  }
+  try {
+    const restored = await drawdb.restoreSnapshot(id, body.name, actorOfRequest(req));
+    if (restored.conflict) {
+      return fail(res, 409, "diagram changed in another tab", { version: restored.version });
+    }
+    json(res, 200, { version: restored.version, updatedAt: restored.updatedAt });
+  } catch (error) {
+    drawdbError(res, error);
+  }
 }
 
 async function apiGet(res, req, id) {
@@ -3205,6 +3359,9 @@ async function apiDelete(res, req, id) {
     }
     rooms.delete(id);
   }
+  // the folder is gone, so the metadata row and its links must go with it;
+  // otherwise a stale row keeps answering access checks and previews
+  await store.deleteBoardMeta(id);
   log("deleted", id);
   scheduleGalleryRebuild();
   json(res, 200, { id, deleted: true });
@@ -3686,7 +3843,7 @@ heartbeat.unref?.();
  * no identity, exactly like /api/* — a gate on the /api/ prefix alone lets a
  * scene download or a thumbnail walk around it.
  */
-const BOARD_CONTENT_RE = /^\/(?:scenes\/|gallery(?:\/|$)|b\/[^/]+\/?$)/;
+const BOARD_CONTENT_RE = /^\/(?:scenes\/|gallery(?:\/|$)|b\/[^/]+\/?$|d\/[^/]+\/?$|preview\/|drawdb(?:\/|$))/;
 const isBoardContent = (path) =>
   path === "/" ||
   path === "/index.html" ||
@@ -3698,7 +3855,7 @@ const isBoardContent = (path) =>
 
 /* The HTML shells that can redirect to a login page; the catalogue (/gallery)
  * is a page too, but it is built from board data and stays a 401. */
-const PAGE_RE = /^\/(?:index\.html|new\/?|b\/[^/]+\/?)?$/;
+const PAGE_RE = /^\/(?:index\.html|new\/?|b\/[^/]+\/?|d\/[^/]+\/?|drawdb(?:\/.*)?)?$/;
 const isPagePath = (path) => PAGE_RE.test(path);
 
 /** The path+query a login should return to, from the raw request target. */
@@ -3807,6 +3964,49 @@ async function handleRequest(req, res) {
       return fail(res, 405, "method not allowed");
     }
 
+
+    // drawDB: one diagram per board, versioned independently of scene.excalidraw
+    const drawdbPreviewMatch = path.match(/^\/api\/boards\/([^/]+)\/diagram\/preview$/);
+    if (drawdbPreviewMatch) {
+      const id = drawdbPreviewMatch[1];
+      if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
+      if (method === "PUT") return await apiDrawdbPreviewPut(res, req, id);
+      return fail(res, 405, "method not allowed");
+    }
+
+    const drawdbExportMatch = path.match(/^\/api\/boards\/([^/]+)\/diagram\/export$/);
+    if (drawdbExportMatch) {
+      const id = drawdbExportMatch[1];
+      if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
+      if (method === "GET") return await apiDrawdbExport(res, req, id);
+      return fail(res, 405, "method not allowed");
+    }
+
+    const drawdbRestoreMatch = path.match(/^\/api\/boards\/([^/]+)\/diagram\/history\/restore$/);
+    if (drawdbRestoreMatch) {
+      const id = drawdbRestoreMatch[1];
+      if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
+      if (method === "POST") return await apiDrawdbRestore(res, req, id);
+      return fail(res, 405, "method not allowed");
+    }
+
+    const drawdbHistoryMatch = path.match(/^\/api\/boards\/([^/]+)\/diagram\/history$/);
+    if (drawdbHistoryMatch) {
+      const id = drawdbHistoryMatch[1];
+      if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
+      if (method === "GET") return await apiDrawdbHistory(res, req, id);
+      return fail(res, 405, "method not allowed");
+    }
+
+    const drawdbMatch = path.match(/^\/api\/boards\/([^/]+)\/diagram$/);
+    if (drawdbMatch) {
+      const id = drawdbMatch[1];
+      if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
+      if (method === "GET") return await apiDrawdbGet(res, req, id);
+      if (method === "PUT") return await apiDrawdbPut(res, req, id);
+      return fail(res, 405, "method not allowed");
+    }
+
     const metaMatch = path.match(/^\/api\/boards\/([^/]+)\/meta$/);
     if (metaMatch) {
       const id = metaMatch[1];
@@ -3886,6 +4086,30 @@ async function handleRequest(req, res) {
       return fail(res, 404, "scene not found");
     }
 
+
+    if (path.startsWith("/preview/")) {
+      const hit = path.match(/^\/preview\/([^/]+)\.png$/i);
+      if (!hit || !ID_RE.test(hit[1])) return fail(res, 404, "preview not found");
+      const id = hit[1];
+      if (!(await canSeeBoard(req.user, id))) return fail(res, 404, "preview not found");
+      const meta = await readMeta(id);
+      if (boardTypeOf(meta) !== BOARD_TYPE_DRAWDB) return fail(res, 404, "preview not found");
+      const png = await drawdb.readPreview(id);
+      if (png) {
+        return send(res, 200, png, {
+          "Content-Type": "image/png",
+          "Cache-Control": "no-cache",
+        });
+      }
+      const svg = drawdb.placeholder(
+        typeof meta.title === "string" && meta.title.trim() ? meta.title : id,
+      );
+      return send(res, 200, svg, {
+        "Content-Type": "image/svg+xml; charset=utf-8",
+        "Cache-Control": "no-cache",
+      });
+    }
+
     if (path === "/gallery" || path.startsWith("/gallery/")) {
       const rel = path.replace(/^\/gallery\/?/, "");
       const candidate = rel === "" || path.endsWith("/") ? join(rel, "index.html") : rel;
@@ -3919,10 +4143,54 @@ async function handleRequest(req, res) {
     const assetCache = hashed ? "public, max-age=31536000, immutable" : "no-cache";
     if (asset && (await serveFile(req, res, asset, { cache: assetCache, revalidate: !hashed }))) return;
 
+
+    // the vendored drawDB SPA. Its router owns /drawdb/editor/diagrams/<id>, so
+    // an extension-less unknown path falls back to its index.html instead of
+    // the boards 404 (reloading the iframe must not lose the board).
+    if (path === "/drawdb" || path.startsWith("/drawdb/")) {
+      const rel = path.slice("/drawdb".length) || "/";
+      const target = rel === "/" ? "index.html" : rel.replace(/^\//, "");
+      const file = within(DRAWDB_DIR, target);
+      const hashed = target.startsWith("assets/");
+      if (file && (await serveFile(req, res, file, {
+        cache: hashed ? "public, max-age=31536000, immutable" : "no-cache",
+        revalidate: !hashed,
+      }))) return;
+      if (!extname(target)) {
+        if (await serveFile(req, res, join(DRAWDB_DIR, "index.html"), { cache: "no-cache" })) return;
+      }
+      return fail(res, 404, "not found");
+    }
+
     // Only these two shapes are editor routes. Everything else is a genuine
     // 404 — serving the editor shell for any unknown path made a mistyped
     // address look like a broken board.
     const shell = join(APP_DIR, "index.html");
+    const drawdbRoute = path.match(/^\/d\/([^/]+)\/?$/);
+    if (drawdbRoute) {
+      const id = drawdbRoute[1];
+      const known =
+        ID_RE.test(id) &&
+        (await boardExists(id)) &&
+        (await canSeeBoard(req.user, id));
+      if (!known) {
+        return send(res, 404, notFoundPage(path), {
+          "Content-Type": "text/html; charset=utf-8",
+        });
+      }
+      const meta = await readMeta(id);
+      // a board of the other kind opens in the editor that owns it
+      if (boardTypeOf(meta) !== BOARD_TYPE_DRAWDB) {
+        return redirect(res, `/b/${encodeURIComponent(id)}`);
+      }
+      const title = typeof meta.title === "string" && meta.title.trim() ? meta.title : id;
+      return send(
+        res,
+        200,
+        renderDrawdbShell({ id, title, updatedAt: meta.updatedAt || null }),
+        { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" },
+      );
+    }
     const boardRoute = path.match(/^\/b\/([^/]+)\/?$/);
     if (boardRoute) {
       // `path` is already percent-decoded once, above: decoding it again would
@@ -3931,6 +4199,11 @@ async function handleRequest(req, res) {
       // whether the shell answers 200 or 404 is itself an answer about the
       // board, so it goes through the same membership check as the API
       const known = ID_RE.test(id) && (await canSeeBoard(req.user, id));
+      // one board, one editor: a drawDB board opened at the Excalidraw path
+      // moves to the editor that can actually save it
+      if (known && boardTypeOf(await readMeta(id)) === BOARD_TYPE_DRAWDB) {
+        return redirect(res, `/d/${encodeURIComponent(id)}`);
+      }
       // the shell always renders; 404 tells the browser the board is missing.
       // It is painted in the board's own theme so a dark board does not open
       // light and switch itself a moment later.

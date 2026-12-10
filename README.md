@@ -1,7 +1,9 @@
 # custom_excalidraw — self-hosted Excalidraw boards
 
-แอป Excalidraw ที่รันใน Docker แล้ว **เก็บกระดานเป็นไฟล์บนเซิร์ฟเวอร์ของเราเอง** ไม่ใช่ localStorage ของเบราว์เซอร์
-เปิดหน้า catalog เพื่อดู/สร้าง/จัดกลุ่มกระดาน แล้วเข้าแก้ทีละใบผ่าน `/b/<id>` — บันทึกอัตโนมัติทันทีที่มีการแก้ และหลายคนแก้กระดานเดียวกันพร้อมกันได้
+แอปกระดานที่รันใน Docker แล้ว **เก็บเนื้อกระดานเป็นไฟล์บนเซิร์ฟเวอร์ของเราเอง** ไม่ใช่ localStorage ของเบราว์เซอร์
+เปิดหน้า catalog เพื่อดู/สร้าง/จัดกลุ่มกระดาน แล้วเข้าแก้ทีละใบ — กระดานมีสองชนิด: **Excalidraw** (`/b/<id>`) สำหรับวาดแผนภาพ
+และ **drawDB** (`/d/<id>`) สำหรับออกแบบฐานข้อมูล/ตาราง/SQL; ทั้งคู่บันทึกอัตโนมัติทันทีที่มีการแก้
+ข้อมูลกำกับกระดาน (ห้อง/กลุ่ม/แท็ก/ชนิด) เก็บใน SQLite ผ่าน Prisma
 
 ```
 http://localhost:5001          # catalog + ตัวแก้ไข อยู่ origin เดียวกัน
@@ -13,8 +15,9 @@ http://localhost:5001          # catalog + ตัวแก้ไข อยู่
 
 **กระดานและ catalog**
 
-- กระดาน 1 ใบ = 1 โฟลเดอร์บนดิสก์ (`gallery/scenes/<id>/`) — ไม่มีฐานข้อมูล, ย้ายเครื่อง = คัดลอกโฟลเดอร์
+- กระดาน 1 ใบ = 1 โฟลเดอร์บนดิสก์ (`gallery/scenes/<id>/`) — เนื้อกระดานเป็นไฟล์ ส่วนข้อมูลกำกับอยู่ใน `boards.db`; ย้ายเครื่อง = คัดลอกทั้งโฟลเดอร์ data
 - หน้าแรกเป็น catalog การ์ดกระดาน พร้อมรูปพรีวิว, ช่องค้นหา (ชื่อ/คำอธิบาย/แท็ก) และปุ่ม `+ กระดานใหม่`
+- **กระดาน 2 ชนิด**: การ์ดติดป้าย `Excalidraw`/`drawDB`, กรองด้วย chip ชนิดกระดานได้ และ `+ กระดานใหม่` เปิด dialog ให้เลือกชนิดก่อนสร้าง (ชนิดเก็บในฐานข้อมูลเป็น `type`; กระดานเก่านับเป็น Excalidraw)
 - จัดกลุ่มกระดานได้ (ชื่อ + สี) — **หนึ่งกระดานอยู่ได้กลุ่มเดียว** จึงปรากฏใต้กลุ่มเดียวเสมอ (ไม่มีกลุ่ม = อยู่ใต้หัวข้อ “ไม่มีกลุ่ม”); เลือกกลุ่มใหม่จากเมนูบนการ์ด (ยิง PATCH ครั้งเดียวต่อการเปลี่ยนแล้วเมนูปิด)
 - แต่ละกลุ่มหุบ/กางได้ จำสถานะไว้ในเบราว์เซอร์; ค้นหาสลับกับ chip กลุ่มได้ (ผลคือส่วนตัดกัน)
 - **ห้อง (rooms)**: กระดานและกลุ่มถูกจัดเป็นห้อง — เห็นเฉพาะของห้องที่ตัวเองอยู่; พอเปิด `AUTH_MODE=header` ทุกทางเข้าถูกกรองด้วยห้องเดียวกัน (API, ดาวน์โหลด `/scenes/…`, รูปพรีวิว, หน้า `/b/<id>`, WebSocket) — กระดานของห้องอื่นตอบ `404` เหมือนไม่มีอยู่ ไม่ใช่ `403`; คำขอที่ไม่มีตัวตนเห็นเฉพาะห้อง `everyone`
@@ -60,6 +63,17 @@ http://localhost:5001          # catalog + ตัวแก้ไข อยู่
   - ปุ่ม `-` รับเมาส์เฉพาะตอนชี้อยู่ **นอก** ตาราง (แถบกว้างพอให้เดินจากขอบออกไปกดปุ่มได้) — ชี้ในช่องหรือในเนื้อตารางจะไม่มีปุ่มลบขึ้นเลย มีแต่ `+` เมื่อชี้ถูกเส้น
   - ปุ่มขึ้นเฉพาะตอนชี้อยู่จริง — เมาส์ออกจากเส้น/ขอบหรือออกจากกระดาน ปุ่มก็หายไป; ทั้งหมดทำกับตารางเดิมเสมอ ไม่มีสำเนา/ปุ่มลูกศรต่อตารางอีก — ของ ER class มีแถวเดียว: ชี้เส้นเพื่อแทรกฟิลด์/เมธอด ชี้ขอบซ้าย/ขวาระดับบรรทัดเพื่อลบฟิลด์/เมธอดนั้น
 - **ลากขอบช่องเพื่อยืดแถว/คอลัมน์**: เอาเมาส์วางบนเส้นแบ่งระหว่างแถวหรือคอลัมน์ จะขึ้นเส้นไฮไลต์ตามขอบพร้อมกริปตรงกลางและเคอร์เซอร์ `row-resize`/`col-resize` — กดแล้วลากได้เลย แถว/คอลัมน์ที่อยู่ก่อนเส้นจะยืด-หดตาม ส่วนที่เหลือเลื่อนตามเพื่อให้ตารางยังต่อกันเป็นผืน (ลากสั้นกว่า 24px ไม่ได้) ปล่อยเมาส์แล้วเป็นการเซฟครั้งเดียว
+
+**กระดาน drawDB**
+
+- `+ กระดานใหม่` → `drawDB` สร้างกระดานชนิดฐานข้อมูล; เปิดผ่าน `/d/<id>` — ตัวแก้ไข drawDB (vendored fork, AGPL-3.0) รันใน iframe ใต้ shell ภาษาไทยที่คุมชื่อกระดาน, สถานะบันทึก, ประวัติเวอร์ชัน และปุ่มดาวน์โหลด `.drawdb.json`
+- ตัวแก้ไขเป็น SPA แยกใต้ `/drawdb/`; shell กับ API อยู่ origin เดียวกัน ตัว editor จึงเรียก `/api/boards/<id>/diagram` ตรง ๆ และไม่ต้องมี backend ของ drawDB
+- **บันทึกแบบมีเวอร์ชัน**: PUT ส่ง `version` ที่อ่านมา; ตรงกับเซิร์ฟเวอร์จึงเพิ่มเป็นเวอร์ชันใหม่ ไม่ตรงได้ `409` พร้อมเลขเวอร์ชันล่าสุด — สองแท็บจึงไม่เขียนทับกันเงียบ ๆ; หน้า shell มี conflict bar ให้โหลดเวอร์ชันล่าสุด
+- **พรีวิว**: ตัวแก้ไข export PNG แล้ว PUT ขึ้น `/api/boards/<id>/diagram/preview` เอง; การ์ด catalog ใช้ไฟล์นั้น (ถ้ายังไม่มีจะเห็น placeholder) — ไม่ต้องเปิด Chrome ฝั่งโฮสต์เหมือน Excalidraw
+- **ประวัติ**: เก็บ snapshot gzip ใต้ `history/drawdb-changes/` (ห่างกันอย่างน้อย 30 วินาที, เก็บ 50 ชุด) และ `history/drawdb-daily/` (ชั่วโมงละไฟล์, เก็บ 30 วัน); shell เปิดแผงประวัติและกู้คืนได้ โดยการกู้คืนเป็นการเซฟเวอร์ชันใหม่
+- ธีม light/dark ของ shell ถูกส่งเข้า editor ผ่าน `postMessage` และจำใน `localStorage["drawdb-shell-theme"]`; บนมือถือ (≤640px) ซ่อน side panel กับ header ของ drawDB เพื่อให้ canvas มีที่
+- ชนิดกระดานถูกบังคับที่ route: เปิด `/b/<drawDB id>` หรือ `/d/<Excalidraw id>` จะ `302` ไปหน้าของชนิดที่ถูก; เรียก API ผิดชนิดได้ `400`
+- **pin upstream**: `vendor/drawdb` ล็อกที่ commit `499532beb0c0ff13aa03172ac3c16f0b157fc9ab` (2026-12-09); patch ของเราอยู่ใน `vendor/drawdb/UPSTREAM.md` พร้อมขั้นตอนอัปเดต — แผงประวัติในหน้า `/d/<id>` มีลิงก์ **Source** ไปที่ repo สาธารณะนี้
 
 **หลายคนแก้พร้อมกัน**
 
@@ -177,6 +191,16 @@ npm run build    # -> app/dist (คัดลอกฟอนต์ Excalidraw ม
 node server.mjs  # เสิร์ฟ dist ที่ :5002
 ```
 
+drawDB ถูก build แยกจาก SPA หลัก (ต้องมี `vendor/drawdb/dist`):
+
+```bash
+cd vendor/drawdb && npm ci && npm run build   # -> vendor/drawdb/dist
+# จากนั้นตอนรันเซิร์ฟเวอร์: DRAWDB_DIR=$PWD/vendor/drawdb/dist node app/server.mjs
+```
+
+`DRAWDB_DIR` ไม่ตั้ง = `./vendor/drawdb/dist` (relative กับ cwd); ถ้าโฟลเดอร์ไม่มี หน้า `/d/<id>` จะขึ้นข้อความบอกว่ายังไม่ได้ build
+ส่วน `npm run dev:all` ยัง build เฉพาะ SPA หลัก — ถ้าแก้ฝั่ง drawDB ให้ build ข้างบนใหม่แล้วรีเฟรช
+
 ---
 
 ## โครงสร้าง
@@ -196,10 +220,13 @@ app/                    # ตัวแอป (React + @excalidraw/excalidraw 0.1
   prisma/schema.prisma  # โมเดล ผู้ใช้/ห้อง/สมาชิก/กลุ่ม/กระดาน/join/ประวัติ + migrations
   identity.mjs          # ชั้นระบุตัวผู้ใช้ (pluggable ตาม AUTH_MODE) — ใช้ทั้ง HTTP และ WebSocket
   oidc.mjs              # เส้นทาง /auth/login, /auth/callback, /auth/logout (openid-client + PKCE + session cookie)
-  Dockerfile            # multi-stage: vite build -> node:24-slim (build context = repo root)
+  drawdbBoards.mjs      # เก็บ/อ่าน diagram ของ drawDB แบบมีเวอร์ชัน + พรีวิว + snapshot
+  drawdbShell.mjs       # shell HTML ภาษาไทยรอบ editor drawDB (/d/<id>)
+  Dockerfile            # multi-stage: vite build + drawDB build -> node:24-slim (build context = repo root)
+vendor/drawdb/          # drawDB fork (AGPL-3.0) + hosted bridge ใน src/host/hosted.js
 gallery/
   scenes/               # ← กระดานทั้งหมด (<id>/scene.excalidraw) ไดเรกทอรีเดียวกับที่ API อ่าน/เขียน
-    boards.db           # ฐานข้อมูล metadata (ผู้ใช้/ห้อง/กลุ่ม/ชื่อกระดาน/ประวัติ) — สร้างเองตอน start
+    boards.db           # ฐานข้อมูล metadata (ผู้ใช้/ห้อง/กลุ่ม/ชื่อกระดาน/ชนิด+version drawDB/ประวัติ) — สร้างเองตอน start
     .groups.json        # ของเก่า: อ่านครั้งเดียวตอน import แล้วไม่ถูกเขียนอีก
     .rooms.json         # ของเก่า: เหมือน .groups.json
     <id>.meta.json      # ของเก่า: เหมือน .groups.json (คงไว้ให้ rollback ได้)
@@ -218,10 +245,16 @@ scripts/                # CLI สร้างตาราง, migrate, watch-pre
 
 ```
 gallery/scenes/<id>/
-  scene.excalidraw               ← ไฟล์ที่ editor อ่าน/เขียน (JSON มาตรฐานของ Excalidraw)
-  (metadata อยู่ในฐานข้อมูล ไม่ใช่ไฟล์ในโฟลเดอร์นี้แล้ว)
+  scene.excalidraw               ← กระดาน Excalidraw (JSON มาตรฐานของ Excalidraw)
+  (metadata: ชื่อ/คำอธิบาย/กลุ่ม/แท็ก/ห้อง/ชนิด + ผู้สร้าง/ผู้แก้ อยู่ในฐานข้อมูล ไม่ใช่ไฟล์)
   history/changes/<เวลา ISO>.excalidraw.gz  ← สำเนาก่อนถูกเขียนทับ (ทุก 30 ครั้งที่เซฟ)
   history/daily/<วันที่>.excalidraw.gz      ← สำเนาสุดท้ายของแต่ละวัน (เก็บ 30 วัน)
+
+  # เฉพาะกระดาน drawDB (แทน scene.excalidraw)
+  drawdb.json                    ← `{updatedAt, updatedBy, diagram}` เอกสารเดียวที่ editor อ่าน/เขียน; เลข `version` สำหรับ optimistic lock อยู่ในฐานข้อมูล
+  drawdb-preview.png             ← พรีวิวที่ editor อัปโหลด (ใช้บนการ์ด catalog)
+  history/drawdb-changes/*.json.gz  ← snapshot ห่างกัน ≥30 วินาที (เก็บ 50 ชุด)
+  history/drawdb-daily/*.json.gz    ← snapshot ชั่วโมงละไฟล์ (เก็บ 30 วัน)
 ```
 
 - ทุกครั้งที่บันทึก เซิร์ฟเวอร์เขียนไฟล์ใหม่แบบ atomic (`.tmp-…` แล้ว rename); ของเดิมถูกเก็บเป็น snapshot บีบอัด gzip ไว้ใน `history/`
@@ -230,7 +263,8 @@ gallery/scenes/<id>/
 - `HISTORY_KEEP=0` = ปิด history ทั้งหมด (ไม่เขียนอะไรใต้ `history/` เลย)
 - เซิร์ฟเวอร์ **แปลงไฟล์ history รุ่นแบนตอน start ครั้งเดียว** (รันซ้ำได้): ไฟล์ใหม่สุดของแต่ละวัน → `daily/` (ไม่เกิน `HISTORY_DAYS` วัน), ที่เหลือใหม่สุด → `changes/` (ไม่เกิน `HISTORY_KEEP` ชุด) แล้วลบไฟล์เดิมที่เหลือทิ้ง; ปิดด้วย `HISTORY_MIGRATE=0`; สรุปหนึ่งบรรทัดต่อกระดานลง log
   (วันของแต่ละ snapshot ดูจาก **mtime ของไฟล์** — คัดลอกข้อมูลด้วย `ditto`/`cp -a` เสมอ ถ้าเครื่องมือทิ้ง mtime ทุกไฟล์จะกลายเป็นวันเดียวกันและ log จะเตือน)
-- **scene และ snapshot ยังเป็นไฟล์** ใต้โฟลเดอร์กระดานเหมือนเดิม ส่วน **metadata ทั้งหมดอยู่ในฐานข้อมูล**: ผู้ใช้ที่ระบบเห็น, ห้อง+สมาชิก+role, กลุ่ม (แยกตามห้อง), ชื่อ/คำอธิบาย/แท็ก/ห้อง/ผู้สร้าง-ผู้แก้ของกระดาน, ตาราง join กระดาน↔กลุ่ม และ index ของประวัติ — เข้าถึงผ่าน `app/db.mjs` ที่เดียว (`server.mjs` ไม่ import Prisma เอง)
+- **scene และ snapshot ยังเป็นไฟล์** ใต้โฟลเดอร์กระดานเหมือนเดิม ส่วน **metadata ทั้งหมดอยู่ในฐานข้อมูล**: ผู้ใช้ที่ระบบเห็น, ห้อง+สมาชิก+role, กลุ่ม (แยกตามห้อง), ชื่อ/คำอธิบาย/แท็ก/ห้อง/ชนิดกระดาน (`type`) + เลข version ของ drawDB/ผู้สร้าง-ผู้แก้ของกระดาน, ตาราง join กระดาน↔กลุ่ม และ index ของประวัติ — เข้าถึงผ่าน `app/db.mjs` ที่เดียว (`server.mjs` ไม่ import Prisma เอง)
+- กระดานรุ่นเก่าไม่มีคอลัมน์ `type` ตอน import จึงได้ค่าเริ่มต้น `excalidraw`; กระดาน drawDB รุ่นเก่าที่มี `drawdb.json` จะยก `version` ในไฟล์เข้า `drawdbVersion` ครั้งเดียว แล้วไฟล์จะไม่เก็บเลขนั้นอีก
 - ค่าเริ่มต้นเป็น SQLite ที่ `file:<DATA_DIR>/boards.db` (`DATABASE_URL`) เปิด WAL + busy_timeout 5 วินาที; ทุกการเปลี่ยนหลายขั้น (ย้ายห้อง, ลบห้อง/กลุ่ม, import) อยู่ใน transaction เดียว
 - กลุ่มและห้อง **ไม่ผูกด้วย foreign key** โดยตั้งใจ: `roomId` ที่ชี้ห้องที่ถูกลบยังอ่านได้เหมือนเดิม (แอปตีความเป็นห้องกลาง) ซึ่งเป็นพฤติกรรมเดิมของไฟล์ JSON
   - ไม่มี `roomId` (หรือชี้ไปห้องที่หายไปแล้ว) = ถือว่าอยู่ห้อง `everyone` ตั้งต้น; ถ้าไม่มีห้อง `everyone` เหลืออยู่ กระดานนั้นจะเห็นได้เฉพาะผู้ดูแล (กันไม่ให้กระดานหลุดมือคนที่ซ่อมได้)
@@ -499,8 +533,14 @@ node app/server.mjs
 |---|---|---|
 | GET | `/api/health` | `{ ok: true, commit, date, dataDir }` — `commit`/`date` มาจากตอน build (ไม่ตั้ง = `"dev"`); ตอบเสมอแม้เปิด `AUTH_REQUIRED=1` |
 | GET | `/api/me` | `{id,name,email,roles,source}` ของผู้เรียก หรือ `{anonymous:true}` — ตอบเสมอแม้เปิด `AUTH_REQUIRED=1`; โหมด `oidc` เพิ่ม `authMode:"oidc"` กับ `loginUrl:"/auth/login"` ให้หน้าเว็บรู้ว่าจะพาไปล็อกอิน/ออกตรงไหน (โหมด `none`/`header` ไม่มีสองฟิลด์นี้) |
-| GET | `/api/boards` | `{boards:[{id,title,subtitle,groupId,groupIds,roomId,bytes,updated,elements}]}` (`groupId` = กลุ่มเดียวของกระดาน หรือ `null`, `groupIds` = `[]`/`[groupId]` ไว้ให้การ์ดรุ่นเก่าอ่าน, `roomId` = ห้อง) — `?room=<id>` กรองเฉพาะห้องนั้น (ห้องที่มองไม่เห็น 404, id ผิดรูปแบบ 400); ไม่ส่ง `?room=` = ทุกห้องที่เห็น (คำขอที่ไม่มีตัวตน = เฉพาะห้อง `everyone`) |
-| POST | `/api/boards` | สร้างใหม่ body `{"name":"...","roomId":"..."}` คืน `{id, scene, roomId}` — ไม่ส่ง `roomId` = ห้อง `everyone` ตั้งต้น (ถ้าอยู่); ห้องที่มองไม่เห็น 403 |
+| GET | `/api/boards` | `{boards:[{id,title,subtitle,groupId,groupIds,roomId,type,bytes,updated,elements}]}` (`groupId` = กลุ่มเดียวของกระดาน หรือ `null`, `groupIds` = `[]`/`[groupId]` ไว้ให้การ์ดรุ่นเก่าอ่าน, `roomId` = ห้อง, `type` = `excalidraw`/`drawdb`) — `?room=<id>` กรองเฉพาะห้องนั้น (ห้องที่มองไม่เห็น 404, id ผิดรูปแบบ 400); ไม่ส่ง `?room=` = ทุกห้องที่เห็น (คำขอที่ไม่มีตัวตน = เฉพาะห้อง `everyone`) |
+| POST | `/api/boards` | สร้างใหม่ body `{"name":"...","roomId":"...","type":"excalidraw"\|"drawdb"}` คืน `{id, scene, roomId, type}` (drawDB ยังมี scene ว่างเป็นที่คั่นให้ catalog รู้จักโฟลเดอร์); ไม่ส่ง `type` = `excalidraw`; ไม่ส่ง `roomId` = ห้อง `everyone` ตั้งต้น (ถ้าอยู่); ห้องที่มองไม่เห็น 403 |
+| GET | `/api/boards/:id/diagram` | (drawDB) `{version, updatedAt, updatedBy, diagram}` — `version:0, diagram:null` ถ้ายังไม่เคยเซฟ; กระดานชนิดอื่น 400 |
+| PUT | `/api/boards/:id/diagram` | (drawDB) body `{version, diagram}` — version ต้องตรงกับปัจจุบัน ไม่งั้น `409 {version}`; สำเร็จ `{version, updatedAt}`; diagram ต้องมี `tables`/`references` เป็น array (สูงสุด 5,000 แถว, 20MB) |
+| PUT | `/api/boards/:id/diagram/preview` | (drawDB) body PNG (≤6MB) เก็บเป็น `drawdb-preview.png`; ไม่ใช่ PNG 415 |
+| GET | `/api/boards/:id/diagram/export` | (drawDB) ดาวน์โหลด `diagram` เป็น `<id>.drawdb.json` |
+| GET | `/api/boards/:id/diagram/history` | (drawDB) `{changes:[{name,at,bytes}], daily:[…]}` ใหม่สุดก่อน |
+| POST | `/api/boards/:id/diagram/history/restore` | (drawDB) body `{name}` → เขียน snapshot เป็นเวอร์ชันใหม่; ชื่อผิด/traversal 400 |
 | GET | `/api/boards/:id` | scene เต็ม |
 | PUT | `/api/boards/:id` | เขียนทับ (validate `type === "excalidraw"`, `elements` เป็น array) |
 | GET | `/api/boards/:id/history` | `{id, every, keep, days, changes:[{name,bytes,savedAt,by}], daily:[{name,date,bytes,savedAt,by}]}` ใหม่สุดก่อน — ไฟล์เป็น gzip; `by` = `{id,name}` ของคนที่ทำให้เกิด snapshot หรือ `null` |
@@ -537,6 +577,7 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 | `DATABASE_URL` | `file:<DATA_DIR>/boards.db` | ฐานข้อมูล metadata ของ Prisma; เปลี่ยนเป็น `postgresql://…` ได้หลังสร้าง baseline ใหม่ (ดูหัวข้อที่เก็บข้อมูล) |
 | `GALLERY_DIR` | `/gallery` | catalog ที่ generate แล้ว (mount จาก `gallery/site`) |
 | `APP_DIR` | `/srv/dist` | ไฟล์ SPA ที่ build แล้ว |
+| `DRAWDB_DIR` | `./vendor/drawdb/dist` (ใน image `/srv/dist/drawdb`) | ไฟล์ drawDB SPA ที่ build แล้ว; ไม่มี = `/d/<id>` ขึ้นข้อความให้ build |
 | `HISTORY_EVERY` | `30` | เก็บ change snapshot ทุกกี่ครั้งที่เซฟ (`1` = ทุกครั้ง) |
 | `HISTORY_KEEP` | `50` | จำนวน change snapshot ต่อกระดาน (`0` = ปิด history ทั้งหมด) |
 | `HISTORY_DAYS` | `30` | จำนวนวันของ daily snapshot (`0` = ไม่เก็บ daily) |
@@ -594,6 +635,9 @@ node scripts/test-preview-watcher.mjs  # พรีวิว render ครั้�
 node scripts/test-grid-resize.mjs      # ตาราง: ย่อ/ขยายแถวและคอลัมน์
 node scripts/test-server-http.mjs      # ส่งไฟล์: brotli/gzip, ETag→304, sweep ไฟล์ .tmp-, cache จำนวน element
 node scripts/test-dockerfile.mjs       # image มีทุกโมดูลที่โค้ด import: อ่าน app/Dockerfile แล้วเทียบ import graph ของ server.mjs/build.mjs กับ COPY ของทุก stage, GALLERY_BUILD→page.mjs, CMD/ENTRYPOINT ต้องมีไฟล์จริง
+node scripts/test-drawdb.mjs           # drawDB: สร้างกระดานชนิด drawdb (type/version ใน DB), round-trip + optimistic version, พรีวิว PNG, shell/redirect ข้ามชนิด, export/history/restore, ลบครบ, การ์ด catalog, SPA ใต้ /drawdb/
+node scripts/e2e-drawdb.mjs            # drawDB ในเบราว์เซอร์: สร้าง/แก้/พรีวิว/version 409/ซ่อน Share/ไม่มี request ออกนอก origin
+node scripts/test-catalog-groups.mjs   # catalog + กลุ่ม: rename/delete/ย้ายกลุ่ม, mobile 393px, ธีม, 131 checks
 node scripts/test-merge.mjs        # รวม/แยกช่อง (pure, ไม่ต้องมีเบราว์เซอร์)
 node scripts/soak-table.mjs --seed 1   # property test ของตาราง (สุ่มแก้แล้วตรวจ invariant ทุกก้าว)
 ```
@@ -704,5 +748,7 @@ docker compose up -d --build
 - ไม่มี remote cursor เป็นหัวลูกศรตามคนอื่น (ตั้งใจปิดด้วย `renderCursor: false`) — เห็นกันเฉพาะเส้นเลเซอร์; เฟรม `{type:"pointer"}` ส่งเฉพาะตอนใช้ปากกาเลเซอร์ (จำกัด ~30 เฟรม/วินาที) ไม่ได้ส่งตลอดเวลา
 - ถ้าสองคนแก้ **element เดียวกัน** พร้อมกัน ตัวที่มาหลังสุดชนะ
 - ลบกระดานที่ยังมีคนเปิดอยู่: หน้าของเขาจะกดบันทึกแล้วได้ 404 (`บันทึกไม่สำเร็จ`) และไม่สร้างกระดานกลับมา — สร้างกระดานใหม่ได้จาก `+ กระดานใหม่` เท่านั้น
-- ลิงก์แชร์แบบ Excalidraw+ (`#json=<id>,<key>`) ใช้ไม่ได้ — ลิงก์ของเราคือ `/b/<id>`
+- ลิงก์แชร์แบบ Excalidraw+ (`#json=<id>,<key>`) ใช้ไม่ได้ — ลิงก์ของเราคือ `/b/<id>` สำหรับ Excalidraw และ `/d/<id>` สำหรับ drawDB
+- กระดาน drawDB ไม่มี realtime หลายคนแบบ element ต่อ element — ใช้ optimistic version (`409`) แล้วโหลดเวอร์ชันล่าสุด; ภาพ preview มาจากเบราว์เซอร์ของผู้แก้ ไม่ใช่ renderer ฝั่งเซิร์ฟเวอร์
+- drawDB เป็น fork ของ AGPL-3.0 (`vendor/drawdb/LICENSE`); image build จาก source ใน repo นี้และคัดลอก LICENSE ไปกับไฟล์ที่ build แล้ว — ถ้าให้บริการผ่านเครือข่าย ต้องเปิด source ของ fork นี้ให้ผู้ใช้ด้วย (ลิงก์ **Source** อยู่ในแผงประวัติของหน้า drawDB และชี้มาที่ repo นี้)
 - บนมือถือซ่อนปุ่มเมนู `เครื่องมือเพิ่มเติม` ทั้งปุ่ม (แถวเครื่องมือมีที่จำกัด) — ใช้เครื่องมือวาดของ Excalidraw ตามปกติ

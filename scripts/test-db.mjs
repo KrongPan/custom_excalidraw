@@ -81,6 +81,14 @@ async function legacyFixture(dir) {
   );
   await mkdir(join(dir, "board-b"), { recursive: true });
   await writeFile(join(dir, "board-b", "scene.excalidraw"), scene("ห้องบี"));
+  // a drawDB board written before the database: the placeholder scene makes it
+  // visible, its old file version is carried into the new column
+  await mkdir(join(dir, "board-db"), { recursive: true });
+  await writeFile(join(dir, "board-db", "scene.excalidraw"), scene("ว่าง"));
+  await writeFile(
+    join(dir, "board-db", "drawdb.json"),
+    JSON.stringify({ version: 4, updatedAt: now, updatedBy: null, diagram: { tables: [], references: [] } }),
+  );
 }
 
 test("a fresh DATA_DIR gets the schema, WAL and a marker", async () => {
@@ -114,13 +122,16 @@ test("the legacy import runs once and leaves the JSON untouched", async () => {
   assert.equal(meta.roomId, "room_aaaaaaaa");
   assert.equal(meta.groupId, "grp_11112222");
   assert.deepEqual(meta.createdBy, { id: "u-1", name: "หนึ่ง" });
+  assert.equal((await store.getBoardMeta("board-a")).type, "excalidraw", "old boards default to Excalidraw");
+  assert.equal((await store.getBoardMeta("board-db")).type, "drawdb");
+  assert.equal(await store.getDrawdbVersion("board-db"), 4);
   const history = await store.getHistoryIndex("board-a");
   assert.deepEqual(Object.keys(history), ["2026-01-01T00-00-00-000Z.json.gz"]);
 
   // a second boot, and the rows do not double
   await boot(dir);
   assert.equal(await store.importLegacy(dir), false);
-  assert.equal((await store.listBoardIdsFromDb()).length, 2);
+  assert.equal((await store.listBoardIdsFromDb()).length, 3);
   await store.close();
 
   assert.equal(await readFile(join(dir, "board-a", "meta.json"), "utf8"), metaBefore);
@@ -139,6 +150,7 @@ test("board metadata round-trips and clearing keeps the row", async () => {
   ]);
   await store.putBoardMeta("board-x", {
     title: "ชื่อ",
+    type: "drawdb",
     subtitle: "คำอธิบาย",
     tags: ["t1", "t2"],
     roomId: "room_aaaaaaaa",
@@ -153,6 +165,9 @@ test("board metadata round-trips and clearing keeps the row", async () => {
   assert.equal(meta.roomId, "room_aaaaaaaa");
   assert.deepEqual(meta.createdBy, { id: "u-1", name: null });
   assert.deepEqual(meta.updatedBy, { id: "u-2", name: "สอง" });
+  assert.equal(meta.type, "drawdb");
+  await store.setDrawdbVersion("board-x", 7);
+  assert.equal(await store.getDrawdbVersion("board-x"), 7);
 
   // an empty patch shape still owns the row
   await store.putBoardMeta("board-x", { title: "ใหม่" });
@@ -162,7 +177,13 @@ test("board metadata round-trips and clearing keeps the row", async () => {
   assert.equal(after.subtitle, undefined);
 
   await store.clearBoardMeta("board-x");
-  assert.deepEqual(await store.getBoardMeta("board-x"), {}, "the row stays, the metadata is blank");
+  // clearing annotation fields must not turn a drawDB board back into Excalidraw
+  assert.deepEqual(
+    await store.getBoardMeta("board-x"),
+    { type: "drawdb" },
+    "the row stays, annotations are blank, the kind and version survive",
+  );
+  assert.equal(await store.getDrawdbVersion("board-x"), 7);
   assert.deepEqual(await store.listBoardIdsFromDb(), ["board-x"]);
 
   await store.deleteBoardMeta("board-x");

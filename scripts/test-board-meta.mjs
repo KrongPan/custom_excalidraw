@@ -166,6 +166,7 @@ try {
       groupId: null,
       groupIds: [],
       roomId: defaultRoom,
+      type: "excalidraw",
     });
   });
 
@@ -198,6 +199,7 @@ try {
       groupId: null,
       groupIds: [],
       roomId: defaultRoom,
+      type: "excalidraw",
     });
     const saved = readBoardMeta(dataDir, id);
     // the patch writes back the room the board is read as, so it cannot drift
@@ -216,6 +218,7 @@ try {
       groupId: null,
       groupIds: [],
       roomId: defaultRoom,
+      type: "excalidraw",
     });
     const saved = readBoardMeta(dataDir, id);
     assert.deepEqual(saved, { subtitle: "คำอธิบาย", tags: ["a", "b"], roomId: defaultRoom });

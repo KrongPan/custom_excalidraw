@@ -176,6 +176,8 @@ const boardRow = (meta) => ({
   updatedById: text(meta?.updatedBy?.id, 200),
   updatedByName: text(meta?.updatedBy?.name, 80),
   updatedBySoft: Boolean(meta?.updatedBy?.soft),
+  // undefined keeps the current/default kind on a patch that does not name one
+  type: meta?.type === "drawdb" ? "drawdb" : meta?.type === "excalidraw" ? "excalidraw" : undefined,
 });
 
 /** meta.json's shape, rebuilt from the row and its one category link. */
@@ -202,7 +204,21 @@ export async function getBoardMeta(id) {
     };
   }
   if (link) meta.groupId = link.categoryId;
+  // the column is non-null with an excalidraw default, so every legacy row reads
+  // back as an Excalidraw board without a data migration
+  meta.type = board.type === "drawdb" ? "drawdb" : "excalidraw";
   return meta;
+}
+
+/** The drawDB optimistic-lock counter: only this number lives in the database. */
+export async function getDrawdbVersion(id) {
+  const board = await client().board.findUnique({ where: { id }, select: { drawdbVersion: true } });
+  return board?.drawdbVersion ?? 0;
+}
+
+export async function setDrawdbVersion(id, version) {
+  if (!Number.isInteger(version) || version < 0) throw new Error(`invalid drawDB version: ${version}`);
+  await client().board.update({ where: { id }, data: { drawdbVersion: version } });
 }
 
 /**
@@ -999,10 +1015,14 @@ export async function importLegacy(dataDir) {
       const legacyIds = Array.isArray(meta.groupIds) ? meta.groupIds.filter((value) => liveGroups.has(value)) : [];
       const single = liveGroups.has(meta.groupId) ? meta.groupId : null;
       const groupId = legacyIds[0] || single;
+      const diagram = await readJson(join(folder, "drawdb.json"));
+      const isDrawdb = existsSync(join(folder, "drawdb.json"));
       await db.board.create({
         data: {
           id,
           ...boardRow({ ...meta, groupId: undefined }),
+          type: isDrawdb ? "drawdb" : "excalidraw",
+          drawdbVersion: isDrawdb && Number.isInteger(diagram?.version) && diagram.version > 0 ? diagram.version : 0,
           createdAt: new Date(),
           updatedAt: new Date(),
         },

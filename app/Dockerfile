@@ -34,8 +34,19 @@ RUN npm run build
 # compresses the 1.5MB entry bundle on a request. The precompress boots the
 # server, which imports ./identity.mjs and ./oidc.mjs — both modules have to
 # travel with it.
-COPY app/server.mjs app/identity.mjs app/oidc.mjs app/db.mjs ./
+COPY app/server.mjs app/identity.mjs app/oidc.mjs app/db.mjs app/drawdbBoards.mjs app/drawdbShell.mjs ./
 RUN node server.mjs --precompress dist
+
+# ---- drawDB (AGPL-3.0, vendored fork) ---------------------------------------
+# Built from the vendored source in this image, not downloaded as a binary, so
+# the corresponding source travels with the build and the licence stays honest.
+FROM node:24-bookworm-slim AS drawdb-build
+
+WORKDIR /drawdb
+COPY vendor/drawdb/package.json vendor/drawdb/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY vendor/drawdb ./
+RUN npm run build
 
 # Runtime dependencies only. `prisma` is a production dependency because the
 # container applies migrations before it serves; pruning here keeps vite/react
@@ -64,6 +75,7 @@ ENV NODE_ENV=production \
     DATA_DIR=/data \
     GALLERY_DIR=/gallery \
     GALLERY_BUILD=/srv/tools/build.mjs \
+    DRAWDB_DIR=/srv/dist/drawdb \
     LOGO_DIR=/srv/assets/logo \
     BUILD_COMMIT=${BUILD_COMMIT} \
     BUILD_DATE=${BUILD_DATE}
@@ -71,9 +83,12 @@ ENV NODE_ENV=production \
 WORKDIR /srv
 # the same modules as the build stage: server.mjs imports ./identity.mjs,
 # ./oidc.mjs and the shared scene merge module it uses for every live save
-COPY app/server.mjs app/identity.mjs app/oidc.mjs app/db.mjs ./
+COPY app/server.mjs app/identity.mjs app/oidc.mjs app/db.mjs app/drawdbBoards.mjs app/drawdbShell.mjs ./
 COPY app/src/sceneMerge.js ./src/sceneMerge.js
 COPY --from=build /app/dist ./dist
+# the drawDB editor is a second, self-contained SPA under /drawdb/
+COPY --from=drawdb-build /drawdb/dist ./dist/drawdb
+COPY vendor/drawdb/LICENSE ./dist/drawdb/LICENSE
 # ws for live sync, openid-client/jose for SSO, @prisma/client plus the
 # generated engine and the prisma CLI for `migrate deploy`
 COPY --from=runtime-deps /app/node_modules ./node_modules

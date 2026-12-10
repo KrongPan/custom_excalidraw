@@ -240,6 +240,7 @@ test("groups API", async (t) => {
       groupId: ids.groupA,
       groupIds: [ids.groupA],
       roomId: defaultRoom,
+      type: "excalidraw",
     });
     // one key holds the membership now: no groupIds array on disk
     assert.deepEqual(await savedMeta(ids.board), {

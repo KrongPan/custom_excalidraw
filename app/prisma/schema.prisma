@@ -81,6 +81,12 @@ model Board {
   updatedByName String?
   /// The editor's typed name (x-boards-name) is a soft actor, not an identity.
   updatedBySoft Boolean @default(false)
+  /// Excalidraw is the default so every board imported from the JSON era stays
+  /// the kind it was before types existed.
+  type          String  @default("excalidraw")
+  /// The drawDB optimistic-lock counter. Scene files stay on disk; only this
+  /// number and the board kind live in the database.
+  drawdbVersion Int     @default(0)
   deletedAt   DateTime?
 
   tagLinks BoardTag[]

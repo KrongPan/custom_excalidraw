@@ -13,10 +13,12 @@
  *   node gallery/build.mjs --no-render  # catalog only (thumbnails must exist)
  *   SCENES_DIR=/tmp/x SITE_DIR=/tmp/y node gallery/build.mjs --no-render
  *
- * Per-scene metadata (optional)
- *   gallery/scenes/<id>/meta.json
- *     { "title": "...", "subtitle": "...", "tags": ["..."] }
- *   Without it the title is derived from the folder name.
+ * Per-board metadata
+ *   gallery/scenes/boards.db            the live source: Board + BoardCategory
+ *   gallery/scenes/<id>/meta.json       legacy import-only fallback
+ *   The catalogue reads the database read-only (the same rows app/db.mjs owns)
+ *   so a board created after the JSON import still has its title, type, room and
+ *   group. Without either, the title is derived from the folder name.
  *
  * Board layout (one folder per board, written by app/server.mjs)
  *   <scenes>/<id>/scene.excalidraw            the board
@@ -33,6 +35,7 @@
  *   scenes/<slug>.excalidraw   copies the app downloads / deep-links to
  */
 
+import { DatabaseSync } from "node:sqlite";
 import {
   copyFileSync,
   existsSync,
@@ -47,7 +50,7 @@ import {
 } from "node:fs";
 import { renderPage } from "./page.mjs";
 import { spawn } from "node:child_process";
-import { basename, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
@@ -140,6 +143,49 @@ function isDirectory(path) {
   }
 }
 
+/**
+ * Read the catalogue-facing columns once, read-only. `meta.json` is import-only
+ * after the SQLite release, so a fresh board has no sidecar to read.
+ */
+let dbMetaCache;
+function databaseMeta() {
+  if (dbMetaCache !== undefined) return dbMetaCache;
+  dbMetaCache = new Map();
+  const path = join(SCENES, "boards.db");
+  if (!existsSync(path)) return dbMetaCache;
+  let db;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+    const links = new Map();
+    for (const link of db.prepare('SELECT boardId, categoryId FROM "BoardCategory" ORDER BY createdAt ASC').all()) {
+      if (!links.has(link.boardId)) links.set(link.boardId, link.categoryId);
+    }
+    for (const row of db.prepare('SELECT id, title, subtitle, tags, type, roomId, updatedByName FROM "Board"').all()) {
+      const meta = {};
+      if (row.title) meta.title = row.title;
+      if (row.subtitle) meta.subtitle = row.subtitle;
+      if (row.tags) {
+        try {
+          const tags = JSON.parse(row.tags);
+          if (Array.isArray(tags) && tags.length) meta.tags = tags.map(String);
+        } catch {
+          /* a broken tags column reads as none */
+        }
+      }
+      if (row.type) meta.type = row.type;
+      if (row.roomId) meta.roomId = row.roomId;
+      if (row.updatedByName) meta.updatedBy = { name: row.updatedByName };
+      if (links.has(row.id)) meta.groupId = links.get(row.id);
+      dbMetaCache.set(row.id, meta);
+    }
+  } catch (error) {
+    process.stderr.write(`  ! boards.db unreadable, falling back to meta.json: ${error.message}\n`);
+  } finally {
+    db?.close();
+  }
+  return dbMetaCache;
+}
+
 function collectScenes() {
   if (!existsSync(SCENES)) {
     // first boot of a fresh install: nothing mounted/created yet, which is the
@@ -161,7 +207,10 @@ function collectScenes() {
     }
     ids.add(id);
     slugs.set(slug, id);
-    scenes.push({ id, file: path, path, slug, meta: readMetaFile(metaPath) });
+    // the database wins for every field it has; the sidecar remains a fallback
+    // for a data folder that has never been through the importer
+    const meta = { ...readMetaFile(metaPath), ...(databaseMeta().get(id) || {}) };
+    scenes.push({ id, file: path, path, slug, meta });
   };
 
   // Current layout: <scenes>/<id>/scene.excalidraw. Snapshots live in
@@ -285,6 +334,16 @@ function runProcess(cmd, args) {
 
 async function renderThumbnail(scene, thumbPath) {
   const sceneAge = statSync(scene.path).mtimeMs;
+  // A drawDB board has no meaningful Excalidraw scene to render: the editor
+  // uploads its own PNG, which is the thumbnail this catalogue shows.
+  if (scene.meta && scene.meta.type === "drawdb") {
+    const preview = join(dirname(scene.path), "drawdb-preview.png");
+    if (existsSync(preview)) {
+      copyFileSync(preview, thumbPath);
+      return { ok: true, cached: false };
+    }
+    return { ok: false, cached: false, error: "drawDB preview not uploaded yet" };
+  }
   if (!FORCE && existsSync(thumbPath) && statSync(thumbPath).mtimeMs >= sceneAge) {
     return { ok: true, cached: true };
   }
@@ -464,6 +523,20 @@ async function main() {
       const file = join(THUMBS, `${scene.slug}.png`);
       const px = thumb ? pngSize(file) : null;
       const groupId = sceneGroupId(scene.meta);
+      const isDrawdb = scene.meta.type === "drawdb";
+      // The placeholder scene is only there so listBoards() finds the folder;
+      // show the real drawDB document's size/date when it exists.
+      let metaSize = info.size;
+      let metaUpdated = info.updated;
+      if (isDrawdb) {
+        try {
+          const diagram = statSync(join(dirname(scene.path), "drawdb.json"));
+          metaSize = diagram.size;
+          metaUpdated = diagram.mtimeMs;
+        } catch {
+          /* never saved yet */
+        }
+      }
       return {
         id: scene.id,
         slug: scene.slug,
@@ -485,12 +558,13 @@ async function main() {
         thumbHeight: px?.height || 0,
         // the bento span follows the scene itself, not the thumbnail bitmap:
         // every thumb is the same size, so it would weigh them all alike
-        weight: sceneWeight(info.elements, info.width, info.height),
-        size: info.size,
-        sizeLabel: formatBytes(info.size),
-        updated: info.updated,
+        weight: sceneWeight(isDrawdb ? 0 : info.elements, info.width, info.height),
+        size: metaSize,
+        sizeLabel: formatBytes(metaSize),
+        updated: metaUpdated,
         // who saved last, when meta.json remembers it (null for anonymous saves)
         updatedBy: typeof scene.meta.updatedBy?.name === "string" ? scene.meta.updatedBy.name : null,
+        type: isDrawdb ? "drawdb" : "excalidraw",
         // hint only: app/server.mjs re-reads the sidecar and decides per request
         roomId: typeof scene.meta.roomId === "string" ? scene.meta.roomId : "",
         thumb,

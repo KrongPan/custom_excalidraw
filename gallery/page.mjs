@@ -238,8 +238,12 @@ ${roomRows}
 
   const cards = entries
     .map((entry, index) => {
-      const href = `/b/${encodeURIComponent(entry.slug)}`;
-      const download = `/scenes/${entry.slug}.excalidraw`;
+      const type = entry.type === "drawdb" ? "drawdb" : "excalidraw";
+      const href = `/${type === "drawdb" ? "d" : "b"}/${encodeURIComponent(entry.slug)}`;
+      const download =
+        type === "drawdb"
+          ? `/api/boards/${encodeURIComponent(entry.slug)}/diagram/export`
+          : `/scenes/${entry.slug}.excalidraw`;
       // The first row loads with the page; everything below waits for the
       // scroll. width/height are the PNG's own pixels, so a lazy thumb never
       // shifts the grid once it arrives.
@@ -251,12 +255,15 @@ ${roomRows}
       const preview = entry.thumb
         ? `<img src="/gallery/thumbs/${entry.slug}.png?${entry.mtime}" alt=""${size} loading="${eager ? "eager" : "lazy"}"${eager ? ' fetchpriority="high"' : ""}>`
         : `<span class="placeholder">ยังไม่มีภาพตัวอย่าง</span>`;
-      const bits = [
-        `${entry.elements} องค์ประกอบ`,
-        entry.frames ? `${entry.frames} เฟรม` : null,
-        `${entry.sizeLabel}`,
-        formatDay(entry.updated),
-      ].filter(Boolean);
+      const bits =
+        type === "drawdb"
+          ? ["แผนภาพฐานข้อมูล", entry.sizeLabel, formatDay(entry.updated)].filter(Boolean)
+          : [
+              `${entry.elements} องค์ประกอบ`,
+              entry.frames ? `${entry.frames} เฟรม` : null,
+              `${entry.sizeLabel}`,
+              formatDay(entry.updated),
+            ].filter(Boolean);
       // data-group/data-groups are only hints from meta.json; the server's
       // /api/groups answer wins once it arrives (see loadMembership below).
       // the board's one group; data-groups is only the first-paint hint
@@ -265,16 +272,16 @@ ${roomRows}
       // data-elements is what the packer ranks a section's tiles by, so the big
       // tile goes to the busiest board in that section rather than to a board
       // that happens to clear a fixed threshold.
-      return `      <article class="card" data-slug="${escapeHtml(entry.slug)}" data-weight="${escapeHtml(
+      return `      <article class="card" data-slug="${escapeHtml(entry.slug)}" data-type="${type}" data-weight="${escapeHtml(
         entry.weight || "small",
       )}" data-elements="${escapeHtml(String(entry.elements ?? 0))}" data-group="${escapeHtml(
         entry.groupId || "",
       )}" data-groups="${escapeHtml(groupHints.join(" "))}" data-search="${escapeHtml(
-        `${entry.title} ${entry.subtitle} ${entry.slug}`.toLowerCase(),
+        `${entry.title} ${entry.subtitle} ${entry.slug} ${type === "drawdb" ? "drawdb" : "excalidraw"}`.toLowerCase(),
       )}">
         <a class="shot" href="${href}" aria-label="เปิด ${escapeHtml(entry.title)}">${preview}</a>
         <div class="body">
-          <h2><a class="title-link" href="${href}">${escapeHtml(entry.title)}</a></h2>
+          <div class="card-head"><h2><a class="title-link" href="${href}">${escapeHtml(entry.title)}</a></h2><span class="type-badge" data-type="${type}" title="${type === "drawdb" ? "แผนภาพฐานข้อมูล" : "กระดาน Excalidraw"}">${type === "drawdb" ? "drawDB" : "Excalidraw"}</span></div>
           ${entry.subtitle ? `<p class="sub">${escapeHtml(entry.subtitle)}</p>` : ""}
           <p class="meta" title="${escapeHtml(metaTooltip(entry))}">${escapeHtml(bits.join(" · "))}</p>
           <div class="picks">
@@ -856,6 +863,48 @@ try {
   .iconbtn.danger { color: var(--danger); border-color: var(--line); background: var(--surface); }
   .iconbtn.danger:hover { border-color: var(--danger-line); background: var(--danger-bg-hover); }
   .iconbtn:disabled { opacity: .4; cursor: default; }
+  /* ------------------------------------------------------- board types ----- */
+  .type-filter {
+    display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+    border-radius: var(--radius); border: 1px solid var(--line); background: var(--surface-2);
+  }
+  .type-btn {
+    height: 24px; padding: 0 8px; cursor: pointer;
+    border: 1px solid transparent; border-radius: 4px;
+    background: transparent; color: var(--muted);
+    font: inherit; font-size: 11.5px;
+  }
+  .type-btn:hover { color: var(--ink); background: var(--surface-hover); }
+  .type-btn[aria-pressed="true"] { color: var(--ink); background: var(--accent-soft); border-color: var(--accent); }
+  .type-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .card-head h2 { min-width: 0; }
+  .type-badge {
+    flex: none; display: inline-block; padding: 1px 6px; vertical-align: 1px;
+    border: 1px solid var(--line); border-radius: 999px;
+    color: var(--muted); background: var(--surface-2);
+    font-size: 9.5px; font-weight: 550; letter-spacing: 0; white-space: nowrap;
+  }
+  .type-badge[data-type="drawdb"] { color: var(--g-teal); border-color: color-mix(in srgb, var(--g-teal) 45%, var(--line)); background: color-mix(in srgb, var(--g-teal) 12%, transparent); }
+  .type-badge[data-type="excalidraw"] { color: var(--g-violet); border-color: color-mix(in srgb, var(--g-violet) 40%, var(--line)); background: color-mix(in srgb, var(--g-violet) 10%, transparent); }
+
+  /* modal choice cards for "+ กระดานใหม่" */
+  .type-choices { display: grid; gap: 9px; margin: 14px 0 4px; }
+  .type-choice {
+    display: flex; align-items: center; gap: 12px; width: 100%; padding: 13px 14px;
+    border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer;
+    background: var(--surface); color: var(--ink); text-align: left;
+  }
+  .type-choice:hover { border-color: var(--accent); background: var(--surface-hover); }
+  .type-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .type-choice .glyph {
+    display: grid; place-items: center; width: 38px; height: 38px; flex: none;
+    border-radius: 10px; background: var(--accent-soft); color: var(--accent-text);
+  }
+  .type-choice strong { display: block; font-size: 13.5px; font-weight: 600; }
+  .type-choice span { display: block; margin-top: 1px; color: var(--muted); font-size: 11.5px; }
+  .type-choice:disabled { opacity: .5; cursor: default; }
+
   /* ------------------------------------------------------- view switch ----- */
   .view-switch {
     display: inline-flex; align-items: center; gap: 2px; padding: 2px;
@@ -1366,6 +1415,11 @@ ${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
         : ""
     }<h1 id="room-title">${escapeHtml(roomTitle)}</h1>
     <span class="count" id="count">${entries.length} กระดาน</span>
+    <div class="type-filter" id="type-filter" role="group" aria-label="กรองตามชนิดกระดาน">
+      <button type="button" class="type-btn" data-type="all" aria-pressed="true">ทั้งหมด</button>
+      <button type="button" class="type-btn" data-type="excalidraw" aria-pressed="false">Excalidraw</button>
+      <button type="button" class="type-btn" data-type="drawdb" aria-pressed="false">drawDB</button>
+    </div>
     <span class="grow"></span>
     <input type="search" id="q" placeholder="ค้นหากระดาน…" aria-label="ค้นหากระดาน" autocomplete="off" spellcheck="false">
     <button type="button" id="bar-toggle" class="bar-toggle" aria-expanded="true" aria-controls="groupbar" title="ย่อกลุ่ม" aria-label="ย่อกลุ่ม"${hasGroupHints ? "" : " hidden"}><span class="chev">${ICON_CHEVRON}</span></button>
@@ -1403,6 +1457,25 @@ ${cards}
 </main>
 <p class="empty" id="empty" hidden></p>
 <footer>อัปเดต ${escapeHtml(formatStamp(generatedAt))}</footer>
+  </div>
+</div>
+<div class="modal" id="type-modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="type-title" tabindex="-1">
+    <h2 id="type-title">สร้างกระดานใหม่</h2>
+    <p class="modal-hint">เลือกชนิดกระดานที่จะสร้างในห้องนี้</p>
+    <div class="type-choices">
+      <button type="button" class="type-choice" data-type="excalidraw">
+        <span class="glyph" aria-hidden="true">${ICON_PENCIL}</span>
+        <span><strong>Excalidraw</strong><span>วาดแผนภาพ อธิบายไอเดีย และทำ wireframe</span></span>
+      </button>
+      <button type="button" class="type-choice" data-type="drawdb">
+        <span class="glyph" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5.5" rx="7" ry="2.6"/><path d="M5 5.5v6c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-6"/><path d="M5 11.5v6c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-6"/></svg></span>
+        <span><strong>drawDB</strong><span>ออกแบบฐานข้อมูล ตาราง ความสัมพันธ์ และ SQL</span></span>
+      </button>
+    </div>
+    <div class="modal-actions">
+      <button class="ghost" type="button" id="type-cancel">ยกเลิก</button>
+    </div>
   </div>
 </div>
 <div class="modal" id="del-modal" hidden>
@@ -1556,6 +1629,8 @@ ${roomModals}
   const NONE_KEY = "__none__";
   // กรองด้วยชิป: "all" = ทุกกลุ่ม, otherwise a group id
   let activeGroup = "all";
+  // ชนิดกระดานไม่ขึ้นกับห้อง: ตัวกรองนี้คงอยู่เมื่อสลับห้อง
+  let activeType = "all";
   let groups = [];
   /* board slug -> the one group it is filed under (a missing entry = ไม่มีกลุ่ม).
      /api/groups + /api/boards groupId win over the data-group hint the build
@@ -2923,7 +2998,8 @@ ${roomModals}
       const hit = !needle || (searchText.get(slug) || "").includes(needle);
       // a chip narrows to that group's own section
       const inChip = activeGroup === "all" || (card.dataset.section || "") === activeGroup;
-      card.hidden = !hit || !inChip;
+      const inType = activeType === "all" || (card.dataset.type || "excalidraw") === activeType;
+      card.hidden = !hit || !inChip || !inType;
       if (!card.hidden) shown.add(slug);
     }
     for (const section of boardsEl.querySelectorAll(".board-section")) {
@@ -2938,7 +3014,7 @@ ${roomModals}
       const total = section.querySelector(".sect-count");
       if (total) total.textContent = String(visible);
     }
-    const scoped = Boolean(needle) || activeGroup !== "all";
+    const scoped = Boolean(needle) || activeGroup !== "all" || activeType !== "all";
     count.textContent = scoped
       ? shown.size + " จาก " + prototypes.size
       : prototypes.size + " กระดาน";
@@ -3467,6 +3543,18 @@ ${roomModals}
     activeGroup = next === "all" || groupById(next) ? next : "all";
     for (const other of groupChips.querySelectorAll(".chip")) {
       other.setAttribute("aria-pressed", other.dataset.group === activeGroup ? "true" : "false");
+    }
+    applyFilter();
+  });
+
+  const typeFilter = document.getElementById("type-filter");
+  typeFilter.addEventListener("click", (event) => {
+    const button = event.target.closest(".type-btn");
+    if (!button) return;
+    const next = button.dataset.type;
+    activeType = next === "excalidraw" || next === "drawdb" ? next : "all";
+    for (const other of typeFilter.querySelectorAll(".type-btn")) {
+      other.setAttribute("aria-pressed", other.dataset.type === activeType ? "true" : "false");
     }
     applyFilter();
   });
@@ -4018,6 +4106,63 @@ ${roomModals}
     if (event.target === modal) closeDelete();
   });
 
+  /* ------------------------------------------------------- new board type */
+  const typeModal = document.getElementById("type-modal");
+  const newBoard = document.getElementById("new-board");
+  let typeBusy = false;
+
+  function openTypeModal() {
+    if (!typeModal.hidden || typeBusy) return;
+    typeModal.hidden = false;
+    typeModal._trigger = newBoard;
+    const card = typeModal.querySelector(".modal-card");
+    if (card) card.focus();
+  }
+
+  function closeTypeModal() {
+    if (typeModal.hidden) return;
+    typeModal.hidden = true;
+    const trigger = typeModal._trigger;
+    typeModal._trigger = null;
+    if (trigger && trigger.isConnected) trigger.focus();
+  }
+
+  // progressive enhancement: without JS the link still opens the Excalidraw
+  // editor, the only kind that existed before drawDB
+  newBoard.addEventListener("click", (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openTypeModal();
+  });
+
+  document.getElementById("type-cancel").addEventListener("click", closeTypeModal);
+  typeModal.addEventListener("pointerdown", (event) => {
+    if (event.target === typeModal) closeTypeModal();
+  });
+
+  typeModal.addEventListener("click", async (event) => {
+    const choice = event.target.closest(".type-choice");
+    if (!choice || typeBusy) return;
+    const type = choice.dataset.type === "drawdb" ? "drawdb" : "excalidraw";
+    typeBusy = true;
+    for (const button of typeModal.querySelectorAll(".type-choice")) button.disabled = true;
+    try {
+      const res = await fetch("/api/boards", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roomId: currentRoom || undefined, type }),
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const created = await res.json();
+      if (!created || !created.id) throw new Error("no board id");
+      location.href = "/" + (type === "drawdb" ? "d" : "b") + "/" + encodeURIComponent(created.id);
+    } catch (error) {
+      typeBusy = false;
+      for (const button of typeModal.querySelectorAll(".type-choice")) button.disabled = false;
+      toast("สร้างกระดานไม่สำเร็จ", "error");
+    }
+  });
+
   /* ------------------------------------------------------------ modal trap */
   // While a dialog is open the rest of the page is inert, so Tab, clicks and
   // screen-reader navigation stay inside it. The open set is read from the DOM
@@ -4092,6 +4237,7 @@ ${roomModals}
     // Escape must still close the card menus it does have
     if (roomModal && !roomModal.hidden) closeRoomModal();
     else if (moveModal && !moveModal.hidden) closeMove();
+    else if (!typeModal.hidden) closeTypeModal();
     else if (!groupModal.hidden) closeGroupModal();
     else if (!gdelModal.hidden) closeGroupDelete();
     else if (!renameModal.hidden) closeRename();
@@ -4155,18 +4301,33 @@ ${roomModals}
         let added = 0;
         for (const board of boards) {
           if (known.has(board.id)) continue;
-          const href = "/b/" + encodeURIComponent(board.id);
+          const type = board.type === "drawdb" ? "drawdb" : "excalidraw";
+          const encoded = encodeURIComponent(board.id);
+          const href = "/" + (type === "drawdb" ? "d" : "b") + "/" + encoded;
+          const download =
+            type === "drawdb"
+              ? "/api/boards/" + encoded + "/diagram/export"
+              : "/scenes/" + encoded + ".excalidraw";
+          const shot =
+            type === "drawdb"
+              ? '<a class="shot" href="' + href + '"><img src="/preview/' + encoded + '.png" alt="" loading="lazy"></a>'
+              : '<a class="shot" href="' + href + '"><span class="placeholder">บันทึกบนเซิร์ฟเวอร์</span></a>';
+          const badge =
+            type === "drawdb"
+              ? '<span class="type-badge" data-type="drawdb" title="แผนภาพฐานข้อมูล">drawDB</span>'
+              : '<span class="type-badge" data-type="excalidraw" title="กระดาน Excalidraw">Excalidraw</span>';
           const card = document.createElement("article");
           card.className = "card";
           card.dataset.slug = board.id;
-          card.dataset.weight = weightFor(board.elements);
+          card.dataset.type = type;
+          card.dataset.weight = weightFor(type === "drawdb" ? 0 : board.elements);
           card.dataset.elements = String(board.elements ?? 0);
           card.dataset.group = "";
           card.dataset.groups = "";
-          card.dataset.search = (board.id + " " + (board.title || "")).toLowerCase();
+          card.dataset.search = (board.id + " " + (board.title || "") + " " + type).toLowerCase();
           card.innerHTML =
-            '<a class="shot" href="' + href + '"><span class="placeholder">บันทึกบนเซิร์ฟเวอร์</span></a>' +
-            '<div class="body"><h2><a class="title-link" href="' + href + '"></a></h2><p class="meta"></p>' +
+            shot +
+            '<div class="body"><div class="card-head"><h2><a class="title-link" href="' + href + '"></a></h2>' + badge + '</div><p class="meta"></p>' +
             '<div class="picks"><div class="group-pick" hidden><button type="button" class="card-group" aria-haspopup="true" aria-expanded="false">' +
             '<span class="lbl">ไม่มีกลุ่ม</span><span class="chev">' + ICONS.chevron + '</span></button>' +
             '<div class="group-menu" hidden></div></div>' +
@@ -4187,9 +4348,11 @@ ${roomModals}
           const del = card.querySelector(".del");
           if (del) del.dataset.id = board.id;
           card.querySelector(".meta").textContent =
-            (board.elements ?? "?") + " องค์ประกอบ · " + fmtSize(board.bytes) + " · " + thaiDay(board.updated);
+            type === "drawdb"
+              ? "แผนภาพฐานข้อมูล · " + fmtSize(board.bytes) + " · " + thaiDay(board.updated)
+              : (board.elements ?? "?") + " องค์ประกอบ · " + fmtSize(board.bytes) + " · " + thaiDay(board.updated);
           card.querySelector(".meta").title = thaiDate(board.updated);
-          card.querySelector("a.iconbtn").href = "/scenes/" + encodeURIComponent(board.id) + ".excalidraw";
+          card.querySelector("a.iconbtn").href = download;
           paintCardTitle(card, board.id, board.title || board.id, board.subtitle || "");
           registerCard(card);
           added += 1;
