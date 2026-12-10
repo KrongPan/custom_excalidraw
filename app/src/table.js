@@ -1079,20 +1079,23 @@ export function fitCellTexts(elements, gridId) {
       el.y < cell.y - 0.5 ||
       el.x + el.width > cell.x + cell.width + 0.5 ||
       el.y + el.height > cell.y + cell.height + 0.5;
-    if (!spills) return el;
-    const next = refitCellText(el, cell, true);
-    if (
+    const next = spills ? refitCellText(el, cell, true) : el;
+    // a label typed straight onto the canvas (double-click on a cell) is bound by
+    // Excalidraw and knows nothing about the grid: stamp the slot on it, so every
+    // later pass — save, peer patch, undo — can tell whose label it is
+    const meta = el.customData || {};
+    const slotStale = meta.grid !== gridId || meta.r !== cell.customData?.r || meta.c !== cell.customData?.c;
+    const moved =
       next.text !== el.text ||
       next.fontSize !== el.fontSize ||
       next.x !== el.x ||
       next.y !== el.y ||
       next.width !== el.width ||
-      next.height !== el.height
-    ) {
-      changed = true;
-      return next;
-    }
-    return el;
+      next.height !== el.height;
+    if (!slotStale && !moved) return el;
+    changed = true;
+    if (!slotStale) return next;
+    return { ...next, customData: { ...meta, grid: gridId, r: cell.customData?.r, c: cell.customData?.c } };
   });
   return changed ? out : null;
 }
@@ -1188,12 +1191,24 @@ function rebindOrphanTexts(elements, gridId) {
     if (el.isDeleted || el.type !== "text" || !el.containerId || byId.has(el.containerId)) continue;
     const r = el.customData?.r;
     const c = el.customData?.c;
-    const slot = typeof r === "number" && typeof c === "number"
-      ? live.find((cell) => (cell.customData.r | 0) === r && (cell.customData.c | 0) === c)
-      : null;
+    // Geometry decides. A slot number alone is not proof of ownership: every
+    // table has a cell at r0c0, so a slot-only match let each grid's heal steal
+    // the other's label and hand it back on the next pass (two heals, one text,
+    // versions climbing forever, the label always bound to the wrong table).
     const cx = el.x + el.width / 2;
     const cy = el.y + el.height / 2;
-    const host = slot ?? live.find((cell) => cx >= cell.x - 1 && cx <= cell.x + cell.width + 1 && cy >= cell.y - 1 && cy <= cell.y + cell.height + 1);
+    const inside = live.filter(
+      (cell) => cx >= cell.x - 1 && cx <= cell.x + cell.width + 1 && cy >= cell.y - 1 && cy <= cell.y + cell.height + 1,
+    );
+    const sameSlot = (cell) => (cell.customData.r | 0) === r && (cell.customData.c | 0) === c;
+    const host =
+      inside.find(sameSlot) ??
+      inside[0] ??
+      // nothing contains it: only take it by slot when the label itself claims
+      // this grid, so a text left between two tables is not adopted at random
+      (typeof r === "number" && typeof c === "number" && el.customData?.grid === gridId
+        ? live.find(sameSlot)
+        : null);
     if (host) rebind.set(el.id, host);
   }
   if (!rebind.size) return null;
@@ -1437,7 +1452,13 @@ function refitCellText(el, box, rewrap) {
   const family = el.fontFamily ?? FONT_SANS;
   const padX = Math.min(CELL_PAD_X, Math.max(4, box.width * 0.12));
   const maxWidth = Math.max(8, box.width - padX * 2);
-  const source = el.originalText ?? el.text ?? "";
+  // Excalidraw re-lays a bound label out of `originalText` on its own after our
+  // write (it re-wraps it and centres the result by that measurement), so a label
+  // whose `text` we broke into lines has to carry those lines in `originalText`
+  // too — otherwise its pass puts a two-line label where a one-line one belongs
+  // and the text hangs out of the cell. The pristine string keeps its home in
+  // customData.full, which is what a later refit re-wraps from.
+  const source = el.customData?.full ?? el.originalText ?? el.text ?? "";
   let fontSize = el.fontSize || CELL_FONT;
   let width = el.width;
   let height = el.height;
@@ -1448,10 +1469,14 @@ function refitCellText(el, box, rewrap) {
     const fitted = fitTextToBox(source, maxWidth, Math.max(8, box.height), preferred, family);
     fontSize = fitted.fontSize;
     const lines = fitted.lines;
-    const widest = Math.max(...lines.map((line) => measure(line, fontSize, family)), 1);
-    width = round(Math.min(maxWidth, widest));
+    width = round(maxWidth);
     height = round(lines.length * fontSize * LINE_HEIGHT);
-    value = lines.join("\n");
+    // Excalidraw re-wraps a bound label from `originalText` itself, with its own
+    // measurement, on the next pass; giving it its own line breaks here is what
+    // made the label and the canvas disagree (a two-line label centred as if it
+    // were one line). Keep the run as typed and let it own the breaks: the size
+    // we picked is still the one that makes its wrap fit the cell.
+    value = source;
   }
   return {
     ...el,
@@ -1460,7 +1485,14 @@ function refitCellText(el, box, rewrap) {
     width: round(width),
     height: round(height),
     text: value,
+    originalText: value,
+    ...(value !== el.text || el.customData?.full ? { customData: { ...el.customData, full: source } } : {}),
     fontSize,
+    // a repair has to outrank the copy the store already holds, or Excalidraw
+    // keeps its own layout (it only takes elements whose version is newer)
+    version: (el.version || 1) + 1,
+    versionNonce: randInt(1e9),
+    updated: Date.now(),
   };
 }
 
@@ -1544,7 +1576,12 @@ function resizeTrack(elements, gridId, { axis, index, size, min, max, rewrap = t
     if (!el.isDeleted && el.type === "text" && el.containerId && boxes.has(el.containerId)) {
       const cell = cellById.get(el.containerId);
       const nextBox = boxes.get(el.containerId);
-      const patched = refitCellText(el, nextBox, rewrap && !rowsMode && nextBox.width !== cell.width);
+      // a column change always re-wraps; a row change only has to when the track
+      // got shorter than the text it holds, otherwise a label sized for the old
+      // height is re-centred into a cell it no longer fits (and Excalidraw then
+      // keeps it there, because our own fit pass only runs on later changes)
+      const taller = el.height > nextBox.height + 0.5;
+      const patched = refitCellText(el, nextBox, rewrap && (nextBox.width !== cell.width || taller));
       changed += 1;
       return { ...patched, version: (el.version || 1) + 1, versionNonce: randInt(1e9), updated: now };
     }

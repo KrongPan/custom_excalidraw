@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const COLORS = ["gray", "blue", "green", "yellow", "orange", "red", "violet", "cyan"];
 
@@ -43,16 +43,31 @@ export default function TableBuilder({ open, onClose, onInsert, selected, cells,
   const [headerRow, setHeaderRow] = useState(true);
   const [note, setNote] = useState(null);
 
-  // when a cell of an existing grid is selected, mirror it into the form: the
-  // update button sends every field, so a stale heading would wipe the real one
+  // The form mirrors the table once — when the panel opens on it, or when the
+  // selection moves to another table. It must not re-seed on every later change
+  // of that table's metadata: a heal rewrites width/height while the form is
+  // open, and re-seeding then puts back the values the user just edited (ticking
+  // the header box flipped it back within 600ms because one of those fields had
+  // been normalised underneath).
+  const seeded = useRef({ open: false, grid: null });
   useEffect(() => {
-    if (!open || !selected) return;
+    // a click elsewhere can clear the cell selection for a moment while the
+    // panel stays open: treat a missing selection as "same table", or the form
+    // re-seeds from the old flags and undoes the edit that just happened
+    const grid = selected?.grid ?? seeded.current.grid;
+    const fresh = open && (!seeded.current.open || seeded.current.grid !== grid);
+    seeded.current = { open, grid };
+    if (!fresh || !selected) return;
     setColumns(selected.cols);
     setRows(selected.rows);
     if (selected.width) setWidth(selected.width);
     if (selected.height) setHeight(selected.height);
     setTitle(selected.title ?? "");
-  }, [open, selected?.grid, selected?.cols, selected?.rows, selected?.width, selected?.height, selected?.title]);
+    // look and header flag are fields the update button sends as well: a form
+    // still showing the previous table's colour would repaint this one
+    if (selected.color) setColor(selected.color);
+    if (typeof selected.headerRow === "boolean") setHeaderRow(selected.headerRow);
+  }, [open, selected]);
 
   const cellW = Math.max(1, Math.round(width / Math.max(1, columns)));
   const cellH = Math.max(1, Math.round(height / Math.max(1, rows)));
