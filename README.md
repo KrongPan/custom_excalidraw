@@ -495,6 +495,7 @@ node scripts/test-board-meta.mjs       # เปลี่ยนชื่อ/ค�
 node scripts/test-identity.mjs         # ชั้นตัวตน: AUTH_MODE none/header, trusted proxy, AUTH_REQUIRED 401 + WS 401, /api/me, createdBy/updatedBy/by, กู้คืน, config ผิดต้องไม่ start
 node scripts/test-oidc.mjs             # OIDC กับ mock IdP ในโปรเซส: state/nonce/PKCE, ID token ผิด (ลายเซ็น/iss/aud/exp/nonce), session cookie, WS, AUTH_REQUIRED redirect, open redirect, logout, SESSION_SECRET, roles
 node scripts/test-rooms.mjs            # ห้อง: migrate ครั้งแรก, ทุกคนในห้อง everyone, กระดาน/หมวด/พรีวิว/WS ของห้องอื่น = 404, ย้ายห้องถอดหมวด, เจ้าของคนสุดท้าย, ลบห้องไม่ว่าง 409, catalog ทีละห้องตามสิทธิ์
+node scripts/test-room-categories.mjs  # หมวดต่อห้อง: migrate ครั้งแรกย้ายหมวดไปห้องเดียว, ก๊อปให้ห้องอื่น + journal ย้อนกลับได้, migrate ซ้ำไม่เปลี่ยนไฟล์, สร้าง/เปลี่ยนชื่อไม่รั่วข้ามห้อง, กระดานชี้หมวดห้องอื่นถูกปฏิเสธ, /?room= แสดงเฉพาะห้องนั้น, viewer ไม่เห็นห้อง/กระดานที่ไม่มีสิทธิ์
 node scripts/test-access.mjs           # สิทธิ์เข้าถึง: AUTH_MODE=none เท่ากับเดิม, anonymous เห็นเฉพาะห้อง everyone, ลบกระดาน/ลบหมวดเฉพาะเจ้าของห้อง (403), AUTH_REQUIRED ปิดหน้า/ไฟล์/WS (401), CSRF จาก Origin + ALLOWED_ORIGINS
 node scripts/test-board-presence.mjs   # presence, sid ซ้ำ, heartbeat, relay เฟรม pointer/เลเซอร์
 node scripts/test-preview-watcher.mjs  # พรีวิว render ครั้งแรก, แก้ scene แล้ว render ใหม่, stamp ตาม scene

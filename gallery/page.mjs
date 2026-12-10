@@ -109,8 +109,6 @@ export function renderPage(entries, generatedAt, catalogue = null) {
     roomList[0] ||
     null;
   const roomId = activeRoom ? activeRoom.id : "";
-  const roomName = activeRoom ? activeRoom.name : "ทั่วไป";
-  const roomColor = activeRoom ? activeRoom.color : "slate";
   // AUTH_MODE=none has one identity and no member list: the dialog says so
   // instead of pretending it can manage people
   const noneMode = Boolean(catalogue && catalogue.noneMode);
@@ -137,46 +135,44 @@ export function renderPage(entries, generatedAt, catalogue = null) {
         ? `      <a class="auth-btn auth-link" href="${escapeHtml(loginHref)}">เข้าสู่ระบบ</a>
 `
         : "";
-  // build.mjs renders without a catalogue: no room control in the markup then
+  // build.mjs renders without a catalogue: no rooms in the markup then
   const showRooms = roomList.length > 0;
   // Working in a room is membership; deleting a board or a group from under
   // everybody in it is the owner's call (the API answers 403 to a member), so
   // a member's card never offers the button. No rooms at all is the pre-rooms
   // deployment, where there is no role to ask.
   const mayDeleteBoards = !showRooms || canManageRoom;
+  // Making a room is open to anyone the server lets in (the API has no role
+  // gate); a signed-out visitor in oidc mode would only get a 401, so no button.
+  const canCreateRoom = showRooms && (!authMode || Boolean(me));
+  // Rooms are links, not script: each one is a plain /?room=<id> URL, so a
+  // reload, a bookmark or a shared link opens that room with no JavaScript.
   const roomRows = roomList
     .map((room) => {
       const on = room.id === roomId;
-      return `        <button type="button" class="room-row" role="menuitemradio" aria-checked="${
-        on ? "true" : "false"
-      }" data-room="${escapeHtml(room.id)}">
+      return `        <a class="room-row" href="/?room=${encodeURIComponent(room.id)}" data-room="${escapeHtml(room.id)}"${
+        on ? ' aria-current="page"' : ""
+      } title="${escapeHtml(room.name)} — ${room.boardCount} กระดาน">
           <span class="dot ${room.color}"></span>
           <span class="room-row-name">${escapeHtml(room.name)}</span>
           <span class="room-row-count" title="จำนวนกระดาน">${room.boardCount}</span>
-          <span class="room-tick" aria-hidden="true">${on ? ICON_CHECK : ""}</span>
-        </button>`;
+        </a>`;
     })
     .join("\n");
-  const roomSwitch = showRooms
-    ? `    <div class="room-switch" id="room-switch">
-      <button type="button" class="room-btn" id="room-btn" aria-haspopup="true" aria-expanded="false" aria-controls="room-menu" aria-label="เลือกห้อง — ตอนนี้ ${escapeHtml(
-        roomName,
-      )}" title="ห้อง: ${escapeHtml(roomName)}"><span class="dot ${roomColor}"></span><span class="room-name">${escapeHtml(
-        roomName,
-      )}</span><span class="chev">${ICON_CHEVRON}</span></button>
-      <div class="room-menu" id="room-menu" role="menu" aria-label="เลือกห้อง" hidden>
-        <p class="room-menu-head">ห้องของฉัน</p>
-        <div class="room-menu-rows" id="room-rows">
+  const roomSidebar = showRooms
+    ? `  <aside class="side" id="sidebar" aria-label="ห้อง">
+    <div class="side-head"><span>ห้อง</span><span class="side-head-meta"><span class="side-count" id="side-count">${roomList.length}</span><button type="button" class="side-close" id="side-close" aria-label="ปิดรายการห้อง"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" /></svg></button></span></div>
+    <nav class="side-rooms" id="side-rooms" aria-label="รายชื่อห้อง">
 ${roomRows}
-        </div>
-        <div class="room-menu-foot">
-          <button type="button" class="room-act" id="room-new">+ ห้องใหม่</button>
-          <button type="button" class="room-act" id="room-edit">จัดการห้องนี้</button>
-        </div>${
-          noneMode ? `\n        <p class="room-note">ยังไม่ได้เชื่อมระบบผู้ใช้ — ทุกคนเห็นทุกห้อง</p>` : ""
-        }
-      </div>
-    </div>`
+    </nav>
+    <div class="side-foot">
+      <button type="button" class="room-act" id="room-new"${canCreateRoom ? "" : " hidden"}>+ ห้องใหม่</button>
+      <button type="button" class="room-act" id="room-edit">จัดการห้องนี้</button>${
+        noneMode ? `\n      <p class="room-note">ยังไม่ได้เชื่อมระบบผู้ใช้ — ทุกคนเห็นทุกห้อง</p>` : ""
+      }
+    </div>
+  </aside>
+`
     : "";
   const roomModals = showRooms
     ? `<div class="modal" id="room-modal" hidden>
@@ -509,7 +505,9 @@ try {
     background: var(--surface); color: var(--ink); font-size: 12.5px;
   }
   a.auth-link:hover { background: var(--surface-hover); border-color: var(--line-strong); color: var(--accent-text); }
-  #boards { max-width: 1180px; margin: 0 auto; padding: 0 22px; }
+  /* the .layout row carries the page gutters now, so the rail and the boards
+     share one 1180px column instead of each centring its own copy */
+  #boards { padding: 0; }
   .grid {
     display: grid; gap: 15px;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -623,52 +621,56 @@ try {
      The switcher sits in the header and the per-card move control under the
      group pick. Both are popovers in the card/header flow, never fixed-position
      menus, so a 393px screen cannot push them sideways. */
-  .room-switch { position: relative; flex: none; }
-  .room-btn {
-    display: inline-flex; align-items: center; gap: 6px; max-width: 200px; height: 26px;
-    padding: 0 9px; border-radius: var(--radius); cursor: pointer; font: inherit; font-size: 12px;
-    border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
+  /* the room rail beside the boards: one link per room, the active one filled
+     with the accent wash; on a phone the same rail slides in as a drawer */
+  .layout {
+    display: flex; align-items: flex-start; gap: 26px;
+    max-width: 1180px; margin: 0 auto; padding: 0 22px;
   }
-  .room-btn:hover { background: var(--surface-hover); border-color: var(--line-strong); }
-  .room-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .room-btn[aria-expanded="true"] { border-color: var(--accent); }
-  .room-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .room-btn .chev { display: inline-flex; flex: none; color: var(--muted); transition: transform .14s ease; }
-  .room-btn[aria-expanded="true"] .chev { transform: rotate(180deg); }
-  .room-menu {
-    position: absolute; top: calc(100% + 7px); left: 0; z-index: 30;
-    display: flex; flex-direction: column; gap: 1px;
-    width: 264px; max-width: calc(100vw - 44px); padding: 5px;
-    border: 1px solid var(--line); border-radius: var(--radius-card);
-    background: var(--surface); box-shadow: var(--shadow-pop);
+  .layout-main { flex: 1; min-width: 0; }
+  .side {
+    flex: none; width: 190px; padding: 16px 0 24px;
+    position: sticky; top: 54px; align-self: flex-start;
+    max-height: calc(100vh - 54px); overflow: auto; overscroll-behavior: contain;
   }
-  .room-menu[hidden] { display: none; }
-  .room-menu-head {
-    margin: 0 0 2px; padding: 3px 7px 4px; font-size: 10.5px; font-weight: 600;
+  .side-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin: 0 0 6px; padding: 0 8px; font-size: 10.5px; font-weight: 600;
     letter-spacing: .3px; color: var(--muted);
   }
+  .side-head-meta { display: flex; align-items: center; gap: 6px; }
+  .side-count { font-weight: 400; font-variant-numeric: tabular-nums; }
+  /* the drawer's own close button: under 900px the header toggle is behind the
+     scrim, so the panel needs a way out that does not rely on the keyboard */
+  .side-close { display: none; }
+  .side-rooms { display: flex; flex-direction: column; gap: 1px; }
   .room-row {
-    display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 7px;
-    border: 0; border-radius: var(--radius); background: transparent; color: var(--ink);
-    font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
+    display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 6px 8px;
+    border-radius: var(--radius); color: var(--ink); text-decoration: none;
+    font-size: 12.5px; line-height: 1.3;
   }
-  .room-row:hover { background: var(--surface-hover); }
+  .room-row:hover { background: var(--surface-hover); color: var(--ink); text-decoration: none; }
   .room-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
-  .room-row[aria-checked="true"] { background: var(--accent-soft); font-weight: 600; }
+  .room-row[aria-current="page"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
   .room-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .room-row-count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 400; }
-  .room-tick { display: inline-flex; width: 13px; flex: none; color: var(--accent-text); }
-  .room-menu-foot {
-    display: flex; flex-direction: column; gap: 1px; margin-top: 4px; padding-top: 5px;
+  .room-row[aria-current="page"] .room-row-count { color: var(--accent-text); }
+  .side-foot {
+    display: flex; flex-direction: column; gap: 1px; margin-top: 8px; padding-top: 7px;
     border-top: 1px solid var(--line);
   }
   .room-act {
-    font: inherit; font-size: 12px; text-align: left; padding: 6px 7px;
-    border: 0; border-radius: var(--radius); background: transparent; color: var(--accent-text); cursor: pointer;
+    display: flex; align-items: center; gap: 5px; font: inherit; font-size: 12px; text-align: left;
+    padding: 6px 8px; border: 0; border-radius: var(--radius); background: transparent;
+    color: var(--accent-text); cursor: pointer;
   }
   .room-act:hover { background: var(--surface-hover); }
   .room-act:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
-  .room-note { margin: 5px 2px 1px; font-size: 11px; line-height: 1.5; color: var(--muted); }
+  .room-act[hidden] { display: none; }
+  .room-note { margin: 6px 8px 0; font-size: 11px; line-height: 1.5; color: var(--muted); }
+  /* the drawer toggle only exists under 900px, where the rail would eat the page */
+  .side-toggle { display: none; }
+  .layout-scrim[hidden] { display: none; }
   /* the two card popovers share one column so list/bento layouts move them as a
      unit instead of leaving one of them behind */
   .picks { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
@@ -1064,6 +1066,43 @@ try {
      layout controls and search. The group chips scroll away with the page, so
      the header can never eat the viewport. display:contents lets each bar be
      sticky on its own without changing the DOM. */
+  /* the rail becomes a drawer: a header toggle opens it over the boards with a
+     scrim behind, so a 375px screen keeps its whole width for cards */
+  @media (max-width: 900px) {
+    .side-toggle {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 30px; height: 30px; flex: none; padding: 0; cursor: pointer;
+      border: 1px solid var(--line); border-radius: var(--radius);
+      background: var(--surface-2); color: var(--ink);
+    }
+    .side-toggle:hover { background: var(--surface-hover); border-color: var(--line-strong); }
+    .side-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .side-bars { position: relative; display: block; width: 12px; height: 1.5px; border-radius: 1px; background: currentColor; }
+    .side-bars::before, .side-bars::after {
+      content: ""; position: absolute; left: 0; width: 12px; height: 1.5px;
+      border-radius: 1px; background: currentColor;
+    }
+    .side-bars::before { top: -4px; }
+    .side-bars::after { top: 4px; }
+    .side {
+      position: fixed; top: 0; bottom: 0; left: 0; z-index: 46;
+      width: 264px; max-width: 84vw; height: 100dvh; max-height: none; padding: 16px 12px 24px;
+      background: var(--surface); border-right: 1px solid var(--line);
+      box-shadow: var(--shadow-pop); transform: translateX(-104%); visibility: hidden;
+      transition: transform .18s ease, visibility .18s ease;
+    }
+    body[data-drawer="open"] .side { transform: none; visibility: visible; }
+    .side-close {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 24px; height: 24px; padding: 0; flex: none; cursor: pointer;
+      border: 1px solid var(--line); border-radius: 6px;
+      background: var(--surface-2); color: var(--muted);
+    }
+    .side-close:hover { background: var(--surface-hover); color: var(--ink); }
+    .side-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .side-close svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+    .layout-scrim { position: fixed; inset: 0; z-index: 45; background: var(--scrim); }
+  }
   @media (max-width: 640px) {
     header { display: contents; }
     .top {
@@ -1075,7 +1114,7 @@ try {
     /* the field keeps its own fill, so a card scrolling underneath the bar can
        never read through the search box */
     input[type="search"] { background: var(--surface); }
-    #boards { padding: 0 14px; }
+    .layout { padding: 0 14px; gap: 0; }
     #groupbar {
       max-width: none; margin: 0 0 18px; padding: 8px 14px;
       border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
@@ -1218,10 +1257,8 @@ try {
   }
   .holdbtn .lbl { position: relative; }
   .holdbtn:disabled { cursor: default; }
-  footer {
-    max-width: 1136px; margin: 26px auto 0; padding: 0 22px; color: var(--muted); font-size: 11px;
-  }
-  .empty { max-width: 1136px; margin: 38px auto; padding: 0 22px; color: var(--muted); font-size: 13px; }
+  footer { margin: 26px 0 0; color: var(--muted); font-size: 11px; }
+  .empty { margin: 38px 0; color: var(--muted); font-size: 13px; }
   /* shown only when the catalogue and the server disagree: the static cards
      stay put and this banner explains why they may be stale */
   #server-banner {
@@ -1302,9 +1339,14 @@ try {
 </script>
 <header>
   <div class="top">
-    <img class="brand" src="/gallery/logo-64.png" alt="" width="30" height="30" decoding="async">
+    ${
+      showRooms
+        ? `<button type="button" class="side-toggle" id="side-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="เปิดรายการห้อง" title="ห้อง"><span class="side-bars" aria-hidden="true"></span></button>
+    `
+        : ""
+    }<img class="brand" src="/gallery/logo-64.png" alt="" width="30" height="30" decoding="async">
     <h1>Boards</h1>
-${roomSwitch}    <span class="count" id="count">${entries.length} กระดาน</span>
+    <span class="count" id="count">${entries.length} กระดาน</span>
     <span class="grow"></span>
     <input type="search" id="q" placeholder="ค้นหากระดาน…" aria-label="ค้นหากระดาน" autocomplete="off" spellcheck="false">
     <button type="button" id="bar-toggle" class="bar-toggle" aria-expanded="true" aria-controls="groupbar" title="ย่อหมวดหมู่" aria-label="ย่อหมวดหมู่"${hasGroupHints ? "" : " hidden"}><span class="chev">${ICON_CHEVRON}</span></button>
@@ -1333,6 +1375,9 @@ ${authBlock}    </div>
   <button class="banner-retry" type="button">ลองอีกครั้ง</button>
   <button class="banner-close" type="button" aria-label="ปิดข้อความแจ้งเตือน" title="ปิด">✕</button>
 </div>
+<div class="layout">
+${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
+  <div class="layout-main">
 <main id="boards">
 <div id="sections">
 <div class="grid" id="grid">
@@ -1342,6 +1387,8 @@ ${cards}
 </main>
 <p class="empty" id="empty" hidden></p>
 <footer>อัปเดต ${escapeHtml(formatStamp(generatedAt))}</footer>
+  </div>
+</div>
 <div class="modal" id="del-modal" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="del-title" tabindex="-1">
     <h2 id="del-title">ลบกระดานนี้?</h2>
@@ -1692,25 +1739,34 @@ ${roomModals}
     }
   }
 
-  /* ---- the header switcher ---- */
-  const roomSwitchBox = document.getElementById("room-switch");
-  const roomBtn = document.getElementById("room-btn");
-  const roomMenu = document.getElementById("room-menu");
-  const roomRows = document.getElementById("room-rows");
+  /* ---- the room rail ---- */
+  const sideRoomsEl = document.getElementById("side-rooms");
+  const sideToggle = document.getElementById("side-toggle");
+  const sideScrim = document.getElementById("side-scrim");
+  const sideClose = document.getElementById("side-close");
+  const roomEditBtn = document.getElementById("room-edit");
 
-  function closeRoomMenu(refocus) {
-    if (!roomMenu || roomMenu.hidden) return;
-    roomMenu.hidden = true;
-    if (roomBtn) roomBtn.setAttribute("aria-expanded", "false");
-    if (refocus && roomBtn) roomBtn.focus();
+  /* Under 900px the rail is a drawer. Opening and closing only flips one body
+     flag, so the slide and the scrim are pure CSS. */
+  function drawerOpen() {
+    return document.body.dataset.drawer === "open";
   }
 
-  function openRoomMenu() {
-    if (!roomMenu || !roomMenu.hidden) return;
-    roomMenu.hidden = false;
-    if (roomBtn) roomBtn.setAttribute("aria-expanded", "true");
-    const on = roomMenu.querySelector('.room-row[aria-checked="true"]') || roomMenu.querySelector(".room-row");
-    if (on) on.focus();
+  function openDrawer() {
+    if (!sideRoomsEl) return;
+    document.body.dataset.drawer = "open";
+    if (sideToggle) sideToggle.setAttribute("aria-expanded", "true");
+    if (sideScrim) sideScrim.hidden = false;
+    const on = sideRoomsEl.querySelector('.room-row[aria-current="page"]') || sideRoomsEl.querySelector(".room-row");
+    if (on) on.focus({ preventScroll: true });
+  }
+
+  function closeDrawer(refocus) {
+    if (!drawerOpen()) return;
+    delete document.body.dataset.drawer;
+    if (sideToggle) sideToggle.setAttribute("aria-expanded", "false");
+    if (sideScrim) sideScrim.hidden = true;
+    if (refocus && sideToggle) sideToggle.focus();
   }
 
   function dotNode(color) {
@@ -1720,31 +1776,25 @@ ${roomModals}
     return dot;
   }
 
-  /* The chip and the menu rows are rewritten from the room list, which is what
-     /api/rooms last said: a rename, a new room or a move all end up here. */
-  function syncRoomMenu() {
+  /* The rail is rebuilt from the room list, which is what /api/rooms last
+     said: a rename, a new room or a board count change all land here. Each
+     row keeps its plain href, so the middle-click and "open in new tab" paths
+     still work without this script. */
+  function syncSidebar() {
     const room = roomById(currentRoom);
-    if (roomBtn && room) {
-      const dot = roomBtn.querySelector(".dot");
-      if (dot) dot.className = "dot " + (COLORS.includes(room.color) ? room.color : "slate");
-      const name = roomBtn.querySelector(".room-name");
-      if (name) name.textContent = room.name;
-      roomBtn.title = "ห้อง: " + room.name;
-      roomBtn.setAttribute("aria-label", "เลือกห้อง — ตอนนี้ " + room.name);
-    }
     if (roomEditBtn) {
       roomEditBtn.textContent = room && room.role === "owner" ? "จัดการห้องนี้" : "ดูรายละเอียดห้อง";
     }
-    if (!roomRows) return;
+    if (!sideRoomsEl) return;
     const frag = document.createDocumentFragment();
     for (const item of rooms) {
       const on = item.id === currentRoom;
-      const row = document.createElement("button");
-      row.type = "button";
+      const row = document.createElement("a");
       row.className = "room-row";
+      row.href = "/?room=" + encodeURIComponent(item.id);
       row.dataset.room = item.id;
-      row.setAttribute("role", "menuitemradio");
-      row.setAttribute("aria-checked", on ? "true" : "false");
+      row.title = item.name + " — " + (item.boardCount || 0) + " กระดาน";
+      if (on) row.setAttribute("aria-current", "page");
       row.appendChild(dotNode(item.color));
       const name = document.createElement("span");
       name.className = "room-row-name";
@@ -1755,14 +1805,9 @@ ${roomModals}
       total.textContent = String(item.boardCount || 0);
       total.title = "จำนวนกระดาน";
       row.appendChild(total);
-      const tick = document.createElement("span");
-      tick.className = "room-tick";
-      tick.setAttribute("aria-hidden", "true");
-      tick.innerHTML = on ? ICONS.check : "";
-      row.appendChild(tick);
       frag.appendChild(row);
     }
-    roomRows.replaceChildren(frag);
+    sideRoomsEl.replaceChildren(frag);
   }
 
   function refreshRooms() {
@@ -1771,7 +1816,7 @@ ${roomModals}
       .then((data) => {
         if (!data || !Array.isArray(data.rooms)) return false;
         rooms = data.rooms;
-        syncRoomMenu();
+        syncSidebar();
         syncRoomPicks();
         return true;
       })
@@ -1785,7 +1830,7 @@ ${roomModals}
     const nextBoards = doc.getElementById("boards");
     if (!nextBoards) throw new Error("no board area in the answer");
     currentRoom = id;
-    closeRoomMenu(false);
+    closeDrawer(false);
     hideRoomPicks(false);
     hideMenus(false);
     openMenu = null;
@@ -1818,27 +1863,32 @@ ${roomModals}
     groupsLoaded = false;
     activeGroup = "all";
     q.value = "";
-    syncRoomMenu();
+    syncSidebar();
   }
 
-  function pointUrlAtRoom(id) {
+  /* The room lives in the URL. A pick pushes (so Back walks the rooms you
+     visited), and a room the page settles itself replaces the entry. */
+  function pointUrlAtRoom(id, mode) {
+    if (mode === "none") return;
+    const url = id ? "/?room=" + encodeURIComponent(id) : "/";
     try {
-      history.replaceState(history.state, "", id ? "/?room=" + encodeURIComponent(id) : "/");
+      if (mode === "push") history.pushState({ room: id || "" }, "", url);
+      else history.replaceState({ room: id || "" }, "", url);
     } catch (error) {
       /* history is unavailable in a sandboxed frame; the cookie still works */
     }
   }
 
-  function switchRoom(id) {
+  function switchRoom(id, { mode = "push" } = {}) {
     if (!id || roomBusySwitch) return;
     if (id === currentRoom) {
-      closeRoomMenu(true);
+      closeDrawer(true);
       return;
     }
     roomBusySwitch = true;
     rememberRoom(id);
-    pointUrlAtRoom(id);
-    closeRoomMenu(false);
+    pointUrlAtRoom(id, mode);
+    closeDrawer(false);
     fetch("/?room=" + encodeURIComponent(id), { headers: { accept: "text/html" }, credentials: "same-origin" })
       .then((res) => {
         if (!res.ok) throw new Error("HTTP " + res.status);
@@ -1857,42 +1907,26 @@ ${roomModals}
       .catch((error) => {
         console.warn("switch room failed", error);
         // never leave half of one room's cards beside another room's chip
-        location.href = "/?room=" + encodeURIComponent(currentRoom);
+        location.href = "/?room=" + encodeURIComponent(id);
       })
       .then(() => {
         roomBusySwitch = false;
       });
   }
 
-  if (roomSwitchBox && roomBtn && roomMenu) {
-    roomBtn.addEventListener("click", () => {
-      if (roomMenu.hidden) openRoomMenu();
-      else closeRoomMenu(true);
-    });
-    roomBtn.addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowDown") return;
-      event.preventDefault();
-      openRoomMenu();
-    });
-    roomMenu.addEventListener("click", (event) => {
+  if (sideRoomsEl) {
+    sideRoomsEl.addEventListener("click", (event) => {
       const row = event.target.closest(".room-row");
-      if (row && row.dataset.room) {
-        switchRoom(row.dataset.room);
-        return;
-      }
-      if (event.target.closest("#room-new")) {
-        closeRoomMenu(false);
-        openRoomModal(null, roomBtn);
-        return;
-      }
-      if (event.target.closest("#room-edit")) {
-        closeRoomMenu(false);
-        openRoomModal(roomById(currentRoom), roomBtn);
-      }
+      if (!row || !row.dataset.room) return;
+      // a modified click opens the room in a new tab: leave the href alone
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+      event.preventDefault();
+      switchRoom(row.dataset.room, { mode: "push" });
     });
-    roomMenu.addEventListener("keydown", (event) => {
+    // the rows are links, so the arrows only have to walk them
+    sideRoomsEl.addEventListener("keydown", (event) => {
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-      const rows = [...roomMenu.querySelectorAll(".room-row")];
+      const rows = [...sideRoomsEl.querySelectorAll(".room-row")];
       if (!rows.length) return;
       event.preventDefault();
       const at = rows.indexOf(document.activeElement);
@@ -1902,11 +1936,51 @@ ${roomModals}
     });
   }
 
-  document.addEventListener("pointerdown", (event) => {
-    if (!roomMenu || roomMenu.hidden) return;
-    if (event.target.closest && event.target.closest("#room-switch")) return;
-    closeRoomMenu(false);
+  if (sideToggle) {
+    sideToggle.addEventListener("click", () => {
+      if (drawerOpen()) closeDrawer(true);
+      else openDrawer();
+    });
+  }
+  if (sideScrim) sideScrim.addEventListener("click", () => closeDrawer(true));
+  if (sideClose) sideClose.addEventListener("click", () => closeDrawer(true));
+  if (roomEditBtn) roomEditBtn.addEventListener("click", () => openRoomModal(roomById(currentRoom), roomEditBtn));
+  const roomNewBtn = document.getElementById("room-new");
+  if (roomNewBtn) roomNewBtn.addEventListener("click", () => openRoomModal(null, roomNewBtn));
+
+  /* Back and Forward land on another ?room=: adopt that room instead of
+     reloading, so the browser history matches the rail. */
+  window.addEventListener("popstate", () => {
+    const id = roomFromLocation();
+    if (!id || id === currentRoom || roomBusySwitch) return;
+    switchRoom(id, { mode: "none" });
   });
+
+  function roomFromLocation() {
+    try {
+      const params = new URLSearchParams(location.search);
+      const id = params.get("room") || "";
+      return ROOM_ID_RE.test(id) ? id : "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  /* A plain / after the URL forgot the room: the last room this browser opened
+     decides, without a reload. */
+  function lastRoomFromStorage() {
+    try {
+      const id = localStorage.getItem("boards-room") || "";
+      return ROOM_ID_RE.test(id) ? id : "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  if (!roomFromLocation()) {
+    const last = lastRoomFromStorage();
+    if (last && last !== currentRoom && roomById(last)) switchRoom(last, { mode: "replace" });
+  }
 
   /* ---- moving one board to another room (per card) ---- */
   let openRoomPick = null;
@@ -2100,7 +2174,6 @@ ${roomModals}
   const roomTitle = document.getElementById("room-modal-title");
   const roomSub = document.getElementById("room-modal-sub");
   const roomSave = document.getElementById("room-save");
-  const roomEditBtn = document.getElementById("room-edit");
   const roomLeaveBtn = document.getElementById("room-leave");
   const roomDeleteBtn = document.getElementById("room-delete");
   const roomAddBox = document.getElementById("room-add");
@@ -3470,7 +3543,7 @@ ${roomModals}
     groupNote.hidden = true;
     const job = editing
       ? apiJson("PATCH", "/api/groups/" + encodeURIComponent(editing), { name, color })
-      : apiJson("POST", "/api/groups", { name, color });
+      : apiJson("POST", "/api/groups", { name, color, roomId: currentRoom });
     job
       .then(({ ok, status, data }) => {
         if (!ok) throw new Error(groupErrorText(status));
@@ -4009,7 +4082,7 @@ ${roomModals}
     else if (!modal.hidden) closeDelete();
     else if (openMenu) hideMenus(true);
     else if (openRoomPick) hideRoomPicks(true);
-    else if (roomMenu && !roomMenu.hidden) closeRoomMenu(true);
+    else if (drawerOpen()) closeDrawer(true);
   });
   holdBtn.addEventListener("pointerdown", startHold);
   holdBtn.addEventListener("pointerup", stopHold);
@@ -4128,7 +4201,7 @@ ${roomModals}
   }
   layout();
   applyFilter();
-  syncRoomMenu();
+  syncSidebar();
   bootBoards();
   loadGroups();
 
