@@ -71,4 +71,40 @@ export class Api {
   async setGroup(boardId, groupId) {
     return this.json(`/api/boards/${encodeURIComponent(boardId)}/meta`, { method: "PATCH", body: { groupId } });
   }
+
+  async tags(roomId) {
+    return (await this.json(`/api/rooms/${encodeURIComponent(roomId)}/tags`)).tags;
+  }
+
+  async createTag(roomId, { name, color = "violet" }) {
+    return (await this.json(`/api/rooms/${encodeURIComponent(roomId)}/tags`, { method: "POST", body: { name, color } })).tag;
+  }
+
+  async updateTag(roomId, tagId, patch) {
+    return (await this.json(`/api/rooms/${encodeURIComponent(roomId)}/tags/${encodeURIComponent(tagId)}`, { method: "PATCH", body: patch })).tag;
+  }
+
+  async deleteTag(roomId, tagId) {
+    return this.json(`/api/rooms/${encodeURIComponent(roomId)}/tags/${encodeURIComponent(tagId)}`, { method: "DELETE" });
+  }
+
+  async boardTags(boardId) {
+    return (await this.json(`/api/boards/${encodeURIComponent(boardId)}/tags`)).tags;
+  }
+
+  async addBoardTag(boardId, tagId) {
+    return (await this.json(`/api/boards/${encodeURIComponent(boardId)}/tags`, { method: "POST", body: { tagId } })).tags;
+  }
+
+  async removeBoardTag(boardId, tagId) {
+    return (await this.json(`/api/boards/${encodeURIComponent(boardId)}/tags/${encodeURIComponent(tagId)}`, { method: "DELETE" })).tags;
+  }
+
+  async groupTags(groupId) {
+    return (await this.json(`/api/groups/${encodeURIComponent(groupId)}/tags`)).tags;
+  }
+
+  async addGroupTag(groupId, tagId) {
+    return (await this.json(`/api/groups/${encodeURIComponent(groupId)}/tags`, { method: "POST", body: { tagId } })).tags;
+  }
 }

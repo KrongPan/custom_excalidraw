@@ -99,6 +99,8 @@ test.describe("catalogue and rooms", () => {
     await openCatalog(page, { room: runtime.room.id });
     const before = await page.locator("article.card").count();
     await page.locator("#new-board").click();
+    await expect(page.locator("#type-modal")).toBeVisible();
+    await page.locator('#type-modal .type-choice[data-type="excalidraw"]').click();
     await expect(page.locator(".excalidraw")).toBeVisible({ timeout: 20_000 });
     await expect(page).toHaveURL(/\/b\/[A-Za-z0-9_-]+$/);
     const id = new URL(page.url()).pathname.split("/").pop();
