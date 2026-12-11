@@ -39,6 +39,7 @@ import { isRtl } from "../i18n/utils/rtl";
 import { useMatch, useParams, useSearchParams } from "react-router-dom";
 import { get, SHARE_FILENAME } from "../api/gists";
 import { mergeCustomTypes } from "../utils/customTypes";
+import { hostedInitialTitle } from "../host/hosted";
 import {
   readDismissedBanners,
   addDismissedBanner,
@@ -51,13 +52,15 @@ export const IdContext = createContext({
   setVersion: () => {},
 });
 
-const SIDEPANEL_MIN_WIDTH = 374;
+const SIDEPANEL_MIN_WIDTH = 300;
 
 export default function WorkSpace({ forcedDiagramId } = {}) {
   const [gistId, setGistId] = useState("");
   const [version, setVersion] = useState("");
   const [loadedFromGistId, setLoadedFromGistId] = useState("");
-  const [title, setTitle] = useState("Untitled Diagram");
+  const [title, setTitle] = useState(
+    () => hostedInitialTitle() || "Untitled Diagram",
+  );
   const [resize, setResize] = useState(false);
   const [toolbarContainer, setToolbarContainer] = useState(null);
   const [width, setWidth] = useState(SIDEPANEL_MIN_WIDTH);
@@ -342,7 +345,7 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
       setUndoStack([]);
       setRedoStack([]);
       setTransform({ zoom: 1, pan: { x: 0, y: 0 } });
-      setTitle("Untitled diagram");
+      setTitle(hostedInitialTitle() || "Untitled diagram");
       setGistId("");
       setLoadedFromGistId("");
       setLayout((prev) => ({ ...prev, readOnly: false }));

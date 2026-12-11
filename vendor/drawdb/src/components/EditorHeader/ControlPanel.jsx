@@ -2137,11 +2137,11 @@ export default function ControlPanel({
       <div>
         {layout.header && (
           <div
-            className="drawdb-editor-header flex justify-between items-center border-b border-color pb-2"
+            className="drawdb-editor-header drawdb-topbar flex justify-between items-center border-b border-color pb-2"
             style={isRtl(i18n.language) ? { direction: "rtl" } : {}}
           >
             {header()}
-            <div className="flex items-center gap-2 me-7">
+            <div className="drawdb-header-actions flex items-center gap-2 me-7">
               <Slot name="header-actions-start" />
               {!isTemplate && !isHosted() && (
                 <Button
@@ -2452,17 +2452,18 @@ export default function ControlPanel({
   function header() {
     return (
       <nav
-        className="flex justify-between pt-1 items-center whitespace-nowrap"
+        className="drawdb-header-nav flex justify-between pt-1 items-center whitespace-nowrap"
         style={isRtl(i18n.language) ? { direction: "rtl" } : {}}
       >
-        <div className="flex justify-start items-center">
+        <div className="drawdb-header-main flex justify-start items-center">
+          <Slot name="header-leading" />
           {isHosted() ? (
             <button type="button" onClick={hostedExit} aria-label={t("logo")}>
               <img
                 width={54}
                 src={icon}
                 alt={t("logo")}
-                className="ms-7 min-w-[54px]"
+                className="drawdb-logo ms-7 min-w-[54px]"
               />
             </button>
           ) : (
@@ -2471,16 +2472,16 @@ export default function ControlPanel({
                 width={54}
                 src={icon}
                 alt={t("logo")}
-                className="ms-7 min-w-[54px]"
+                className="drawdb-logo ms-7 min-w-[54px]"
               />
             </Link>
           )}
-          <div className="ms-1 mt-1">
-            <div className="flex items-center ms-3 gap-2">
+          <div className="drawdb-header-titlewrap ms-1 mt-1">
+            <div className="drawdb-title-row flex items-center ms-3 gap-2">
               {databases[database].image && (
                 <img
                   src={databases[database].image}
-                  className="h-5"
+                  className="drawdb-db-icon h-5"
                   style={{
                     filter:
                       "opacity(0.4) drop-shadow(0 0 0 white) drop-shadow(0 0 0 white)",
@@ -2495,7 +2496,7 @@ export default function ControlPanel({
               )}
               <Slot name="diagram-title-prefix" />
               <div
-                className="text-xl flex items-center gap-1 me-1"
+                className="drawdb-title text-xl flex items-center gap-1 me-1"
                 onPointerEnter={(e) => e.isPrimary && setShowEditName(true)}
                 onPointerLeave={(e) => e.isPrimary && setShowEditName(false)}
                 onPointerDown={(e) => {
@@ -2511,7 +2512,7 @@ export default function ControlPanel({
                 </span>
                 <span>{title}</span>
                 {version && (
-                  <Tag className="mt-1" color="blue" size="small">
+                  <Tag className="drawdb-version-tag mt-1" color="blue" size="small">
                     {version.substring(0, 7)}
                   </Tag>
                 )}
@@ -2520,8 +2521,8 @@ export default function ControlPanel({
                 <IconEdit />
               )}
             </div>
-            <div className="flex items-center">
-              <div className="flex justify-start text-md select-none me-2">
+            <div className="drawdb-menu-row flex items-center">
+              <div className="drawdb-menu flex justify-start text-md select-none me-2">
                 {Object.keys(menu).map((category) => (
                   <Dropdown
                     key={category}
@@ -2687,7 +2688,7 @@ export default function ControlPanel({
                       </Dropdown.Menu>
                     }
                   >
-                    <div className="px-3 py-1 hover-2 rounded-sm">
+                    <div className="drawdb-menu-item px-3 py-1 hover-2 rounded-sm">
                       {Object.keys(menu[category]).some(
                         (item) =>
                           (menu[category][item].is_new ||
@@ -2713,6 +2714,7 @@ export default function ControlPanel({
               {layout.readOnly && <Tag size="small">{t("read_only")}</Tag>}
               {!layout.readOnly && (
                 <Tag
+                  className="drawdb-save-tag"
                   size="small"
                   type="light"
                   prefixIcon={

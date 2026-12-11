@@ -1,0 +1,430 @@
+/*
+ * Hosted drawDB density pass.
+ *
+ * Loaded after Semi/Tailwind so it can replace the vendored editor's default
+ * 20px title / 16px menu / 54px logo chrome with the app's 13-14px, 28-32px
+ * control scale. Hosted only: standalone drawDB keeps upstream's look.
+ *
+ * Only chrome is touched. Table cards and their fonts stay upstream-sized so
+ * canvas hit-testing and the pointer maths keep working.
+ */
+
+html.drawdb-hosted {
+  --semi-blue-5: 94, 106, 210;
+  --semi-blue-6: 78, 89, 188;
+  --semi-blue-7: 66, 75, 160;
+  --dsh-line: rgba(var(--semi-grey-9), 0.1);
+  --dsh-hover: rgba(var(--semi-grey-2), 0.7);
+}
+
+html.drawdb-hosted body {
+  font-family:
+    Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Thai",
+    "Thonburi", "Leelawadee UI", sans-serif;
+  font-size: 13px;
+}
+
+/* ---------- the one top bar ---------- */
+
+html.drawdb-hosted .drawdb-topbar {
+  flex: 0 0 auto;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  gap: 8px;
+  background: var(--semi-color-bg-0);
+  border-bottom: 1px solid var(--dsh-line);
+  position: relative;
+  z-index: 10;
+}
+
+html.drawdb-hosted .drawdb-header-nav {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  gap: 8px;
+}
+
+html.drawdb-hosted .drawdb-header-main {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  gap: 6px;
+}
+
+html.drawdb-hosted .drawdb-logo {
+  width: 24px;
+  height: 24px;
+  min-width: 24px !important;
+  margin: 0 2px 0 0 !important;
+  object-fit: contain;
+}
+
+html.drawdb-hosted .drawdb-header-titlewrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  flex: 0 1 auto;
+}
+
+html.drawdb-hosted .drawdb-title-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin: 0 !important;
+}
+
+html.drawdb-hosted .drawdb-db-icon {
+  height: 14px !important;
+  width: auto;
+  flex: 0 0 auto;
+}
+
+html.drawdb-hosted .drawdb-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin: 0 !important;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The logo already says "drawDB"; the breadcrumb prefix costs width. */
+html.drawdb-hosted .drawdb-title > span:first-child,
+html.drawdb-hosted .drawdb-title > span:nth-child(2) {
+  display: none;
+}
+
+html.drawdb-hosted .drawdb-title > span:nth-child(3) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html.drawdb-hosted .drawdb-version-tag {
+  margin: 0 !important;
+  font-size: 10px;
+  line-height: 16px;
+  height: 18px;
+  padding: 0 4px;
+  flex: 0 0 auto;
+}
+
+html.drawdb-hosted .drawdb-menu-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+html.drawdb-hosted .drawdb-menu {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  margin: 0 !important;
+  font-size: 13px;
+  min-width: 0;
+}
+
+html.drawdb-hosted .drawdb-menu-item {
+  padding: 4px 7px;
+  border-radius: 5px;
+  line-height: 18px;
+}
+
+html.drawdb-hosted .drawdb-save-tag {
+  margin: 0;
+  height: 20px;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 18px;
+  flex: 0 0 auto;
+}
+
+html.drawdb-hosted .drawdb-header-actions {
+  margin: 0 !important;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+/* hosted-only header buttons: back, history, download */
+html.drawdb-hosted .dsh-hactions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+html.drawdb-hosted .dsh-hbtn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--semi-color-text-1);
+  font-size: 15px;
+  line-height: 1;
+  text-decoration: none;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+html.drawdb-hosted .dsh-back {
+  font-size: 15px;
+  margin-right: 2px;
+}
+
+html.drawdb-hosted .dsh-hbtn:hover {
+  background: var(--dsh-hover);
+  color: var(--semi-color-text-0);
+}
+
+html.drawdb-hosted .dsh-hbtn:focus-visible,
+html.drawdb-hosted .drawdb-menu-item:focus-visible {
+  outline: 2px solid rgba(94, 106, 210, 0.55);
+  outline-offset: 1px;
+}
+
+/* ---------- Semi controls and menus ---------- */
+
+html.drawdb-hosted .semi-button {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+html.drawdb-hosted .semi-button-size-small {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+html.drawdb-hosted .semi-button-size-large {
+  height: 32px;
+  font-size: 13px;
+}
+
+html.drawdb-hosted .semi-button .semi-icon {
+  font-size: 14px;
+}
+
+html.drawdb-hosted .semi-input-wrapper,
+html.drawdb-hosted .semi-select {
+  min-height: 28px;
+  border-radius: 6px;
+}
+
+html.drawdb-hosted .semi-input,
+html.drawdb-hosted .semi-select-selection-text,
+html.drawdb-hosted .semi-select-selection-placeholder {
+  font-size: 13px;
+}
+
+html.drawdb-hosted .semi-select-option {
+  font-size: 13px;
+  line-height: 20px;
+  padding: 4px 8px;
+}
+
+html.drawdb-hosted .semi-dropdown-menu {
+  padding: 4px;
+  border-radius: 8px;
+}
+
+html.drawdb-hosted .semi-dropdown-item {
+  min-height: 26px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+html.drawdb-hosted .semi-dropdown-divider {
+  margin: 4px 0;
+}
+
+html.drawdb-hosted .semi-tag {
+  font-size: 11px;
+}
+
+html.drawdb-hosted .semi-modal-content {
+  border-radius: 8px;
+}
+
+html.drawdb-hosted .semi-modal-header {
+  padding: 14px 18px 10px;
+  font-size: 14px;
+}
+
+html.drawdb-hosted .semi-modal-body {
+  padding: 0 18px 16px;
+  font-size: 13px;
+}
+
+html.drawdb-hosted .semi-modal-footer {
+  padding: 10px 18px 14px;
+}
+
+html.drawdb-hosted .semi-form-field {
+  padding-top: 6px !important;
+  padding-bottom: 6px !important;
+}
+
+html.drawdb-hosted .semi-tooltip-content,
+html.drawdb-hosted .semi-popover-content {
+  font-size: 12px;
+  padding: 5px 8px;
+}
+
+/* ---------- table side panel ---------- */
+
+html.drawdb-hosted .drawdb-side-panel {
+  background: var(--semi-color-bg-0);
+  border-right: 1px solid var(--dsh-line);
+  font-size: 13px;
+}
+
+html.drawdb-hosted .drawdb-side-panel .semi-tabs-bar {
+  padding: 0 4px;
+}
+
+html.drawdb-hosted .drawdb-side-panel .semi-tabs-tab {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12.5px;
+  line-height: 28px;
+}
+
+html.drawdb-hosted .drawdb-side-panel .semi-tabs-pane {
+  font-size: 13px;
+}
+
+html.drawdb-hosted .drawdb-side-panel .p-2 {
+  padding: 6px;
+}
+
+html.drawdb-hosted .drawdb-side-panel .p-1 {
+  padding: 2px;
+}
+
+html.drawdb-hosted .drawdb-side-panel .text-xs {
+  font-size: 11px;
+}
+
+/* ---------- floating toolbar ---------- */
+
+html.drawdb-hosted .toolbar-theme {
+  padding: 3px 5px;
+  gap: 0;
+  border: 1px solid var(--dsh-line);
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(16, 24, 40, 0.08);
+  backdrop-filter: blur(8px);
+}
+
+html.drawdb-hosted .toolbar-theme button,
+html.drawdb-hosted .toolbar-theme .py-1 {
+  padding: 3px 5px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+html.drawdb-hosted .toolbar-theme .text-lg {
+  font-size: 14px;
+}
+
+html.drawdb-hosted .toolbar-theme .text-xl {
+  font-size: 15px;
+}
+
+html.drawdb-hosted .toolbar-theme .w-\[40px\] {
+  width: 34px;
+  font-size: 12px;
+}
+
+html.drawdb-hosted .toolbar-theme .semi-divider-vertical {
+  margin: 0 4px !important;
+  height: 16px;
+}
+
+html.drawdb-hosted .toolbar-theme .semi-icon {
+  font-size: 14px;
+}
+
+/* ---------- phone: keep the one bar, hide what does not fit ---------- */
+
+@media (max-width: 640px) {
+  html.drawdb-hosted .drawdb-editor-header.drawdb-topbar {
+    display: flex;
+    height: 40px;
+    min-height: 40px;
+    padding: 0 4px;
+    gap: 4px;
+  }
+
+  html.drawdb-hosted .drawdb-logo,
+  html.drawdb-hosted .drawdb-title-row,
+  html.drawdb-hosted .drawdb-save-tag {
+    display: none !important;
+  }
+
+  html.drawdb-hosted .drawdb-header-nav,
+  html.drawdb-hosted .drawdb-header-main {
+    gap: 4px;
+  }
+
+  /* Categories stay reachable: the row scrolls instead of clipping. */
+  html.drawdb-hosted .drawdb-menu-row,
+  html.drawdb-hosted .drawdb-menu {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  html.drawdb-hosted .drawdb-menu::-webkit-scrollbar {
+    display: none;
+  }
+
+  html.drawdb-hosted .drawdb-menu-item {
+    padding: 4px 5px;
+    font-size: 12px;
+  }
+
+  /* 14 controls cannot fit 390px; let the strip scroll instead of clipping. */
+  html.drawdb-hosted .toolbar-theme {
+    max-width: calc(100vw - 12px);
+    justify-content: flex-start;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  html.drawdb-hosted .toolbar-theme::-webkit-scrollbar {
+    display: none;
+  }
+
+  html.drawdb-hosted .drawdb-title {
+    font-size: 13px;
+  }
+
+  html.drawdb-hosted .dsh-hbtn {
+    width: 28px;
+    height: 28px;
+  }
+}
