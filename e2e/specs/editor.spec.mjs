@@ -97,35 +97,85 @@ test.describe("editor", () => {
     await expect(page.locator(".minimap")).toBeVisible();
   });
 
-  test("keeps one dark/light theme for every board", async ({ alicePage: page, api, runtime }) => {
-    /* One browser-wide choice: a board that never picked a theme of its own
-       opens in whatever the last theme toggle selected, whichever board it was
-       on. */
-    const untouched = await freshBoard(api, runtime, "Theme board one");
-    const picked = await freshBoard(api, runtime, "Theme board two");
-    const theme = () => page.evaluate(() => window.__boardsApi.getAppState().theme);
+  test("keeps one dark/light theme for every board", async ({ alicePage: page, bobPage, api, runtime }) => {
+    /* The theme is one browser preference, not scene data. Board B is toggled
+       dark then light, as a reader would leave it; under the old per-board
+       model that wrote light into B. Then A goes dark, and B must open dark. */
+    const theme = (target) => target.evaluate(() => window.__boardsApi.getAppState().theme);
+    const painted = (target) => target.evaluate(() => document.documentElement.dataset.theme);
+    const legacy = await freshBoard(api, runtime, "Theme board light");
+    const picked = await freshBoard(api, runtime, "Theme board dark");
 
-    await openBoard(page, untouched.id);
-    await expect.poll(theme, { timeout: 3000 }).toBe("light");
-
-    await openBoard(page, picked.id);
+    await openBoard(page, legacy.id);
+    await expect.poll(() => theme(page), { timeout: 3000 }).toBe("light");
     await page.locator(".theme-toggle").click();
     await settle(page);
-    expect(await theme()).toBe("dark");
+    expect(await theme(page)).toBe("dark");
+    await page.locator(".theme-toggle").click();
+    await settle(page);
+    expect(await theme(page)).toBe("light");
+
+    // Toggling no longer writes the theme into the board's scene.
+    expect((await api.board(legacy.id)).appState?.theme).toBeUndefined();
+
+    // A board saved under the old per-board model still cannot override this.
+    await api.saveScene(legacy.id, {
+      type: "excalidraw",
+      version: 2,
+      source: "boards-e2e",
+      elements: [],
+      appState: { viewBackgroundColor: "#ffffff", theme: "light" },
+      files: {},
+    });
+
+    await openBoard(page, picked.id);
+    await expect.poll(() => theme(page), { timeout: 3000 }).toBe("light");
+    await page.locator(".theme-toggle").click();
+    await settle(page);
+    expect(await theme(page)).toBe("dark");
+
+    await openBoard(page, legacy.id);
+    await expect.poll(() => theme(page), { timeout: 3000 }).toBe("dark");
+    expect(await painted(page)).toBe("dark");
+
+    await page.locator(".theme-toggle").click();
+    await settle(page);
+    await openBoard(page, picked.id);
+    await expect.poll(() => theme(page), { timeout: 3000 }).toBe("light");
     await page.reload();
     await expect(page.locator(".excalidraw")).toBeVisible();
-    expect(await theme()).toBe("dark");
+    expect(await theme(page)).toBe("light");
+    expect((await api.board(picked.id)).appState?.theme).toBeUndefined();
 
-    await openBoard(page, untouched.id);
-    await expect.poll(theme, { timeout: 3000 }).toBe("dark");
+    // A second browser context has its own setting. A peer's save and the
+    // incoming element sync must not repaint it.
+    await bobPage.addInitScript(() => {
+      try {
+        localStorage.setItem("boards-theme", "light");
+      } catch {
+        /* private mode: the light default still applies */
+      }
+    });
+    await openBoard(bobPage, picked.id);
+    await expect.poll(() => theme(bobPage), { timeout: 3000 }).toBe("light");
 
     await openBoard(page, picked.id);
     await page.locator(".theme-toggle").click();
     await settle(page);
-    expect(await theme()).toBe("light");
+    await drawShape(page, "r", { x: 460, y: 250, width: 180, height: 110 });
+    await settle(page);
 
-    await openBoard(page, untouched.id);
-    await expect.poll(theme, { timeout: 3000 }).toBe("light");
+    await waitScene(
+      bobPage,
+      (elements) => elements.some((element) => element.type === "rectangle"),
+      "the second browser did not receive the peer's element",
+    );
+    expect(await theme(bobPage)).toBe("light");
+    expect(await painted(bobPage)).toBe("light");
+
+    await bobPage.reload();
+    await expect(bobPage.locator(".excalidraw")).toBeVisible();
+    expect(await theme(bobPage)).toBe("light");
   });
 
   test("goes back to the board's room", async ({ alicePage: page, api, runtime }) => {
