@@ -8,8 +8,10 @@ import { hostedExtensions, initHostedTheme, isHosted } from "./host/hosted";
 import "bootstrap-icons/font/bootstrap-icons.css";
 import "@fortawesome/fontawesome-free/css/all.min.css";
 import "./index.css";
+import "./host/hostedCompact.css";
 import "./i18n/i18n.js";
 
+if (isHosted()) document.documentElement.classList.add("drawdb-hosted");
 initHostedTheme();
 
 const root = ReactDOM.createRoot(document.getElementById("root"));

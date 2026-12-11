@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { Slot, useExtensions } from "../../context/ExtensionsContext";
 import { createPortal } from "react-dom";
@@ -6,6 +6,8 @@ import {
   IconCaretdown,
   IconChevronRight,
   IconChevronLeft,
+  IconClose,
+  IconMenu,
   IconSaveStroked,
   IconUndo,
   IconRedo,
@@ -182,6 +184,38 @@ export default function ControlPanel({
       return new Set();
     }
   });
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileMenuPath, setMobileMenuPath] = useState([]);
+  const mobileMenuRef = useRef(null);
+  const mobileMenuButtonRef = useRef(null);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return undefined;
+    const onPointerDown = (event) => {
+      if (mobileMenuRef.current?.contains(event.target)) return;
+      if (mobileMenuButtonRef.current?.contains(event.target)) return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest(
+          ".semi-popover-wrapper, .semi-popconfirm, .semi-modal",
+        )
+      )
+        return;
+      setMobileMenuOpen(false);
+      setMobileMenuPath([]);
+    };
+    const onKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      setMobileMenuOpen(false);
+      setMobileMenuPath([]);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     if (!startWith) return;
@@ -788,8 +822,9 @@ export default function ControlPanel({
 
     const scaleX = canvas.width / width;
     const scaleY = canvas.height / height;
-    // Making sure the scale is a multiple of 0.05
-    const scale = Math.floor(Math.min(scaleX, scaleY) * 20) / 20;
+    // Fit-to-screen should not enlarge a sparse diagram: opening zoom stays
+    // at or below 100%. Explicit zoom remains uncapped.
+    const scale = Math.min(1, Math.floor(Math.min(scaleX, scaleY) * 20) / 20);
 
     const centerX = (minMaxXY.minX + minMaxXY.maxX) / 2;
     const centerY = (minMaxXY.minY + minMaxXY.maxY) / 2;
@@ -2132,16 +2167,39 @@ export default function ControlPanel({
   useHotkeys("up", panUp, EDITOR_HOTKEY);
   useHotkeys("down", panDown, EDITOR_HOTKEY);
 
+  const status = getSaveStatus();
+
   return (
     <>
       <div>
         {layout.header && (
           <div
-            className="drawdb-editor-header flex justify-between items-center border-b border-color pb-2"
+            className="drawdb-editor-header drawdb-topbar flex justify-between items-center border-b border-color pb-2"
             style={isRtl(i18n.language) ? { direction: "rtl" } : {}}
           >
             {header()}
-            <div className="flex items-center gap-2 me-7">
+            <div className="drawdb-header-actions flex items-center gap-2 me-7">
+              {isHosted() && !layout.readOnly && (
+                <button
+                  type="button"
+                  className="drawdb-save-state"
+                  data-state={status.key}
+                  aria-live="polite"
+                  aria-label={status.text}
+                  aria-disabled={saveState !== State.ERROR}
+                  title={
+                    saveState === State.ERROR
+                      ? `${status.text} — คลิกเพื่อลองอีกครั้ง`
+                      : status.text
+                  }
+                  onClick={() => {
+                    if (saveState === State.ERROR) setSaveState(State.SAVING);
+                  }}
+                >
+                  <span className="drawdb-save-state-dot" aria-hidden="true" />
+                  <span className="drawdb-save-state-text">{status.text}</span>
+                </button>
+              )}
               <Slot name="header-actions-start" />
               {!isTemplate && !isHosted() && (
                 <Button
@@ -2162,6 +2220,7 @@ export default function ControlPanel({
           toolbarContainer &&
           createPortal(toolbar(), toolbarContainer)}
       </div>
+      {mobileMenuOpen && createPortal(mobileMenuContent(), document.body)}
       <Modal
         modal={modal}
         exportData={exportData}
@@ -2449,20 +2508,210 @@ export default function ControlPanel({
     }
   }
 
+  function getSaveStatus() {
+    switch (saveState) {
+      case State.SAVED:
+        return { key: "saved", text: "บันทึกแล้ว" };
+      case State.SAVING:
+        return { key: "saving", text: "กำลังบันทึก…" };
+      case State.LOADING:
+        return { key: "saving", text: "กำลังโหลด…" };
+      case State.ERROR:
+        return { key: "error", text: "บันทึกไม่สำเร็จ" };
+      case State.FAILED_TO_LOAD:
+        return { key: "load-error", text: "โหลดไม่สำเร็จ" };
+      default:
+        return { key: "idle", text: "พร้อมแก้ไข" };
+    }
+  }
+
+  function closeMobileMenu() {
+    setMobileMenuOpen(false);
+    setMobileMenuPath([]);
+  }
+
+  function runMobileMenu(fn) {
+    closeMobileMenu();
+    if (typeof fn === "function") fn();
+  }
+
+  function mobileMenuContent() {
+    const category = mobileMenuPath[0];
+    const submenu = mobileMenuPath[1];
+    const heading = submenu ? t(submenu) : category ? t(category) : "เมนู";
+
+    let rows;
+    if (!category) {
+      rows = Object.keys(menu).map((name) => (
+        <button
+          key={name}
+          type="button"
+          role="menuitem"
+          className="drawdb-mobile-menu-row"
+          onClick={() => setMobileMenuPath([name])}
+        >
+          <span>{t(name)}</span>
+          <IconChevronRight />
+        </button>
+      ));
+    } else if (!submenu) {
+      rows = Object.keys(menu[category]).map((itemKey) => {
+        const item = menu[category][itemKey];
+        if (item.children) {
+          return (
+            <button
+              key={itemKey}
+              type="button"
+              role="menuitem"
+              className="drawdb-mobile-menu-row"
+              onClick={() => setMobileMenuPath([category, itemKey])}
+            >
+              <span className="drawdb-mobile-menu-label">
+                {t(itemKey)}
+                {item.is_new && (
+                  <Tag size="small" color="blue">
+                    {t("new")}
+                  </Tag>
+                )}
+              </span>
+              <IconChevronRight />
+            </button>
+          );
+        }
+        if (item.warning && !item.disabled) {
+          return (
+            <Popconfirm
+              key={itemKey}
+              title={item.warning.title}
+              content={item.warning.message}
+              onConfirm={() => runMobileMenu(item.function)}
+              position="top"
+              okText={t("confirm")}
+              cancelText={t("cancel")}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                className="drawdb-mobile-menu-row"
+                disabled={item.disabled}
+              >
+                <span>{t(itemKey)}</span>
+              </button>
+            </Popconfirm>
+          );
+        }
+        return (
+          <button
+            key={itemKey}
+            type="button"
+            role="menuitem"
+            className="drawdb-mobile-menu-row"
+            disabled={item.disabled}
+            onClick={() => runMobileMenu(item.function)}
+          >
+            <span className="drawdb-mobile-menu-label">
+              {t(itemKey)}
+              {item.is_new && (
+                <Tag size="small" color="blue">
+                  {t("new")}
+                </Tag>
+              )}
+            </span>
+            {item.shortcut && (
+              <span className="drawdb-mobile-menu-hint">{item.shortcut}</span>
+            )}
+          </button>
+        );
+      });
+    } else {
+      rows = menu[category][submenu].children.map((child, index) => {
+        if (child.divider) {
+          return (
+            <div
+              key={`divider-${index}`}
+              className="drawdb-mobile-menu-divider"
+            />
+          );
+        }
+        return (
+          <button
+            key={`${child.name}-${index}`}
+            type="button"
+            role="menuitem"
+            className="drawdb-mobile-menu-row"
+            disabled={child.disabled}
+            onClick={() => runMobileMenu(child.function)}
+          >
+            <span className="drawdb-mobile-menu-label">
+              {child.name}
+              {child.is_new && (
+                <Tag size="small" color="blue">
+                  {t("new")}
+                </Tag>
+              )}
+            </span>
+            {child.label && (
+              <Tag size="small" className="flex-shrink-0">
+                {child.label}
+              </Tag>
+            )}
+          </button>
+        );
+      });
+    }
+
+    return (
+      <div
+        ref={mobileMenuRef}
+        className="drawdb-mobile-menu"
+        role="menu"
+        aria-label="เมนู"
+      >
+        <div className="drawdb-mobile-menu-head">
+          {category ? (
+            <button
+              type="button"
+              className="drawdb-mobile-menu-icon"
+              aria-label="ย้อนกลับ"
+              onClick={() =>
+                setMobileMenuPath((path) => path.slice(0, path.length - 1))
+              }
+            >
+              <IconChevronLeft />
+            </button>
+          ) : (
+            <span className="drawdb-mobile-menu-spacer" />
+          )}
+          <span className="drawdb-mobile-menu-title">{heading}</span>
+          <button
+            type="button"
+            className="drawdb-mobile-menu-icon"
+            aria-label="ปิดเมนู"
+            onClick={closeMobileMenu}
+          >
+            <IconClose />
+          </button>
+        </div>
+        <div className="drawdb-mobile-menu-list">{rows}</div>
+      </div>
+    );
+  }
+
   function header() {
     return (
       <nav
-        className="flex justify-between pt-1 items-center whitespace-nowrap"
+        className="drawdb-header-nav flex justify-between pt-1 items-center whitespace-nowrap"
         style={isRtl(i18n.language) ? { direction: "rtl" } : {}}
       >
-        <div className="flex justify-start items-center">
+        <div className="drawdb-header-main flex justify-start items-center">
+          <Slot name="header-leading" />
           {isHosted() ? (
             <button type="button" onClick={hostedExit} aria-label={t("logo")}>
               <img
                 width={54}
                 src={icon}
                 alt={t("logo")}
-                className="ms-7 min-w-[54px]"
+                className="drawdb-logo ms-7 min-w-[54px]"
               />
             </button>
           ) : (
@@ -2471,16 +2720,16 @@ export default function ControlPanel({
                 width={54}
                 src={icon}
                 alt={t("logo")}
-                className="ms-7 min-w-[54px]"
+                className="drawdb-logo ms-7 min-w-[54px]"
               />
             </Link>
           )}
-          <div className="ms-1 mt-1">
-            <div className="flex items-center ms-3 gap-2">
+          <div className="drawdb-header-titlewrap ms-1 mt-1">
+            <div className="drawdb-title-row flex items-center ms-3 gap-2">
               {databases[database].image && (
                 <img
                   src={databases[database].image}
-                  className="h-5"
+                  className="drawdb-db-icon h-5"
                   style={{
                     filter:
                       "opacity(0.4) drop-shadow(0 0 0 white) drop-shadow(0 0 0 white)",
@@ -2495,7 +2744,7 @@ export default function ControlPanel({
               )}
               <Slot name="diagram-title-prefix" />
               <div
-                className="text-xl flex items-center gap-1 me-1"
+                className="drawdb-title text-xl flex items-center gap-1 me-1"
                 onPointerEnter={(e) => e.isPrimary && setShowEditName(true)}
                 onPointerLeave={(e) => e.isPrimary && setShowEditName(false)}
                 onPointerDown={(e) => {
@@ -2511,7 +2760,7 @@ export default function ControlPanel({
                 </span>
                 <span>{title}</span>
                 {version && (
-                  <Tag className="mt-1" color="blue" size="small">
+                  <Tag className="drawdb-version-tag mt-1" color="blue" size="small">
                     {version.substring(0, 7)}
                   </Tag>
                 )}
@@ -2520,8 +2769,8 @@ export default function ControlPanel({
                 <IconEdit />
               )}
             </div>
-            <div className="flex items-center">
-              <div className="flex justify-start text-md select-none me-2">
+            <div className="drawdb-menu-row flex items-center">
+              <div className="drawdb-menu flex justify-start text-md select-none me-2">
                 {Object.keys(menu).map((category) => (
                   <Dropdown
                     key={category}
@@ -2687,7 +2936,7 @@ export default function ControlPanel({
                       </Dropdown.Menu>
                     }
                   >
-                    <div className="px-3 py-1 hover-2 rounded-sm">
+                    <div className="drawdb-menu-item px-3 py-1 hover-2 rounded-sm">
                       {Object.keys(menu[category]).some(
                         (item) =>
                           (menu[category][item].is_new ||
@@ -2713,6 +2962,7 @@ export default function ControlPanel({
               {layout.readOnly && <Tag size="small">{t("read_only")}</Tag>}
               {!layout.readOnly && (
                 <Tag
+                  className="drawdb-save-tag"
                   size="small"
                   type="light"
                   prefixIcon={
@@ -2727,6 +2977,21 @@ export default function ControlPanel({
               )}
             </div>
           </div>
+          <button
+            ref={mobileMenuButtonRef}
+            type="button"
+            className="drawdb-mobile-menu-btn"
+            aria-label="เมนู"
+            aria-haspopup="menu"
+            aria-expanded={mobileMenuOpen}
+            onClick={() => {
+              setMobileMenuOpen((open) => !open);
+              setMobileMenuPath([]);
+            }}
+          >
+            <IconMenu />
+            <span>เมนู</span>
+          </button>
         </div>
       </nav>
     );

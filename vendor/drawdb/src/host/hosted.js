@@ -6,7 +6,9 @@
  * instead of IndexedDB, reports save state to the shell, and refuses the
  * gist/share paths that would call an outside service.
  */
+import { createElement } from "react";
 import { toPng } from "html-to-image";
+import { HostedActions, HostedLeading } from "./HostedHeader.jsx";
 
 const API = "/api";
 
@@ -38,6 +40,25 @@ function currentBoardId() {
   return boardId;
 }
 
+export function hostedBoardId() {
+  return currentBoardId();
+}
+
+/** The editor can ask the shell to open its version-history drawer. */
+export function hostedOpenHistory() {
+  post({ type: "drawdb:history-open" });
+}
+
+/** The board name travels in the frame URL so a new diagram opens named. */
+export function hostedInitialTitle() {
+  if (!isHosted()) return "";
+  try {
+    return new URLSearchParams(window.location.search).get("title") || "";
+  } catch {
+    return "";
+  }
+}
+
 function post(message) {
   if (window.parent === window) return;
   window.parent.postMessage(message, window.location.origin);
@@ -45,6 +66,16 @@ function post(message) {
 
 export function hostedExit() {
   post({ type: "drawdb:exit" });
+}
+
+/** The hosted chip is Thai and short; other builds keep their locale. */
+export function hostedSavedAt(date = new Date()) {
+  if (!isHosted()) return date.toLocaleString();
+  return date.toLocaleTimeString("th-TH", {
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Asia/Bangkok",
+  });
 }
 
 async function readError(res) {
@@ -204,5 +235,10 @@ export function initHostedTheme() {
 }
 
 export const hostedExtensions = isHosted()
-  ? { cloudLoad, cloudSave }
+  ? {
+      cloudLoad,
+      cloudSave,
+      "header-leading": createElement(HostedLeading),
+      "header-actions-end": createElement(HostedActions),
+    }
   : undefined;

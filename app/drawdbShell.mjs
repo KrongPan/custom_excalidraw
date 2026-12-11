@@ -13,13 +13,6 @@ const esc = (value) =>
 export function renderDrawdbShell({ id, title, updatedAt = null }) {
   const safeTitle = esc(title || id);
   const config = JSON.stringify({ id, title: title || id, updatedAt }).replace(/</g, "\\u003c");
-  const created = updatedAt
-    ? new Date(updatedAt).toLocaleString("th-TH", {
-        dateStyle: "medium",
-        timeStyle: "short",
-        timeZone: "Asia/Bangkok",
-      })
-    : "";
 
   return `<!doctype html>
 <html lang="th">
@@ -43,19 +36,11 @@ try {
   --muted: #667085;
   --line: #e3e5ee;
   --brand: #4a5bd6;
-  --brand-soft: #eef0ff;
-  --danger: #b42318;
-  --warning: #b54708;
-  --ok: #067647;
-  --bar: 58px;
   --surface: #fff;
   --bg: #f6f7fb;
-  --hover: #f2f3f8;
   --btn-hover: #fafbff;
   --row-hover: #f7f8fc;
   --ink-soft: #344054;
-  --badge-border: #d8dcff;
-  --badge-ink: #3843a8;
   --alert-bg: #fffaeb;
   --alert-line: #fedf89;
   --alert-ink: #7a2e0e;
@@ -65,18 +50,11 @@ try {
   --muted: #98a2b3;
   --line: #2b2f3c;
   --brand: #8b97ff;
-  --brand-soft: #232842;
-  --danger: #f97066;
-  --warning: #fdb022;
-  --ok: #47cd89;
   --surface: #151822;
   --bg: #0f1117;
-  --hover: #1c202c;
   --btn-hover: #1c202c;
   --row-hover: #1a1e29;
   --ink-soft: #d0d5dd;
-  --badge-border: #3a4070;
-  --badge-ink: #c3c9ff;
   --alert-bg: #2a2113;
   --alert-line: #5b4318;
   --alert-ink: #fec84b;
@@ -92,82 +70,6 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Thai", "IBM Plex Sans Thai", sans-serif;
 }
 button, a { font: inherit; }
-.bar {
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: var(--bar);
-  padding: 0 14px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
-  box-shadow: 0 1px 0 rgba(16, 24, 40, .03);
-}
-.back {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
-  color: var(--muted);
-  text-decoration: none;
-}
-.back:hover { background: var(--hover); color: var(--ink); }
-.mark {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: var(--brand-soft);
-  color: var(--brand);
-  flex: 0 0 auto;
-}
-.titles { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; overflow: hidden; gap: 1px; }
-.titles h1 {
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 15px;
-  font-weight: 650;
-  letter-spacing: 0;
-}
-.titles p { margin: 0; color: var(--muted); font-size: 11.5px; }
-.badge {
-  flex: 0 0 auto;
-  padding: 3px 8px;
-  border: 1px solid var(--badge-border);
-  border-radius: 999px;
-  background: var(--brand-soft);
-  color: var(--badge-ink);
-  font-size: 11px;
-  font-weight: 650;
-}
-.grow { flex: 1; }
-.state {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 84px;
-  justify-content: flex-end;
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.state::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #b8bdcc;
-}
-.state[data-state="saving"]::before { background: #e9a23b; }
-.state[data-state="saved"]::before { background: #17b26a; }
-.state[data-state="error"]::before { background: var(--danger); }
-.state[data-state="conflict"]::before { background: var(--warning); }
-.actions { display: flex; align-items: center; gap: 6px; }
 .btn {
   display: inline-flex;
   align-items: center;
@@ -186,18 +88,26 @@ button, a { font: inherit; }
 .btn:hover { border-color: #c9cddb; background: var(--btn-hover); }
 .btn.primary { border-color: var(--brand); background: var(--brand); color: #fff; }
 .btn.primary:hover { background: #3f4fc4; }
-.btn:focus-visible, .back:focus-visible, .row button:focus-visible {
+.btn:focus-visible, .row button:focus-visible {
   outline: 3px solid rgba(74, 91, 214, .35);
   outline-offset: 1px;
 }
 .alert {
+  position: fixed;
+  z-index: 20;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 14px;
-  border-bottom: 1px solid var(--alert-line);
+  width: min(560px, calc(100vw - 16px));
+  padding: 8px 12px;
+  border: 1px solid var(--alert-line);
+  border-radius: 8px;
   background: var(--alert-bg);
   color: var(--alert-ink);
+  box-shadow: 0 8px 24px rgba(16, 24, 40, .14);
   font-size: 13px;
 }
 .alert[hidden] { display: none; }
@@ -254,40 +164,12 @@ iframe { display: block; width: 100%; height: 100%; border: 0; background: var(-
 .scrim.open { opacity: 1; pointer-events: auto; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 @media (max-width: 720px) {
-  .titles p, .badge, .btn .long { display: none; }
-  .state { min-width: 0; font-size: 0; gap: 0; }
-  .statesr { font-size: 0; }
-  .bar { gap: 8px; padding: 0 9px; }
-  .btn { padding: 0 9px; }
+  .alert { top: 46px; }
 }
 </style>
 </head>
 <body>
-<header class="bar">
-  <a class="back" href="/" title="กลับไปที่ห้อง" aria-label="กลับไปที่ห้อง">
-    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 18l-6-6 6-6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-  </a>
-  <span class="mark" aria-hidden="true">
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5.5" rx="7" ry="2.6" fill="#fff"/><path d="M5 5.5v6c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-6"/><path d="M5 11.5v6c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-6"/></svg>
-  </span>
-  <div class="titles">
-    <h1 id="board-title">${safeTitle}</h1>
-    <p id="board-sub">${created ? `แก้ไขล่าสุด ${esc(created)}` : "แผนภาพฐานข้อมูล"}</p>
-  </div>
-  <span class="badge">drawDB</span>
-  <span class="grow"></span>
-  <span class="state" id="state" data-state="idle" role="status" aria-live="polite">พร้อมแก้ไข</span>
-  <div class="actions">
-    <button class="btn" type="button" id="history-open" title="ประวัติเวอร์ชัน">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 3v5h5M12 7v5l3 2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <span class="long">ประวัติ</span>
-    </button>
-    <a class="btn" id="export" href="/api/boards/${encodeURIComponent(id)}/diagram/export" download>
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <span class="long">ดาวน์โหลด</span>
-    </a>
-  </div>
-</header>
+<span class="sr-only" id="state" data-state="idle" role="status" aria-live="polite">พร้อมแก้ไข</span>
 
 <div class="alert" id="conflict" hidden>
   <span id="conflict-text">แผนภาพถูกแก้ไขจากแท็บอื่น</span>
@@ -295,7 +177,7 @@ iframe { display: block; width: 100%; height: 100%; border: 0; background: var(-
 </div>
 
 <main class="frame-wrap">
-  <iframe id="frame" title="ตัวแก้ไข drawDB" src="/drawdb/editor/diagrams/${encodeURIComponent(id)}" allow="clipboard-read; clipboard-write"></iframe>
+  <iframe id="frame" title="ตัวแก้ไข drawDB" src="/drawdb/editor/diagrams/${encodeURIComponent(id)}?title=${encodeURIComponent(title || id)}" allow="clipboard-read; clipboard-write"></iframe>
 </main>
 
 <div class="scrim" id="scrim"></div>
@@ -329,14 +211,6 @@ iframe { display: block; width: 100%; height: 100%; border: 0; background: var(-
     stateEl.textContent = STATE_TEXT[state] || "พร้อมแก้ไข";
   }
 
-  function setUpdated(iso) {
-    if (!iso) return;
-    const sub = document.getElementById("board-sub");
-    sub.textContent = "แก้ไขล่าสุด " + new Date(iso).toLocaleString("th-TH", {
-      dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Bangkok",
-    });
-  }
-
   function showConflict(text) {
     conflictText.textContent = text || "แผนภาพถูกแก้ไขจากแท็บอื่น";
     conflict.hidden = false;
@@ -352,8 +226,8 @@ iframe { display: block; width: 100%; height: 100%; border: 0; background: var(-
     if (data.type === "drawdb:state" && STATE_TEXT[data.state]) {
       setState(data.state);
       if (data.state !== "conflict") conflict.hidden = true;
-    } else if (data.type === "drawdb:loaded") {
-      setUpdated(data.updatedAt || board.updatedAt);
+    } else if (data.type === "drawdb:history-open") {
+      openHistory();
     } else if (data.type === "drawdb:conflict") {
       showConflict(data.message);
     } else if (data.type === "drawdb:theme") {
@@ -439,7 +313,6 @@ iframe { display: block; width: 100%; height: 100%; border: 0; background: var(-
     drawer.setAttribute("aria-hidden", "true");
   }
 
-  document.getElementById("history-open").addEventListener("click", openHistory);
   document.getElementById("history-close").addEventListener("click", closeHistory);
   scrim.addEventListener("click", closeHistory);
   document.addEventListener("keydown", (event) => {

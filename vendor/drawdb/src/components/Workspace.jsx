@@ -39,6 +39,7 @@ import { isRtl } from "../i18n/utils/rtl";
 import { useMatch, useParams, useSearchParams } from "react-router-dom";
 import { get, SHARE_FILENAME } from "../api/gists";
 import { mergeCustomTypes } from "../utils/customTypes";
+import { hostedInitialTitle, hostedSavedAt } from "../host/hosted";
 import {
   readDismissedBanners,
   addDismissedBanner,
@@ -51,13 +52,15 @@ export const IdContext = createContext({
   setVersion: () => {},
 });
 
-const SIDEPANEL_MIN_WIDTH = 374;
+const SIDEPANEL_MIN_WIDTH = 300;
 
 export default function WorkSpace({ forcedDiagramId } = {}) {
   const [gistId, setGistId] = useState("");
   const [version, setVersion] = useState("");
   const [loadedFromGistId, setLoadedFromGistId] = useState("");
-  const [title, setTitle] = useState("Untitled Diagram");
+  const [title, setTitle] = useState(
+    () => hostedInitialTitle() || "Untitled Diagram",
+  );
   const [resize, setResize] = useState(false);
   const [toolbarContainer, setToolbarContainer] = useState(null);
   const [width, setWidth] = useState(SIDEPANEL_MIN_WIDTH);
@@ -165,7 +168,7 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
           navigate(`/editor/diagrams/${targetId}`, { replace: true });
         }
         setSaveState(State.SAVED);
-        setLastSaved(new Date().toLocaleString());
+        setLastSaved(hostedSavedAt());
       } catch (err) {
         console.warn("cloud autosave failed:", err);
         if (err?.response?.status === 402) {
@@ -202,7 +205,7 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
         .then(() => {
           navigate(`/editor/diagrams/${diagramId}`, { replace: true });
           setSaveState(State.SAVED);
-          setLastSaved(new Date().toLocaleString());
+          setLastSaved(hostedSavedAt());
         });
     } else {
       await db.diagrams
@@ -227,7 +230,7 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
         })
         .then(() => {
           setSaveState(State.SAVED);
-          setLastSaved(new Date().toLocaleString());
+          setLastSaved(hostedSavedAt());
         });
     }
   }, [
@@ -266,7 +269,7 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
       await extensions.cloudSave(buildCloudPayload(cloudId), { isNew: true });
       await db.diagrams.where("diagramId").equals(loadedDiagramId).delete();
       setSaveState(State.SAVED);
-      setLastSaved(new Date().toLocaleString());
+      setLastSaved(hostedSavedAt());
       navigate(`/editor/diagrams/${cloudId}`, { replace: true });
     } catch (err) {
       console.warn("move to cloud failed:", err);
@@ -342,7 +345,7 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
       setUndoStack([]);
       setRedoStack([]);
       setTransform({ zoom: 1, pan: { x: 0, y: 0 } });
-      setTitle("Untitled diagram");
+      setTitle(hostedInitialTitle() || "Untitled diagram");
       setGistId("");
       setLoadedFromGistId("");
       setLayout((prev) => ({ ...prev, readOnly: false }));
