@@ -138,8 +138,13 @@ function recordUser(user) {
   const id = typeof user?.id === "string" ? user.id : "";
   if (!id || isAnonymous(user)) return;
   const now = Date.now();
-  if (now - (userSeenAt.get(id) || 0) < USER_SEEN_MS) return;
-  userSeenAt.set(id, now);
+  const previous = userSeenAt.get(id);
+  // a login that changed the stored name or email is written at once: the
+  // directory and the member list should show the new one on the next request
+  const renamed =
+    previous != null && (previous.name !== (user.name || null) || previous.email !== (user.email || null));
+  if (previous != null && !renamed && now - previous.at < USER_SEEN_MS) return;
+  userSeenAt.set(id, { at: now, name: user.name || null, email: user.email || null });
   dbStore.touchUser(user).catch((error) => log("user not recorded", id, error?.message));
 }
 
@@ -1970,20 +1975,46 @@ async function apiGroupTagRemove(res, req, id, tagId) {
 /** The shortest query that searches: one letter would list the whole company. */
 const USER_SEARCH_MIN = 2;
 const USER_SEARCH_MAX = 10;
+/** Longest accepted search text; anything longer is a client bug, not a search. */
+const USER_SEARCH_MAX_LENGTH = 64;
+
+/**
+ * The people directory is not a company-wide phone book: only somebody who owns
+ * a room has a reason to look people up to add them, and an admin may always.
+ * Everybody else signed in gets 403. The room dialog only shows its search box
+ * to owners, so a viewer never meets that refusal in normal use.
+ */
+const DIRECTORY_REFUSAL = "only a room owner or an admin can search the people directory";
+const DIRECTORY_REFUSAL_TH = "เฉพาะเจ้าของห้องหรือผู้ดูแลระบบเท่านั้นที่ค้นหาบุคลากรได้";
+
+function ownsAnyRoom(rooms, user) {
+  if (!isRealUser(user)) return false;
+  return rooms.some((room) => roomRole(room, user) === "owner");
+}
+
+async function maySearchDirectory(user) {
+  if (isRoomAdmin(user)) return true;
+  const { rooms } = await readRoomStore();
+  return ownsAnyRoom(rooms, user);
+}
 
 /**
  * GET /api/users?q= — the people directory behind the room dialog's search.
- *
- * Only a signed-in caller may ask: this is the company's names and addresses,
- * and a stranger who is not even a user has no business enumerating them. The
- * whole endpoint is absent under AUTH_MODE=none, where there is no user system
- * to search, and a query shorter than two characters answers an empty list
- * rather than everybody.
+ * A signed-in caller is required (a stranger has no business enumerating the
+ * company), an over-long query is a client bug and answers 400, and only an
+ * owner or an admin may search at all. The endpoint is absent under
+ * AUTH_MODE=none, where there is no user system to search.
  */
 async function apiUsersSearch(res, req, url) {
   if (AUTH_OFF) return fail(res, 404, "user search is not available without a user system");
   if (!isRealUser(req.user)) return fail(res, 401, "authentication required");
   const q = String(url.searchParams.get("q") || "").trim();
+  if (q.length > USER_SEARCH_MAX_LENGTH) {
+    return fail(res, 400, `search text must be at most ${USER_SEARCH_MAX_LENGTH} characters`);
+  }
+  if (!(await maySearchDirectory(req.user))) {
+    return fail(res, 403, DIRECTORY_REFUSAL, { messageTh: DIRECTORY_REFUSAL_TH });
+  }
   if (q.length < USER_SEARCH_MIN) return json(res, 200, { users: [], q });
   let users;
   try {
@@ -2771,14 +2802,15 @@ async function apiRoomCreate(res, req) {
 }
 
 async function apiRoomPatch(res, req, id) {
+  // permission first: a caller who may not rename a room is told that, never
+  // handed a 400 about the body they were not allowed to send
+  const access = await enterRoom(req, res, id, { write: true });
+  if (!access) return;
   const body = await readJsonObject(req, res);
   if (!body) return;
   const wanted = roomInput(body);
   if (wanted.error) return fail(res, 400, wanted.error);
   if (Object.keys(wanted).length === 0) return fail(res, 400, "nothing to change");
-
-  const access = await enterRoom(req, res, id, { write: true });
-  if (!access) return;
 
   const actor = isRealUser(req.user) ? actorRecord(req.user) : null;
   const outcome = await withRoomsLock(async () => {
@@ -2801,6 +2833,8 @@ async function apiRoomPatch(res, req, id) {
   if (outcome.missing) return fail(res, 404, `room not found: ${id}`);
   if (outcome.clash) return fail(res, 409, "another room already has that name");
   log("room updated", id);
+  // the room is still there, so the boards of it re-read their room and role
+  await syncRoomSockets(id);
   scheduleGalleryRebuild();
   json(res, 200, { room: roomView(outcome.room, { role: publicRoomRole(outcome.room, req.user) }) });
 }
@@ -2878,6 +2912,7 @@ async function apiRoomMemberAdd(res, req, id) {
   if (outcome.missing) return fail(res, 404, `room not found: ${id}`);
   if (outcome.present) return fail(res, 409, `${userId} is already a member of this room`);
   log("room member added", id, userId);
+  await syncUserRoomSockets(id, userId);
   json(res, 201, { member: (await membersView([outcome.member]))[0] });
 }
 
@@ -2914,6 +2949,8 @@ async function apiRoomMemberPatch(res, req, id, userId) {
   if (outcome.absent) return fail(res, 404, `${userId} is not a member of this room`);
   if (outcome.orphan) return fail(res, 409, "a room needs at least one owner");
   log("room member updated", id, userId, wanted);
+  // the member's open boards follow the new role right away
+  await syncUserRoomSockets(id, userId);
   json(res, 200, { member: (await membersView([outcome.member]))[0] });
 }
 
@@ -2943,6 +2980,8 @@ async function apiRoomMemberRemove(res, req, id, userId) {
   if (outcome.absent) return fail(res, 404, `${userId} is not a member of this room`);
   if (outcome.orphan) return fail(res, 409, "a room needs at least one owner");
   log("room member removed", id, userId);
+  // a removed member's sockets stop making the room's boards their business
+  await syncUserRoomSockets(id, userId);
   json(res, 200, { removed: userId });
 }
 
@@ -3860,6 +3899,80 @@ const roomOf = (id) => {
   return room;
 };
 
+/**
+ * Re-read one socket's role after something that can change it — a member
+ * promoted, demoted or removed — and tell the tab when it moved. The socket's
+ * next write frame re-checks the store anyway; this is what makes the open
+ * editor switch between view and edit mode without a reload.
+ */
+async function syncSocketRole(ws, id) {
+  if (!ws || ws.readyState !== 1) return;
+  let role;
+  try {
+    role = roomRole(roomOfMeta((await readRoomStore()).rooms, await readMeta(id)), ws.user);
+  } catch (error) {
+    log("socket role re-check failed", id, error?.message);
+    return; // keep the last known role rather than guessing with writes on
+  }
+  const canWrite = canWriteRoom(role);
+  if (role === ws.role && canWrite === ws.canWrite) return;
+  ws.role = role;
+  ws.canWrite = canWrite;
+  try {
+    ws.send(JSON.stringify({ type: "role", board: id, role, canWrite, reason: canWrite ? null : VIEWER_NOTICE }));
+  } catch {
+    /* the tab is gone; its close handler will clear the presence */
+  }
+}
+
+/** Re-sync every socket on every board of one room (its rules changed). */
+async function syncRoomSockets(roomId) {
+  if (AUTH_OFF || !roomId) return;
+  const jobs = [];
+  for (const [boardId, peers] of rooms) {
+    const everyone = [...peers].filter((ws) => ws.readyState === 1);
+    if (!everyone.length) continue;
+    jobs.push(
+      withBoardLock(boardId, async () => {
+        let boardRoom = null;
+        try {
+          boardRoom = roomOfMeta((await readRoomStore()).rooms, await readMeta(boardId));
+        } catch (error) {
+          log("board room lookup failed", boardId, error?.message);
+          return;
+        }
+        if (boardRoom?.id !== roomId) return;
+        for (const ws of everyone) await syncSocketRole(ws, boardId);
+      }),
+    );
+  }
+  await Promise.all(jobs).catch((error) => log("room socket resync failed", roomId, error?.message));
+}
+
+/** Re-sync every socket of this user on the boards of one room. */
+async function syncUserRoomSockets(roomId, userId) {
+  if (AUTH_OFF || !roomId || !userId) return;
+  const jobs = [];
+  for (const [boardId, peers] of rooms) {
+    const mine = [...peers].filter((ws) => ws.readyState === 1 && isRealUser(ws.user) && ws.user.id === userId);
+    if (!mine.length) continue;
+    jobs.push(
+      withBoardLock(boardId, async () => {
+        let boardRoom = null;
+        try {
+          boardRoom = roomOfMeta((await readRoomStore()).rooms, await readMeta(boardId));
+        } catch (error) {
+          log("board room lookup failed", boardId, error?.message);
+          return;
+        }
+        if (boardRoom?.id !== roomId) return;
+        for (const ws of mine) await syncSocketRole(ws, boardId);
+      }),
+    );
+  }
+  await Promise.all(jobs).catch((error) => log("socket role resync failed", roomId, userId, error?.message));
+}
+
 function broadcast(id, message, except) {
   const room = rooms.get(id);
   if (!room) return;
@@ -4060,6 +4173,10 @@ live.on("connection", async (ws, request, id) => {
       // while this one was in flight is not mistaken for saved.
       const saveId = Number.isSafeInteger(message.saveId) ? message.saveId : undefined;
       const ack = (ok) => send({ type: ok ? "saved" : "save-failed", saveId, at: Date.now() });
+      // The role is re-read on every write frame: a demotion that landed a
+      // moment ago (or a member removed since the connection opened) must stop
+      // the very next edit, not the next connection.
+      await syncSocketRole(ws, id);
       if (!ws.canWrite) {
         // a viewer's frame is answered, never merged: the "save-failed" ack
         // keeps the sending tab's book honest if one ever did send
@@ -4111,6 +4228,10 @@ live.on("connection", async (ws, request, id) => {
         send({ type: "save-failed", saveId, at: Date.now() });
         return;
       }
+      // a role that moved while the lock was held was not told yet (the frame
+      // in hand was allowed when it arrived): the tab learns before it sends
+      // anything else, so what just merged stays and the next edit is refused
+      queueMicrotask(() => void syncSocketRole(ws, id));
       if (result.gone) {
         send({ type: "deleted", board: id });
         try {

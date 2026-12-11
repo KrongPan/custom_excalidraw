@@ -26,6 +26,9 @@ http://localhost:5001          # catalog + ตัวแก้ไข อยู่
   - ย้ายกระดานข้ามห้องได้ (`PATCH /api/boards/<id>/meta {"roomId":"…"}`) — ต้องเห็นทั้งห้องเก่าและห้องใหม่ และการย้ายจะถอดกลุ่มของกระดานออก เพราะกลุ่มเป็นของห้อง
   - **หน้า catalog เป็นของทีละห้อง**: chip ข้างหัวเรื่องบอกห้องที่กำลังดูอยู่ เปิดเมนูแล้วเห็นทุกห้องที่ตัวเองเข้าถึงพร้อมจำนวนกระดาน สลับห้องได้ทันที (ไม่โหลดหน้าใหม่) และจำห้องไว้ใน `localStorage["boards-room"]` กับ `?room=<id>` — เปิดลิงก์ `?room=` ตรง ๆ ได้ ส่วน `+ กระดานใหม่` พาเข้าห้องที่กำลังดูอยู่
   - **บทบาทในห้องมี 3 ระดับ**: `เจ้าของ` (owner) จัดการห้องและสมาชิกได้, `แก้ไขได้` (editor) สร้าง/แก้กระดานในห้องได้, `ดูอย่างเดียว` (viewer) อ่านได้ทุกอย่างแต่เขียนไม่ได้ — เซิร์ฟเวอร์ตอบ `403` ทุกเส้นทางที่เขียน (สร้าง/บันทึก/เปลี่ยนชื่อ/ย้าย/ลบกระดาน, กลุ่ม, tag, thumbnail, history restore, drawDB save) และ WebSocket ของ viewer รับ `update` ได้แต่เฟรมที่ส่งมาจะถูกตอบ `read-only` + `save-failed` โดยไม่ถูกเขียนลงดิสก์; แถวสมาชิกเก่าที่บันทึกเป็น `member` ยังอ่านได้และถือเป็น editor (API รับ `"member"` เป็น editor ด้วย)
+    - **catalog ของ viewer ไม่มีทางเขียน**: การ์ดลากไม่ได้ (`draggable="false"`), ไม่มีปุ่ม group/tag/เปลี่ยนชื่อ/ย้าย หรือเมนูย้ายไปคอลัมน์, ไม่มี `+ กระดานใหม่` และไม่มี tag picker บนหัวกลุ่ม; การลากใน Kanban จึงไม่ใช่ทางลัดเขียนที่หลุดจากการตรวจของเซิร์ฟเวอร์ — ตัวที่พิมพ์ลงในหน้าคือ `owner`/`editor`/`member` เท่านั้น ค่าเดียวกันกับที่เซิร์ฟเวอร์ใช้ตัดสิน
+  - **role ถูกอ่านใหม่ทุกคำขอ**: ลดสิทธิ์ระหว่างที่เปิดกระดานอยู่มีผลตั้งแต่คำขอถัดไป (ไม่ cache บน connection) — HTTP ตอบ `403` ทันที และ WS ได้เฟรม `{"type":"role","role":…,"canWrite":…}` แล้วเฟรม `update` ถัดไปตอบ `read-only` + `save-failed` โดยไม่เขียนลงดิสก์; การเลื่อนขึ้น/คนที่ถูกถอดออกก็ได้เฟรมเดียวกัน
+  - **สิทธิ์ก่อนรูปแบบของ body**: คนที่ไม่มีสิทธิ์เขียนห้องได้ `403` แม้ body จะผิดรูปแบบ ไม่ใช่ `400` (ไม่บอกใบ้ว่า body ควรหน้าตาอย่างไร)
   - **ไดเรกทอรีคน**: ทุกคนที่ล็อกอินจะถูกบันทึก `id`, ชื่อ และอีเมลลงตาราง `User` (โหมด `header` และ `oidc`) — dialog ค้นจากชื่อหรืออีเมล (ไม่สนตัวพิมพ์, พิมพ์อย่างน้อย 2 ตัวอักษร, สูงสุด 10 คน) แล้วเลือกบทบาทก่อนเพิ่ม; รายชื่อสมาชิกแสดงชื่อและอีเมลพร้อม dropdown บทบาท
   - เมนู “จัดการห้องนี้” เปิด dialog เปลี่ยนชื่อ/สี, ดูรายชื่อสมาชิก, ค้นหาและเพิ่มคน, เปลี่ยนเจ้าของ/แก้ไขได้/ดูอย่างเดียว, เอาออก, ออกจากห้อง และลบห้อง (ห้องต้องว่างก่อน; ปุ่มลบกดสองครั้ง) — เฉพาะเจ้าของห้อง
   - การ์ดมีปุ่ม “ย้ายห้อง” เปิดรายการห้องอื่นที่เห็น แล้วยืนยันอีกครั้ง (บอกด้วยว่ากลุ่มของกระดานจะถูกล้าง)
@@ -505,6 +508,7 @@ node app/server.mjs
 | `OIDC_ISSUER` | issuer ที่ตรงกับ `iss` ใน ID token เช่น `https://sso.example.com/realms/boards`; สำหรับ Entra ใช้ `https://login.microsoftonline.com/<tenant-id>/v2.0` (GUID ของ tenant เท่านั้น — `/common` และ `/organizations` ถูกปฏิเสธตอน start) อย่าใส่ slash เกิน |
 | post-logout | `${PUBLIC_URL}/` ต้องอยู่ใน post logout redirect URI ของ client (Keycloak) หรือลงทะเบียนเป็น redirect URI ใน App registration ของ Entra และถูกส่งเป็น `post_logout_redirect_uri` ไปที่ `end_session_endpoint` ไม่งั้นผู้ใช้จะไม่ถูกพากลับ |
 
+- **อีเมลจาก token**: ใช้ `email` claim ถ้ามันหน้าตาเป็นอีเมลจริง (`a@b.c`); ถ้าไม่มีหรือมีค่าแต่ไม่ใช่อีเมล จะใช้ `preferred_username` ที่เป็นอีเมลแทน (Keycloak/Entra บาง realm ใส่ login name ไว้ที่นั่น), และถ้าไม่มีทั้งคู่ อีเมลเป็น `null` — ไดเรกทอรีใน dialog ห้องจึงไม่แสดงค่าขยะ
 - **session cookie**: `boards_session` เป็น HttpOnly, SameSite=Lax, `Path=/`, อายุ `SESSION_TTL` (ค่าเริ่มต้น 8h), `Secure` เมื่อ `PUBLIC_URL` เป็น https — ข้างในมีแค่ id/name/email/ชื่อ role (ไม่เกิน 8)/exp **ไม่เก็บ id_token และไม่เก็บ group ids** เซ็นด้วย HMAC-SHA256 จาก `SESSION_SECRET`; cookie ที่แก้ไข/หมดอายุถือเป็น anonymous
 - **logout ผ่าน provider**: เรียก `end_session_endpoint` ด้วย `client_id` และ `post_logout_redirect_uri` (ไม่มี id_token ใน cookie จึงไม่ใช้ `id_token_hint`; ไม่ส่ง `logout_hint` เพราะ Entra กำหนดให้ใช้ค่า `login_hint` ไม่ใช่ UPN/อีเมล — ถ้ามีหลายบัญชี Entra อาจให้เลือกบัญชี); discovery ล่มก็ยังล้าง cookie ฝั่งแอปแล้วกลับ `/`
 - **state/nonce/PKCE** เก็บใน cookie `boards_oidc_state` อายุ 10 นาที (HttpOnly, SameSite=Lax) — callback ที่ state ไม่ตรงหรือไม่มี cookie ตอบ `400`
@@ -573,13 +577,13 @@ node app/server.mjs
 | POST | `/api/rooms` | สร้างห้อง `{"name":"...","color":"...","everyone":true\|false}` (ไม่ใส่สี = `violet`); ผู้สร้างเป็นเจ้าของห้อง; ชื่อซ้ำ 409, ชื่อว่างหรือเกิน 40 ตัว 400 |
 | PATCH | `/api/rooms/:id` | เปลี่ยนชื่อ/สี/`everyone` — เฉพาะเจ้าของห้อง (คนอื่น 403), ไม่ได้ส่งอะไรเลย 400, ชื่อไปชนห้องอื่น 409 |
 | DELETE | `/api/rooms/:id` | ลบห้อง — ลบได้เฉพาะห้องว่าง (ยังมีกระดาน/กลุ่ม 409 บอกจำนวน) |
-| GET | `/api/users?q=…` | `{users:[{id,name,email}], q}` — ค้นชื่อ/อีเมลแบบไม่สนตัวพิมพ์ (substring), `q` สั้นกว่า 2 ตัวอักษรคืน `[]`, สูงสุด 10 คน; ไม่ได้ล็อกอิน 401, `AUTH_MODE=none` 404 |
+| GET | `/api/users?q=…` | `{users:[{id,name,email}], q}` — ค้นชื่อ/อีเมลแบบไม่สนตัวพิมพ์ (substring), `q` สั้นกว่า 2 ตัวอักษรคืน `[]`, สูงสุด 10 คน; ไม่ได้ล็อกอิน 401, `AUTH_MODE=none` 404; **เฉพาะเจ้าของห้อง (หรือ role `ROOM_ADMIN_ROLE`) เรียกได้ — คนอื่น 403** เพราะไดเรกทอรีเปิดช่องให้ค้นอีเมลของทุกคน; `q` ยาวเกิน 64 ตัวอักษร = `400`, `%`/`_` ถือเป็นตัวอักษรจริง ไม่ใช่ wildcard |
 | GET | `/api/rooms/:id/members` | `{room, members:[{userId,role,name,email,addedBy?,addedAt}]}` — `name`/`email` มาจากไดเรกทอรีคน (คนที่ไม่เคยถูกเห็นจะเป็น `null`) |
 | POST | `/api/rooms/:id/members` | เพิ่มสมาชิก `{"userId":"…","role":"owner"\|"editor"\|"viewer"}` — เฉพาะเจ้าของห้อง; ไม่ส่ง role = editor, ส่ง `"member"` ถือเป็น editor; คนเดิม 409, role แปลก 400 |
 | PATCH | `/api/rooms/:id/members/:userId` | เปลี่ยนบทบาทสมาชิก (`owner`/`editor`/`viewer`; `member` = editor) — ลดเจ้าของคนสุดท้ายไม่ได้ (409) |
 | DELETE | `/api/rooms/:id/members/:userId` | เอาออกจากห้อง — สมาชิกถอนตัวเองได้, เจ้าของเอาคนอื่นออกได้, เจ้าของคนสุดท้ายออกไม่ได้ (409) |
 
-WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหัสแท็บ>` — ตัวตนมาจาก `resolveUser()` ตัวเดียวกับ HTTP (`name` ใน query เป็นแค่ชื่อของแท็บในโหมด `none`; เปิด `AUTH_REQUIRED=1` แล้วไม่มีตัวตน = upgrade ถูกปฏิเสธ 401, `Origin` ที่ไม่ใช่เว็บเดียวกันหรือไม่อยู่ใน `ALLOWED_ORIGINS` = 403) — ฝั่งเซิร์ฟเวอร์ส่ง `welcome`, `presence`, `update`
+WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหัสแท็บ>` — ตัวตนมาจาก `resolveUser()` ตัวเดียวกับ HTTP (`name` ใน query เป็นแค่ชื่อของแท็บในโหมด `none`; เปิด `AUTH_REQUIRED=1` แล้วไม่มีตัวตน = upgrade ถูกปฏิเสธ 401, `Origin` ที่ไม่ใช่เว็บเดียวกันหรือไม่อยู่ใน `ALLOWED_ORIGINS` = 403) — ฝั่งเซิร์ฟเวอร์ส่ง `welcome`, `presence`, `update` (และ `role` เมื่อบทบาทของตนเปลี่ยนกลางคัน: เปลี่ยนบทบาท, ถูกถอดออก, ห้องเปลี่ยน)
 (มี `restore: true` เมื่อมาจากการกู้คืนประวัติ), `saved`/`save-failed`, `pointer`, `meta`, `deleted` — `welcome` มี `canWrite`/`role`; viewer ได้ `canWrite:false` และเฟรม `update` ที่ส่งมาจะถูกตอบ `read-only` โดยไม่ถูกบันทึก
 
 ---
@@ -642,7 +646,7 @@ node scripts/test-history.mjs          # history 2 ชั้น: ทุก 30 �
 node scripts/test-history-restore.mjs  # กู้คืน: เขียนทับด้วย snapshot ที่เลือก, เก็บ scene เดิมก่อนเสมอ (undo ได้), 400/404, broadcast, save ที่ค้างใน debounce ถูกเขียนก่อน
 node scripts/test-board-meta.mjs       # เปลี่ยนชื่อ/คำอธิบาย + broadcast
 node scripts/test-identity.mjs         # ชั้นตัวตน: AUTH_MODE none/header, trusted proxy, AUTH_REQUIRED 401 + WS 401, /api/me, createdBy/updatedBy/by, กู้คืน, config ผิดต้องไม่ start
-node scripts/test-oidc.mjs             # 27 เคสกับ mock IdP: state/nonce/PKCE, ID token ผิด (ลายเซ็น/iss/aud/exp/nonce), session cookie <4KB และไม่เก็บ id_token, WS, AUTH_REQUIRED redirect, open redirect, logout ผ่าน end_session, SESSION_SECRET, roles, Entra v2.0 (oid/roles/150 groups/overage และปฏิเสธ /common)
+node scripts/test-oidc.mjs             # 33 เคสกับ mock IdP: state/nonce/PKCE, ID token ผิด (ลายเซ็น/iss/aud/exp/nonce), session cookie <4KB และไม่เก็บ id_token, WS, AUTH_REQUIRED redirect, open redirect, logout ผ่าน end_session, SESSION_SECRET, roles, Entra v2.0 (oid/roles/150 groups/overage และปฏิเสธ /common), อีเมลจาก claim (email/preferred_username/ค่าที่ไม่ใช่อีเมล), การรีเฟรชชื่อ-อีเมลในไดเรกทอรีตอนล็อกอินซ้ำ
 node scripts/test-rooms.mjs            # ห้อง: migrate ครั้งแรก, ทุกคนในห้อง everyone, กระดาน/กลุ่ม/พรีวิว/WS ของห้องอื่น = 404, ย้ายห้องถอดกลุ่ม, เจ้าของคนสุดท้าย, ลบห้องไม่ว่าง 409, catalog ทีละห้องตามสิทธิ์
 node scripts/test-room-categories.mjs  # กลุ่มต่อห้อง: migrate ครั้งแรกย้ายกลุ่มไปห้องเดียว, ก๊อปให้ห้องอื่น + journal ย้อนกลับได้, migrate ซ้ำไม่เปลี่ยนไฟล์, สร้าง/เปลี่ยนชื่อไม่รั่วข้ามห้อง, กระดานชี้กลุ่มห้องอื่นถูกปฏิเสธ, /?room= แสดงเฉพาะห้องนั้น, viewer ไม่เห็นห้อง/กระดานที่ไม่มีสิทธิ์
 node scripts/test-access.mjs           # สิทธิ์เข้าถึง: AUTH_MODE=none เท่ากับเดิม, anonymous เห็นเฉพาะห้อง everyone, ลบกระดาน/ลบกลุ่มเฉพาะเจ้าของห้อง (403), AUTH_REQUIRED ปิดหน้า/ไฟล์/WS (401), CSRF จาก Origin + ALLOWED_ORIGINS
@@ -653,6 +657,7 @@ node scripts/test-preview-watcher.mjs  # พรีวิว render ครั้�
 node scripts/test-grid-resize.mjs      # ตาราง: ย่อ/ขยายแถวและคอลัมน์
 node scripts/test-server-http.mjs      # ส่งไฟล์: brotli/gzip, ETag→304, sweep ไฟล์ .tmp-, cache จำนวน element
 node scripts/test-dockerfile.mjs       # image มีทุกโมดูลที่โค้ด import: อ่าน app/Dockerfile แล้วเทียบ import graph ของ server.mjs/build.mjs กับ COPY ของทุก stage, GALLERY_BUILD→page.mjs, CMD/ENTRYPOINT ต้องมีไฟล์จริง
+node scripts/test-sharing-matrix.mjs    # ทุกเส้นทางเขียน × ทุกบทบาท: viewer 403 ทั้ง 24 เส้นทาง, editor ผ่าน, owner-only (editor 403 / owner 200), สิทธิ์ก่อนตรวจ body, member เดิม = editor, คนหนึ่งเป็น editor ห้องหนึ่ง viewer อีกห้อง, ลด/เพิ่มสิทธิ์กลางคัน (HTTP + WS: role/read-only/save-failed ไม่เขียนลงดิสก์), drawDB canWrite + shell read-only
 node scripts/test-drawdb.mjs           # drawDB: สร้างกระดานชนิด drawdb (type/version ใน DB), round-trip + optimistic version, พรีวิว PNG, shell/redirect ข้ามชนิด, export/history/restore, ลบครบ, การ์ด catalog, SPA ใต้ /drawdb/
 node scripts/e2e-drawdb.mjs            # drawDB ในเบราว์เซอร์: สร้าง/แก้/พรีวิว/version 409/ซ่อน Share/ไม่มี request ออกนอก origin
 node scripts/test-catalog-groups.mjs   # catalog + กลุ่ม: rename/delete/ย้ายกลุ่ม, mobile 393px, ธีม, 133 checks

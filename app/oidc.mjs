@@ -70,6 +70,23 @@ export function validReturnTo(raw) {
   return value;
 }
 
+/** Something that is at least shaped like an address, so a login name is never stored as one. */
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * The address this token vouches for. Keycloak and Entra both put the directory
+ * login in `preferred_username` and some realms leave `email` out of the ID
+ * token entirely; when the login name is an address it is the person's email.
+ */
+function emailFromClaims(claims) {
+  // an address-shaped claim wins; one that is not an address ("" or junk) is
+  // no better than no claim at all, and the login name may still carry one
+  const direct = textOf(claims.email, LIMITS.email);
+  if (direct && EMAIL_RE.test(direct)) return direct;
+  const username = textOf(claims.preferred_username, LIMITS.email);
+  return username && EMAIL_RE.test(username) ? username : null;
+}
+
 export function createOidc(identity, { log = console } = {}) {
   const settings = identity.oidc;
   if (!settings) throw new Error("createOidc needs AUTH_MODE=oidc");
@@ -247,7 +264,7 @@ export function createOidc(identity, { log = console } = {}) {
     const user = {
       id,
       name: name || null,
-      email: textOf(claims.email, LIMITS.email) || null,
+      email: emailFromClaims(claims),
       roles,
     };
     const returnTo = validReturnTo(state.returnTo) || "/";
