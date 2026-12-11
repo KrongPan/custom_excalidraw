@@ -728,6 +728,75 @@ async function main() {
     await cdp.quiet();
     await cdp.screenshot(path.join(OUT, "01-desktop-by-tag.png"));
 
+    /* --------------------------------------------------- sidebar collapse */
+    const sidebarOpen = await cdp.evaluate(`(() => {
+      const side = document.querySelector(".side");
+      return {
+        width: Math.round(side.getBoundingClientRect().width),
+        main: Math.round(document.querySelector(".main").getBoundingClientRect().width),
+        name: getComputedStyle(document.querySelector(".room-row-name")).display !== "none",
+        collapse: getComputedStyle(document.getElementById("side-collapse")).display !== "none",
+      };
+    })()`);
+    await cdp.click("#side-collapse");
+    await cdp.waitFor(`document.documentElement.dataset.side === "collapsed"`, { label: "sidebar collapsed" });
+    await sleep(260);
+    const sidebarCollapsed = await cdp.evaluate(`(() => {
+      const side = document.querySelector(".side");
+      return {
+        width: Math.round(side.getBoundingClientRect().width),
+        main: Math.round(document.querySelector(".main").getBoundingClientRect().width),
+        name: getComputedStyle(document.querySelector(".room-row-name")).display,
+        count: getComputedStyle(document.querySelector(".room-row-count")).display,
+        label: getComputedStyle(document.querySelector(".room-act-label")).display,
+        stored: localStorage.getItem("boards-sidebar"),
+        tooltip: document.querySelector(".room-row").getAttribute("title"),
+        initials: [...document.querySelectorAll(".room-initial")].map((el) => { const r = el.getBoundingClientRect(); return { text: el.textContent, display: getComputedStyle(el).display, left: Math.round(r.left), right: Math.round(r.right) }; }),
+        brandImg: getComputedStyle(document.querySelector(".side-brand img")).display,
+        brand: (() => { const r = document.querySelector(".side-brand").getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) }; })(),
+        sideRect: (() => { const r = document.querySelector(".side").getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right) }; })(),
+      };
+    })()`);
+    check(
+      "sidebar: collapses to a 56px rail and gives the space to the boards",
+      sidebarOpen.width >= 200 && sidebarOpen.collapse && sidebarCollapsed.width === 56 &&
+        sidebarCollapsed.main > sidebarOpen.main + 150 && sidebarCollapsed.name === "none" &&
+        sidebarCollapsed.count === "none" && sidebarCollapsed.label === "none",
+      JSON.stringify({ open: sidebarOpen, collapsed: sidebarCollapsed }),
+    );
+    check(
+      "sidebar: the collapsed choice is remembered",
+      sidebarCollapsed.stored === "collapsed" && Boolean(sidebarCollapsed.tooltip) &&
+        sidebarCollapsed.initials.length > 0 && sidebarCollapsed.initials.every((el) => el.display !== "none" && el.text),
+      JSON.stringify({ stored: sidebarCollapsed.stored, tooltip: sidebarCollapsed.tooltip }),
+    );
+    await cdp.quiet();
+    await cdp.screenshot(path.join(OUT, "07-sidebar-collapsed.png"));
+
+    await cdp.evaluate(`document.getElementById("side-collapse").click()`);
+    await cdp.waitFor(`document.documentElement.dataset.side !== "collapsed"`, { label: "sidebar expanded" });
+    await sleep(260);
+    await cdp.quiet();
+    await cdp.screenshot(path.join(OUT, "08-sidebar-expanded.png"));
+    await cdp.evaluate(`document.getElementById("side-collapse").click()`);
+    await cdp.waitFor(`document.documentElement.dataset.side === "collapsed"`, { label: "sidebar collapsed again" });
+    await cdp.reload();
+    await cdp.waitFor(BOOT, { label: "reload with collapsed sidebar" });
+    await sleep(120);
+    const persisted = await cdp.evaluate(`(() => ({
+      side: document.documentElement.dataset.side,
+      width: Math.round(document.querySelector(".side").getBoundingClientRect().width),
+      name: getComputedStyle(document.querySelector(".room-row-name")).display,
+    }))()`);
+    check(
+      "sidebar: the rail survives a reload and leaves room names hidden",
+      persisted.side === "collapsed" && persisted.width === 56 && persisted.name === "none",
+      JSON.stringify(persisted),
+    );
+    await cdp.evaluate(`document.getElementById("side-collapse").click()`);
+    await cdp.waitFor(`document.documentElement.dataset.side !== "collapsed"`, { label: "sidebar expanded after reload" });
+    await sleep(260);
+
     /* ------------------------------------------------------------ by group */
     await cdp.click(`#groupby [data-groupby="group"]`);
     await cdp.waitFor(`document.querySelector('.board-section[data-group="${G1}"]') !== null`, { label: "group columns" });
@@ -986,6 +1055,13 @@ async function main() {
     );
     await cdp.quiet();
     await cdp.screenshot(path.join(OUT, "06-dark.png"));
+    await cdp.click("#side-collapse");
+    await cdp.waitFor(`document.documentElement.dataset.side === "collapsed"`, { label: "dark sidebar collapsed" });
+    await sleep(240);
+    await cdp.quiet();
+    await cdp.screenshot(path.join(OUT, "09-sidebar-dark-collapsed.png"));
+    await cdp.evaluate(`document.getElementById("side-collapse").click()`);
+    await cdp.waitFor(`document.documentElement.dataset.side !== "collapsed"`, { label: "dark sidebar expanded" });
     await cdp.click("#theme-toggle");
     await cdp.waitFor(`document.documentElement.dataset.theme === "light"`, { label: "light theme" });
 
@@ -997,6 +1073,17 @@ async function main() {
     await cdp.waitFor(`document.querySelectorAll('.board-section[data-section-kind="tag"]').length === 4`, {
       label: "mobile columns",
     });
+    const mobileSidebar = await cdp.evaluate(`(() => ({
+      collapse: getComputedStyle(document.getElementById("side-collapse")).display,
+      sideWidth: Math.round(document.querySelector(".side").getBoundingClientRect().width),
+      toggle: getComputedStyle(document.getElementById("side-toggle")).display,
+      stored: localStorage.getItem("boards-sidebar"),
+    }))()`);
+    check(
+      "mobile 390px: the drawer stays a drawer with no desktop collapse control",
+      mobileSidebar.collapse === "none" && mobileSidebar.toggle !== "none" && mobileSidebar.sideWidth > 200,
+      JSON.stringify(mobileSidebar),
+    );
     const mobile = await cdp.evaluate(`(() => {
       const strip = document.getElementById("sections");
       const col = document.querySelector(".board-section");

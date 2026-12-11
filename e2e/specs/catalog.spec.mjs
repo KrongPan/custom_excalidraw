@@ -79,6 +79,22 @@ test.describe("catalogue and rooms", () => {
     await expect(boardCard(page, "Studio board")).toHaveCount(0);
   });
 
+  test("collapses the desktop room rail to an initial-only strip and remembers it", async ({ alicePage: page, runtime }) => {
+    await openCatalog(page, { room: runtime.room.id });
+    await expect(page.locator(".side")).toHaveCSS("width", "240px");
+    await page.locator("#side-collapse").click();
+    await expect(page.locator("html")).toHaveAttribute("data-side", "collapsed");
+    await expect(page.locator(".side")).toHaveCSS("width", "56px");
+    await expect(page.locator(".room-row-name").first()).toBeHidden();
+    await expect(page.locator(".room-initial").first()).toBeVisible();
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-side", "collapsed");
+    await expect(page.locator(".side")).toHaveCSS("width", "56px");
+    await page.locator("#side-collapse").click();
+    await expect(page.locator("html")).not.toHaveAttribute("data-side", "collapsed");
+    await expect(page.locator(".side")).toHaveCSS("width", "240px");
+  });
+
   test("remembers the last room on a plain reload and applies per-board themes", async ({ alicePage: page, runtime }) => {
     await openCatalog(page, { room: runtime.studio.id });
     await expect(page.getByTestId("room-title")).toHaveText(runtime.studio.name);
