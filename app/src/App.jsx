@@ -1778,6 +1778,28 @@ export default function App() {
             canWriteRef.current = message.canWrite;
             setCanWrite(message.canWrite);
           }
+        } else if (message.type === "role") {
+          // someone changed this person's role while the board was open: the
+          // editor follows at once, so a demoted tab stops collecting edits
+          // into a save the server would only refuse
+          if (typeof message.canWrite === "boolean") {
+            canWriteRef.current = message.canWrite;
+            setCanWrite(message.canWrite);
+            if (!message.canWrite) {
+              // nothing is "in flight" any more; keep a last-known time so the
+              // pill can say when the board was last saved
+              window.clearTimeout(timerRef.current);
+              resetSaveBook(saveRef.current, saveRef.current.lastSaved);
+            }
+          }
+        } else if (message.type === "read-only") {
+          // the server refused a frame this tab sent (it was a viewer already)
+          canWriteRef.current = false;
+          setCanWrite(false);
+          window.clearTimeout(timerRef.current);
+          setSaveState({ kind: "error", at: Date.now() });
+          // the edit the server just refused must not be retried from here
+          resetSaveBook(saveRef.current, saveRef.current.lastSaved);
         } else if (message.type === "presence") {
           const list = Array.isArray(message.peers) ? message.peers : [];
           setPeers(list);
@@ -2847,6 +2869,9 @@ export default function App() {
             sceneY <= el.y + el.height,
         );
       if (!hit) return;
+      // a class toggle rewrites the frame's elements: a viewer may look, not
+      // change (the toolbar row is hidden for them, but a click is cheap to refuse)
+      if (!canWriteRef.current) return;
       event.preventDefault();
       event.stopPropagation();
       const result = toggleClass(api.getSceneElements(), hit.customData.grid);

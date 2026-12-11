@@ -2591,7 +2591,7 @@ ${roomModals}
     card.hidden = false;
     // Native HTML5 drag: no library, and every drop has a picker equivalent
     // for touch and keyboard users, so drag stays an enhancement.
-    card.draggable = canEditTagsHere();
+    card.draggable = canManageBoardsHere();
     return card;
   }
 
@@ -2664,10 +2664,13 @@ ${roomModals}
     return Boolean(room && room.role === "owner");
   }
 
-  /* Tagging is part of working in a room: any member may create, rename,
-     recolour, reorder, and attach tags. Only deleting the tag itself is an
-     owner's call (the server enforces the same split). */
-  function canEditTagsHere() {
+  /* Working in a room is the editor's and the owner's. It covers tagging and
+     every other board write — dragging, moving, renaming — because a viewer
+     who could drag a board into a Kanban column would be writing with the
+     pointer what the server refuses over HTTP. The server checks the same
+     lines; this only decides what the page offers. Deleting a tag or a board
+     itself is an owner's call, canDeleteTagsHere / mayDeleteHere below. */
+  function canManageBoardsHere() {
     if (noneMode || rooms.length === 0) return true;
     const room = roomById(currentRoom);
     return Boolean(room && (room.role === "owner" || room.role === "editor" || room.role === "member"));
@@ -4241,7 +4244,7 @@ ${roomModals}
       return;
     }
     const currentGroup = groupById(groupOf(slug));
-    if (canEditTagsHere() && groups.length) {
+    if (canManageBoardsHere() && groups.length) {
       cardMenu.appendChild(
         cardMenuRow({
           action: "open-group",
@@ -4251,7 +4254,7 @@ ${roomModals}
         }),
       );
     }
-    if (canEditTagsHere() && rooms.length > 1) {
+    if (canManageBoardsHere() && rooms.length > 1) {
       cardMenu.appendChild(
         cardMenuRow({
           action: "open-room",
@@ -4262,7 +4265,7 @@ ${roomModals}
       );
     }
     const columns = currentView() === "kanban" ? kanbanColumnOptions(state.section) : [];
-    if (canEditTagsHere() && columns.some((option) => option.value !== option.current)) {
+    if (canManageBoardsHere() && columns.some((option) => option.value !== option.current)) {
       cardMenu.appendChild(
         cardMenuRow({
           action: "open-kanban",
@@ -4272,7 +4275,7 @@ ${roomModals}
         }),
       );
     }
-    if (canEditTagsHere()) {
+    if (canManageBoardsHere()) {
       cardMenu.appendChild(cardMenuRow({ action: "rename", label: "เปลี่ยนชื่อ", icon: ICONS.pencil }));
     }
     if (canDeleteBoardsHere()) {
@@ -4284,7 +4287,7 @@ ${roomModals}
     }
     // A viewer gets no actions at all, but the trigger still opens: say why
     // instead of showing an empty popover that looks broken.
-    if (!canEditTagsHere() && !canDeleteBoardsHere()) {
+    if (!canManageBoardsHere() && !canDeleteBoardsHere()) {
       const note = document.createElement("div");
       note.className = "card-menu-note";
       note.setAttribute("role", "note");
@@ -4479,7 +4482,7 @@ ${roomModals}
   }
 
   function syncTagPickers() {
-    const allowed = canEditTagsHere() && tagsLoaded;
+    const allowed = canManageBoardsHere() && tagsLoaded;
     let activeTrigger = null;
     for (const pick of boardsEl.querySelectorAll(".tag-pick")) {
       const card = pick.closest(".card");
@@ -4836,7 +4839,7 @@ ${roomModals}
   boardsEl.addEventListener("dragstart", (event) => {
     hideMenus(false);
     const card = event.target.closest && event.target.closest(".card");
-    if (!card || !canEditTagsHere()) return;
+    if (!card || !canManageBoardsHere()) return;
     const section = card.closest(".board-section");
     if (!section) return;
     dragState = {
@@ -4852,7 +4855,7 @@ ${roomModals}
   });
 
   boardsEl.addEventListener("dragover", (event) => {
-    if (!dragState) return;
+    if (!dragState || !canManageBoardsHere()) return;
     // Near a horizontal edge, keep the column strip moving with the pointer so
     // a drag can reach a column that is off screen.
     if (currentView() === "kanban") {
@@ -4889,7 +4892,7 @@ ${roomModals}
   });
 
   boardsEl.addEventListener("drop", (event) => {
-    if (!dragState) return;
+    if (!dragState || !canManageBoardsHere()) return;
     const section = dragFrame(event);
     if (!section || !canDropOnFrame(section)) return;
     event.preventDefault();
@@ -5203,7 +5206,7 @@ ${roomModals}
     chipBox.className = "tag-chips";
     fillTagChips(chipBox, Array.isArray(group.tagDetails) ? group.tagDetails : [], 0);
     wrap.appendChild(chipBox);
-    if (canEditTagsHere()) {
+    if (canManageBoardsHere()) {
       const pick = document.createElement("div");
       pick.className = "sect-tag-pick";
       const btn = document.createElement("button");
@@ -5746,7 +5749,7 @@ ${roomModals}
     groupbar.hidden = !groupsLoaded && !tagsLoaded;
     groupChips.hidden = !hasGroups;
     if (tagbar) tagbar.hidden = !hasTags;
-    if (tagManage) tagManage.hidden = !canEditTagsHere();
+    if (tagManage) tagManage.hidden = !canManageBoardsHere();
     if (kanbanCols) {
       // same gate as the tag manager button: whoever may edit tags may choose
       // which of them are Kanban columns
@@ -6493,7 +6496,7 @@ ${roomModals}
     const cardTags = target.closest && target.closest("button.card-tags");
     if (cardTags) {
       event.preventDefault();
-      if (!canEditTagsHere() || !tagsLoaded) return;
+      if (!canManageBoardsHere() || !tagsLoaded) return;
       const card = cardTags.closest(".card");
       if (!card) return;
       const slug = card.dataset.slug;
@@ -6505,7 +6508,7 @@ ${roomModals}
     const groupTagTrigger = target.closest && target.closest(".sect-tag-btn");
     if (groupTagTrigger) {
       event.preventDefault();
-      if (!canEditTagsHere() || !tagsLoaded) return;
+      if (!canManageBoardsHere() || !tagsLoaded) return;
       const groupId = groupTagTrigger.dataset.group || "";
       const section = groupTagTrigger.dataset.section || "";
       if (activePickerState("group", groupId, section)) hideTagMenus(true);
@@ -6678,7 +6681,7 @@ ${roomModals}
   }
 
   function openTagManager(trigger) {
-    if (!canEditTagsHere()) return;
+    if (!canManageBoardsHere()) return;
     tagEditId = null;
     tagNote.hidden = true;
     tagNote.textContent = "";
@@ -7098,7 +7101,7 @@ ${roomModals}
   let typeBusy = false;
 
   function openTypeModal() {
-    if (!typeModal.hidden || typeBusy) return;
+    if (!typeModal.hidden || typeBusy || !canWriteHere) return;
     typeModal.hidden = false;
     typeModal._trigger = newBoard;
     const card = typeModal.querySelector(".modal-card");

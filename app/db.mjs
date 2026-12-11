@@ -131,6 +131,8 @@ const iso = (value) => {
   const date = value instanceof Date ? value : new Date(value);
   return Number.isNaN(date.getTime()) ? null : date;
 };
+/** How many user rows one directory search may scan before it answers with what it has. */
+const SEARCH_SCAN_LIMIT = 5000;
 const text = (value, max = 100000) => (typeof value === "string" ? value : value == null ? null : String(value).slice(0, max));
 /** Actor objects ride as JSON in their own column (SQLite has no Json object column here). */
 const jsonText = (value, max = 1000) =>
@@ -177,18 +179,34 @@ export async function touchUser(user) {
 export async function searchUsers(q, limit = 10) {
   const needle = text(q, 254);
   if (!needle) return [];
-  // Prisma's `contains` is case-insensitive on SQLite (ASCII only) but not on
-  // Postgres, so both cases of an ASCII query are matched explicitly and the
-  // result is de-duplicated by id. Non-ASCII keeps whatever case was typed.
-  const folded = needle.toLowerCase();
-  const variants = [...new Set([needle, folded, needle.toUpperCase()])];
-  const rows = await client().user.findMany({
-    where: {
-      OR: variants.flatMap((variant) => [{ name: { contains: variant } }, { email: { contains: variant } }]),
-    },
-    orderBy: [{ lastSeenAt: "desc" }, { id: "asc" }],
-    take: limit,
-  });
+  // SQLite's LIKE folding only covers ASCII, and "%" / "_" are wildcards there,
+  // so the containment test runs here on literal text: case is folded per
+  // character where its upper form is a single character (so Thai is untouched
+  // and A/a match), and the scan is paged and bounded so a search can never
+  // walk the whole user table.
+  const fold = (value) =>
+    String(value)
+      .replace(/[a-z]/g, (ch) => ch.toUpperCase())
+      .toLowerCase();
+  const matches = (value) => typeof value === "string" && fold(value).includes(fold(needle));
+  const rows = [];
+  const pageSize = Math.max(limit * 4, 200);
+  let cursor;
+  for (let scanned = 0; scanned < SEARCH_SCAN_LIMIT && rows.length < limit; ) {
+    const page = await client().user.findMany({
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      orderBy: [{ lastSeenAt: "desc" }, { id: "asc" }],
+      take: pageSize,
+    });
+    if (!page.length) break;
+    scanned += page.length;
+    cursor = page[page.length - 1].id;
+    for (const row of page) {
+      if (rows.length >= limit) break;
+      if (matches(row.name) || matches(row.email)) rows.push(row);
+    }
+    if (page.length < pageSize) break;
+  }
   return rows.map((row) => ({ id: row.id, name: row.name || null, email: row.email || null }));
 }
 

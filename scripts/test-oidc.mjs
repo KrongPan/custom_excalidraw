@@ -15,8 +15,11 @@
  * from realm_access.roles (and from a resource_access path), AUTH_MODE=none
  * staying unchanged, and Microsoft Entra-shaped tokens: v2.0 tenant issuer,
  * top-level roles, oid as the stable id, app roles granted from group object
- * ids, a 150-group token whose cookie stays under 4KB, groups overage, and
- * /common /organizations refused at startup.
+ * ids, a 150-group token whose cookie stays under 4KB, groups overage,
+ * /common /organizations refused at startup, and the e-mail claim: an IdP that
+ * only sends an address in preferred_username still yields an e-mail the room
+ * dialog can search, a non-address login name does not become one, and a later
+ * login refreshes the stored directory row.
  *
  * Node built-ins plus jose and ws, which the app already depends on.
  *
@@ -633,6 +636,111 @@ try {
     }
     const me = await api(alt.base, "/api/me", { cookie });
     assert.equal(me.body.name, "carol");
+  });
+
+  process.stdout.write("\nE-mail claim\n");
+
+  // Reads the user's row back through the room dialog's own search: that is
+  // the only place the e-mail is actually used, and it proves the value reached
+  // the database rather than just the session cookie.
+  // api() takes headers only; the body comes from a fetch init object spread
+  const post = async (base, path, cookie, body) => {
+    const res = await fetch(base + path, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify(body),
+      redirect: "manual",
+    });
+    const text = await res.text();
+    return { status: res.status, text, body: text ? JSON.parse(text) : null };
+  };
+  const directory = async (base, cookie, q) => {
+    // the room first: with a user system on, a board needs a room its creator
+    // is in, and only a room owner may search the directory
+    const room = await post(base, "/api/rooms", cookie, { name: `room ${Date.now()}` });
+    assert.equal(room.status, 201, room.text);
+    const board = await post(base, "/api/boards", cookie, { name: `directory ${Date.now()}`, roomId: room.body.room.id });
+    assert.equal(board.status, 201, board.text);
+    return api(base, `/api/users?q=${encodeURIComponent(q)}`, { cookie });
+  };
+
+  for (const [label, claims, expected] of [
+    [
+      "an address in preferred_username is the e-mail when email is absent",
+      { sub: "u-upn", name: "Upn User", preferred_username: "upn.user@contoso.com", roles: ["boards-admin"] },
+      "upn.user@contoso.com",
+    ],
+    [
+      "email wins over preferred_username when both are addresses",
+      {
+        sub: "u-both",
+        name: "Both User",
+        email: "both@contoso.com",
+        preferred_username: "both.upn@contoso.com",
+        roles: ["boards-admin"],
+      },
+      "both@contoso.com",
+    ],
+    [
+      "SAM_ACCOUNT_NAME-style preferred_username does not become an e-mail",
+      { sub: "u-sam", name: "Sam User", preferred_username: "CONTOSO\\sam.user", roles: ["boards-admin"] },
+      null,
+    ],
+    [
+      "a malformed email claim does not become an e-mail",
+      { sub: "u-bad", name: "Bad User", email: "not an address", preferred_username: "bad", roles: ["boards-admin"] },
+      null,
+    ],
+    ["the login name stands in for the name when name is absent", { sub: "u-noname", preferred_username: "noname@contoso.com", roles: ["boards-admin"] }, "noname@contoso.com"],
+  ]) {
+    await step(`email fallback: ${label}`, async () => {
+      const alt = await startBoards(oidcEnv);
+      idp.state.user = claims;
+      let cookie;
+      try {
+        const flow = await startFlow(alt.base);
+        cookie = cookieNamed(await callback(flow.callbackUrl, flow.stateCookie), "boards_session");
+        assert.ok(cookie, "the login succeeded");
+        const me = await api(alt.base, "/api/me", { cookie });
+        assert.equal(me.body.id, claims.sub);
+        assert.equal(me.body.email ?? null, expected);
+        await sleep(100); // recordUser runs after the response is sent
+        // no address at all: search the person up by the name they signed in with
+        const found = await directory(alt.base, cookie, expected || claims.name);
+        assert.equal(found.status, 200, found.text);
+        const row = found.body.users.find((user) => user.id === claims.sub);
+        assert.ok(row, `the directory knows ${claims.sub}: ${found.text}`);
+        assert.equal(row.email ?? null, expected, "the stored row carries the same e-mail");
+      } finally {
+        idp.state.user = { sub: "u-alice", name: "Alice Admin", email: "alice@example.com", roles: ["boards-admin"] };
+      }
+    });
+  }
+
+  await step("a later login refreshes the stored name and e-mail of the directory row", async () => {
+    const alt = await startBoards(oidcEnv);
+    const login = async () => {
+      const flow = await startFlow(alt.base);
+      return cookieNamed(await callback(flow.callbackUrl, flow.stateCookie), "boards_session");
+    };
+    let cookie;
+    try {
+      idp.state.user = { sub: "u-rename", name: "Old Name", email: "old@contoso.com", roles: ["boards-admin"] };
+      cookie = await login();
+      await sleep(100);
+      idp.state.user = { sub: "u-rename", name: "New Name", email: "new@contoso.com", roles: ["boards-admin"] };
+      cookie = await login();
+    } finally {
+      idp.state.user = { sub: "u-alice", name: "Alice Admin", email: "alice@example.com", roles: ["boards-admin"] };
+    }
+    // searched by the new address five seconds after the first login: the
+    // 60-second "seen" throttle must not hold the old row in place
+    await sleep(100);
+    const byNew = await directory(alt.base, cookie, "new@contoso.com");
+    const row = byNew.body.users.find((user) => user.id === "u-rename");
+    assert.ok(row, `the directory finds the new address: ${byNew.text}`);
+    assert.equal(row.name, "New Name");
+    assert.equal(row.email, "new@contoso.com");
   });
 
   process.stdout.write("\nMicrosoft Entra ID-shaped tokens\n");
