@@ -1301,6 +1301,7 @@ async function apiMetaGet(res, req, id) {
 async function apiMetaPatch(res, req, id) {
   const access = await enterBoard(req, res, id);
   if (!access) return;
+  if (!refuseWrite(res, req, access)) return; // rename, move and filing are writes
   const actor = actorOfRequest(req);
 
   let body;
@@ -1625,13 +1626,12 @@ async function apiGroupsList(res, req) {
     const room = rooms.find((entry) => entry.id === only) || null;
     if (!canSeeRoom(room, req.user)) return fail(res, 404, `room not found: ${only}`);
   }
-  // no user system: everything is visible, exactly as before rooms existed.
-  // With one on, an identity-less caller is filtered like anybody else.
-  const visible = AUTH_OFF ? null : new Set(visibleRooms(rooms, req.user).map((room) => room.id));
+  // groups (or boards) follow the same rule as a single request: no user
+  // system sees everything, an identity-less caller sees the `everyone` rooms.
   const out = [];
   for (const group of groups) {
     const room = roomOfGroup(rooms, group);
-    if (visible && !(room ? visible.has(room.id) : isRoomAdmin(req.user))) continue;
+    if (!canSeeBoardRoom(req.user, room)) continue;
     if (only !== undefined && room?.id !== only) continue;
     out.push({ ...groupView(group, room?.id), count: counts.get(group.id) || 0 });
   }
@@ -1661,6 +1661,8 @@ async function apiGroupCreate(res, req) {
     const target = await targetRoom(req, rooms, body.roomId);
     if (target.status) return target;
     if (!target.room) return { status: 400, error: "no room to file the group in" };
+    // a viewer may read a group but not start one in the room
+    if (!canWriteRoom(roomRole(target.room, req.user))) return { status: 403, error: VIEWER_NOTICE };
     // a name is only taken inside its own room: two teams may both have a "งาน"
     if (groups.some((group) => roomOfGroup(rooms, group)?.id === target.room.id && sameGroupName(group.name, input.name))) {
       return { conflict: true };
@@ -1690,6 +1692,7 @@ async function apiGroupCreate(res, req) {
 async function apiGroupPatch(res, req, id) {
   const access = await enterGroup(req, res, id);
   if (!access) return;
+  if (!refuseWrite(res, req, access)) return;
   let body;
   try {
     body = JSON.parse(await readBody(req));
@@ -1802,6 +1805,17 @@ async function enterTagRoom(req, res, roomId) {
   return room;
 }
 
+/** A room's tag list is edited by everybody in it except a viewer. */
+async function enterTagRoomWrite(req, res, roomId) {
+  const room = await enterTagRoom(req, res, roomId);
+  if (!room) return null;
+  if (!canWriteRoom(roomRole(room, req.user))) {
+    fail(res, 403, VIEWER_NOTICE);
+    return null;
+  }
+  return room;
+}
+
 /** The store's errors carry the reason; map the ones that are not a 400. */
 function tagFailure(res, error) {
   const message = error instanceof Error ? error.message : String(error);
@@ -1842,7 +1856,7 @@ async function apiRoomTags(res, req, roomId) {
 }
 
 async function apiTagCreate(res, req, roomId) {
-  const room = await enterTagRoom(req, res, roomId);
+  const room = await enterTagRoomWrite(req, res, roomId);
   if (!room) return;
   const body = await readJsonBody(req, res);
   if (!body) return;
@@ -1857,7 +1871,7 @@ async function apiTagCreate(res, req, roomId) {
 }
 
 async function apiTagPatch(res, req, roomId, tagId) {
-  const room = await enterTagRoom(req, res, roomId);
+  const room = await enterTagRoomWrite(req, res, roomId);
   if (!room) return;
   const body = await readJsonBody(req, res);
   if (!body) return;
@@ -1896,6 +1910,7 @@ async function apiBoardTags(res, req, id) {
 async function apiBoardTagAdd(res, req, id) {
   const access = await enterBoard(req, res, id);
   if (!access) return;
+  if (!refuseWrite(res, req, access)) return;
   const body = await readJsonBody(req, res);
   if (!body) return;
   if (typeof body.tagId !== "string" || !body.tagId.trim()) {
@@ -1912,6 +1927,7 @@ async function apiBoardTagAdd(res, req, id) {
 async function apiBoardTagRemove(res, req, id, tagId) {
   const access = await enterBoard(req, res, id);
   if (!access) return;
+  if (!refuseWrite(res, req, access)) return;
   // an inherited tag is not on the board: refusing to remove it keeps the
   // group's meaning intact, and the picker already shows it disabled
   const inherited = (await dbStore.getEffectiveTags(id)).find(
@@ -1931,6 +1947,7 @@ async function apiBoardTagRemove(res, req, id, tagId) {
 async function apiBoardTagSwap(res, req, id) {
   const access = await enterBoard(req, res, id);
   if (!access) return;
+  if (!refuseWrite(res, req, access)) return;
   const body = await readJsonBody(req, res);
   if (!body) return;
   const from = typeof body.from === "string" ? body.from.trim() : "";
@@ -1954,6 +1971,7 @@ async function apiGroupTags(res, req, id) {
 async function apiGroupTagAdd(res, req, id) {
   const access = await enterGroup(req, res, id);
   if (!access) return;
+  if (!refuseWrite(res, req, access)) return;
   const body = await readJsonBody(req, res);
   if (!body) return;
   if (typeof body.tagId !== "string" || !body.tagId.trim()) {
@@ -1971,6 +1989,7 @@ async function apiGroupTagAdd(res, req, id) {
 async function apiGroupTagRemove(res, req, id, tagId) {
   const access = await enterGroup(req, res, id);
   if (!access) return;
+  if (!refuseWrite(res, req, access)) return;
   try {
     await dbStore.removeGroupTag(id, tagId);
     const details = await dbStore.groupTagsForGroups([id]);
@@ -1978,6 +1997,36 @@ async function apiGroupTagRemove(res, req, id, tagId) {
   } catch (error) {
     tagFailure(res, error);
   }
+}
+
+/* ---------------------------------------------------------------- people */
+
+/** The shortest query that searches: one letter would list the whole company. */
+const USER_SEARCH_MIN = 2;
+const USER_SEARCH_MAX = 10;
+
+/**
+ * GET /api/users?q= — the people directory behind the room dialog's search.
+ *
+ * Only a signed-in caller may ask: this is the company's names and addresses,
+ * and a stranger who is not even a user has no business enumerating them. The
+ * whole endpoint is absent under AUTH_MODE=none, where there is no user system
+ * to search, and a query shorter than two characters answers an empty list
+ * rather than everybody.
+ */
+async function apiUsersSearch(res, req, url) {
+  if (AUTH_OFF) return fail(res, 404, "user search is not available without a user system");
+  if (!isRealUser(req.user)) return fail(res, 401, "authentication required");
+  const q = String(url.searchParams.get("q") || "").trim();
+  if (q.length < USER_SEARCH_MIN) return json(res, 200, { users: [], q });
+  let users;
+  try {
+    users = await dbStore.searchUsers(q, USER_SEARCH_MAX);
+  } catch (error) {
+    log("user search failed", q, error?.message);
+    return fail(res, 500, "user search failed");
+  }
+  json(res, 200, { users });
 }
 
 /* -------------------------------------------------------------------- rooms */
@@ -2006,7 +2055,7 @@ async function apiGroupTagRemove(res, req, id, tagId) {
 const ROOMS_VERSION = 1;
 const ROOM_COLORS = GROUP_COLORS;
 const ROOM_NAME_MAX = GROUP_NAME_MAX;
-const ROOM_ROLES = ["owner", "member"];
+const ROOM_ROLES = ["owner", "member", "editor", "viewer"];
 const ROOM_ID_RE = /^room_[0-9a-f]{8}$/;
 const ROOM_DEFAULT_NAME = "ทั่วไป";
 const MEMBER_ID_MAX = 200;
@@ -2024,22 +2073,37 @@ const hasRole = (user, role) => Array.isArray(user?.roles) && user.roles.include
 const isRoomAdmin = (user) => isRealUser(user) && hasRole(user, ROOM_ADMIN_ROLE);
 
 /**
- * What the caller is inside one room: "owner", "member" or null when the room
- * is none of their business. In AUTH_MODE=none nothing is enforced, so such a
- * caller is answered "owner" and every room call succeeds as before. With a
- * user system on, a request that carries no identity is a stranger who owns
- * nothing: the `everyone` room is open to it as a member, exactly like it is
- * open to any signed-in person who is not on the member list.
+ * Memberships are stored and served with two roles, editor and viewer, but the
+ * API also accepts the older word "member" for an editor: a client written
+ * before viewers existed keeps working, and the first time such a row is
+ * rewritten it comes back as "editor".
+ */
+const memberRole = (role) => (role === "member" ? "editor" : role);
+const memberRoleKnown = (role) => typeof role === "string" && ROOM_ROLES.includes(role);
+
+/**
+ * What the caller is inside one room: "owner", "editor", "viewer" or null when
+ * the room is none of their business. In AUTH_MODE=none nothing is enforced, so
+ * such a caller is answered "owner" and every room call succeeds as before.
+ * With a user system on, a request that carries no identity is a stranger who
+ * owns nothing: the `everyone` room is open to it as an editor.
+ *
+ * A viewer may read everything in the room and write nothing. That is enforced
+ * here rather than in each handler, so a new route that only asks `enterRoom`
+ * cannot forget it.
  */
 function roomRole(room, user) {
   if (!room) return null;
   if (AUTH_OFF) return "owner";
-  if (!isRealUser(user)) return room.everyone ? "member" : null;
+  if (!isRealUser(user)) return room.everyone ? "editor" : null;
   const member = room.members.find((entry) => entry.userId === user.id);
-  if (member) return member.role;
+  if (member) return memberRole(member.role) || "editor";
   if (isRoomAdmin(user)) return "owner";
-  return room.everyone ? "member" : null;
+  return room.everyone ? "editor" : null;
 }
+
+/** Roles that may change something in the room: everything but a viewer. */
+const canWriteRoom = (role) => role === "owner" || role === "editor";
 
 const canSeeRoom = (room, user) => roomRole(room, user) !== null;
 
@@ -2120,7 +2184,10 @@ function memberRecord(raw) {
   if (typeof raw.userId !== "string") return null;
   const userId = [...raw.userId.trim()].slice(0, MEMBER_ID_MAX).join("");
   if (!userId) return null;
-  const record = { userId, role: ROOM_ROLES.includes(raw.role) ? raw.role : "member" };
+  // "member" is the pre-viewer word for an editor; everything unknown falls
+  // back to the narrowest role that can still work, never to owner
+  const role = memberRoleKnown(raw.role) ? memberRole(raw.role) : "editor";
+  const record = { userId, role };
   const addedBy = actorRecord(raw.addedBy);
   if (addedBy) record.addedBy = addedBy;
   record.addedAt = typeof raw.addedAt === "string" && raw.addedAt ? raw.addedAt : new Date().toISOString();
@@ -2276,6 +2343,23 @@ async function canSeeBoard(user, id) {
   if (!(await boardExists(id))) return true; // nothing to protect; the route answers as before
   const { rooms } = await readRoomStore();
   return canSeeBoardRoom(user, roomOfMeta(rooms, await readMeta(id)));
+}
+
+const VIEWER_NOTICE = "viewers can read this room but not change it";
+
+/**
+ * The write half of the gate: may this caller change the thing the gate just
+ * let them read? A viewer gets a flat 403 (they already know the board exists,
+ * so nothing leaks), and so does an identity-less caller of an `everyone` room —
+ * "everybody may read" is not "everybody may write".
+ *
+ * `access` is what enterBoard/enterGroup returned, so a route reads one room
+ * once and never works the role out twice.
+ */
+function refuseWrite(res, req, access) {
+  if (canWriteRoom(roomRole(access?.room, req.user))) return true;
+  fail(res, 403, VIEWER_NOTICE);
+  return false;
 }
 
 
@@ -2515,6 +2599,9 @@ async function renderCatalogue(req, res, { manifest = false } = {}) {
   const roomGroups = (await readGroupStore()).groups.filter(
     (group) => roomOfGroup(rooms, group)?.id === room.id,
   );
+  // one role read for the whole page: the client hides what this forbids, and
+  // the server refuses it again if the page is out of date
+  const role = roomRole(room, req.user);
   const catalogue = {
     rooms: visible.map((entry) =>
       roomView(entry, { role: roomRole(entry, req.user), boardCount: counts.get(entry.id) || 0 }),
@@ -2522,11 +2609,16 @@ async function renderCatalogue(req, res, { manifest = false } = {}) {
     roomId: room.id,
     tags: await dbStore.listTags(room.id),
     groupNames: Object.fromEntries(roomGroups.map((group) => [group.id, group.name])),
-    canEditTags: roomRole(room, req.user) !== null,
+    // a viewer reads the page: no tag editing, no room management, no card menu
+    canEditTags: canWriteRoom(role),
+    canWrite: canWriteRoom(role),
+    role,
+    // searching people needs a user system and a server that has one to search
+    canSearchUsers: !AUTH_OFF,
     // the "no user system" wording and the room-management controls belong to
     // AUTH_MODE=none, not to every caller without an identity
     noneMode: AUTH_OFF,
-    canManage: roomRole(room, req.user) === "owner",
+    canManage: role === "owner",
     me: isRealUser(req.user) ? { id: req.user.id, name: req.user.name || req.user.id } : null,
     // the header's sign-in/sign-out control, and the client's 401 bounce; only
     // oidc mode has either, and a signed-out visitor only sees a link when the
@@ -2631,7 +2723,6 @@ async function enterRoom(req, res, id, { write = false } = {}) {
   }
   return { room, role, store };
 }
-
 async function apiRoomsList(res, req) {
   const { rooms } = await readRoomStore();
   const counts = await roomBoardCounts(rooms);
@@ -2764,8 +2855,10 @@ async function apiRoomMemberAdd(res, req, id) {
   if (typeof body.userId !== "string") return fail(res, 400, 'expected "userId" to be a string');
   const userId = [...body.userId.trim()].slice(0, MEMBER_ID_MAX).join("");
   if (!userId) return fail(res, 400, "userId is required");
-  const role = body.role === undefined || body.role === null ? "member" : body.role;
-  if (!ROOM_ROLES.includes(role)) return fail(res, 400, `role must be one of ${ROOM_ROLES.join(", ")}`);
+  // "member" is the pre-viewer word for an editor and stays accepted
+  const wanted = body.role === undefined || body.role === null ? "editor" : body.role;
+  if (!memberRoleKnown(wanted)) return fail(res, 400, `role must be one of ${ROOM_ROLES.join(", ")}`);
+  const role = memberRole(wanted);
 
   const actor = isRealUser(req.user) ? actorRecord(req.user) : null;
   const outcome = await withRoomsLock(async () => {
@@ -2799,7 +2892,8 @@ async function apiRoomMemberPatch(res, req, id, userId) {
   if (!access) return;
   const body = await readJsonObject(req, res);
   if (!body) return;
-  if (!ROOM_ROLES.includes(body.role)) return fail(res, 400, `role must be one of ${ROOM_ROLES.join(", ")}`);
+  if (!memberRoleKnown(body.role)) return fail(res, 400, `role must be one of ${ROOM_ROLES.join(", ")}`);
+  const wanted = memberRole(body.role);
 
   const actor = isRealUser(req.user) ? actorRecord(req.user) : null;
   const outcome = await withRoomsLock(async () => {
@@ -2808,8 +2902,9 @@ async function apiRoomMemberPatch(res, req, id, userId) {
     if (!room) return { missing: true };
     const member = room.members.find((entry) => entry.userId === userId);
     if (!member) return { absent: true };
-    if (body.role === "member" && lastOwner(room.members, userId)) return { orphan: true };
-    member.role = body.role;
+    // a demotion is any role that is not owner; the room must keep one
+    if (wanted !== "owner" && lastOwner(room.members, userId)) return { orphan: true };
+    member.role = wanted;
     room.updatedAt = new Date().toISOString();
     if (actor) room.updatedBy = actor;
     await writeRoomStore(rooms);
@@ -2819,7 +2914,7 @@ async function apiRoomMemberPatch(res, req, id, userId) {
   if (outcome.missing) return fail(res, 404, `room not found: ${id}`);
   if (outcome.absent) return fail(res, 404, `${userId} is not a member of this room`);
   if (outcome.orphan) return fail(res, 409, "a room needs at least one owner");
-  log("room member updated", id, userId, body.role);
+  log("room member updated", id, userId, wanted);
   json(res, 200, { member: memberView(outcome.member) });
 }
 
@@ -3198,9 +3293,8 @@ async function apiList(res, req) {
     const room = rooms.find((entry) => entry.id === only) || null;
     if (!canSeeRoom(room, req.user)) return fail(res, 404, `room not found: ${only}`);
   }
-  // no user system: every board, exactly as before rooms existed. With one on,
-  // a request that carries no identity sees the `everyone` rooms and nothing else.
-  const visible = AUTH_OFF ? null : new Set(visibleRooms(rooms, req.user).map((room) => room.id));
+  // groups (or boards) follow the same rule as a single request: no user
+  // system sees everything, an identity-less caller sees the `everyone` rooms.
   for (const [id, path] of await listBoards()) {
     try {
       let info = await stat(path);
@@ -3208,7 +3302,7 @@ async function apiList(res, req) {
       const type = boardTypeOf(meta);
       const room = roomOfMeta(rooms, meta);
       // a board of somebody else's room is not in this list, not even as a row
-      if (visible && !(room ? visible.has(room.id) : isRoomAdmin(req.user))) continue;
+      if (!canSeeBoardRoom(req.user, room)) continue;
       if (only !== undefined && room?.id !== only) continue;
       const groupId = groupIdOf(meta, live);
       // drawDB keeps its document next to the placeholder scene; its size and
@@ -3274,6 +3368,9 @@ async function apiCreate(res, req) {
   const target = await targetRoom(req, rooms, roomWanted);
   if (target.status) return fail(res, target.status, target.error);
   if (!target.room && !AUTH_OFF) return fail(res, 400, 'expected "roomId" of a room you are in');
+  // targetRoom() has already answered "not a member"; a viewer is a member who
+  // may read, and a new board is a write
+  if (target.room && !canWriteRoom(roomRole(target.room, req.user))) return fail(res, 403, VIEWER_NOTICE);
   const id = await uniqueId(wanted || `board-${new Date().toISOString().slice(0, 16).replace(/[:T-]/g, "")}`);
   const scene = emptyScene();
   clearDeleted(id);
@@ -3300,13 +3397,15 @@ async function apiCreate(res, req) {
  * A drawDB endpoint is still a board endpoint: the room check runs first, and a
  * board created before drawDB existed answers 400, not a half-written diagram.
  */
-async function drawdbBoard(req, res, id) {
+async function drawdbBoard(req, res, id, { write = false } = {}) {
   const access = await enterBoard(req, res, id);
   if (!access) return null;
   if (boardTypeOf(access.meta) !== BOARD_TYPE_DRAWDB) {
     fail(res, 400, "board is not a drawDB board");
     return null;
   }
+  // the document, its preview and its history are all written through here
+  if (write && !refuseWrite(res, req, access)) return null;
   return access;
 }
 
@@ -3321,7 +3420,7 @@ async function apiDrawdbGet(res, req, id) {
 }
 
 async function apiDrawdbPut(res, req, id) {
-  if (!(await drawdbBoard(req, res, id))) return;
+  if (!(await drawdbBoard(req, res, id, { write: true }))) return;
   const body = await readJsonObject(req, res);
   if (!body) return;
   if (!Number.isInteger(body.version) || body.version < 0) {
@@ -3339,7 +3438,7 @@ async function apiDrawdbPut(res, req, id) {
 }
 
 async function apiDrawdbPreviewPut(res, req, id) {
-  if (!(await drawdbBoard(req, res, id))) return;
+  if (!(await drawdbBoard(req, res, id, { write: true }))) return;
   let buffer;
   try {
     buffer = await readBufferBody(req, 6 * 1024 * 1024);
@@ -3371,7 +3470,7 @@ async function apiDrawdbHistory(res, req, id) {
 }
 
 async function apiDrawdbRestore(res, req, id) {
-  if (!(await drawdbBoard(req, res, id))) return;
+  if (!(await drawdbBoard(req, res, id, { write: true }))) return;
   const body = await readJsonObject(req, res);
   if (!body) return;
   if (typeof body.name !== "string" || !body.name) {
@@ -3470,9 +3569,10 @@ async function acceptScene(id, incoming) {
 
 async function apiPut(res, req, id) {
   // the gate runs before the body is read: a stranger's multi-megabyte scene
-  // must not even be parsed
+  // must not even be parsed, and a viewer's must not either
   const access = await enterBoard(req, res, id);
   if (!access) return;
+  if (!refuseWrite(res, req, access)) return;
   const raw = await readBody(req);
   let scene;
   try {
@@ -3538,9 +3638,11 @@ async function apiPut(res, req, id) {
 async function apiDelete(res, req, id) {
   const access = await enterBoard(req, res, id);
   if (!access) return;
-  // a member works in the room; only an owner may take a board out of it.
+  // an editor works in the room; only an owner may take a board out of it (and
+  // a viewer cannot write at all, so it never gets this far).
   // A board with no room (access.room === null) keeps the old rule: whoever
   // the gate let through.
+  if (!refuseWrite(res, req, access)) return;
   if (access.room && roomRole(access.room, req.user) !== "owner") {
     return fail(res, 403, "only a room owner can delete a board");
   }
@@ -3651,6 +3753,7 @@ async function apiHistoryFile(res, req, id, tier, name) {
 async function apiHistoryRestore(res, req, id) {
   const access = await enterBoard(req, res, id);
   if (!access) return;
+  if (!refuseWrite(res, req, access)) return;
   const actor = actorOfRequest(req);
   const raw = await readBody(req);
   let payload;
@@ -3859,7 +3962,7 @@ async function flushQueuedPersist(id) {
 
 const live = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY });
 
-live.on("connection", (ws, request, id) => {
+live.on("connection", async (ws, request, id) => {
   if (!rooms.has(id)) roomOf(id);
   const room = roomOf(id);
   const params = new URL(request.url, "http://x").searchParams;
@@ -3873,6 +3976,21 @@ live.on("connection", (ws, request, id) => {
   ws.peerName =
     String(isAnonymous(ws.user) ? claimed : ws.user.name || "").slice(0, 40) || "ไม่ระบุชื่อ";
   ws.actor = actorOf(ws.user, claimed);
+  // The role this socket was accepted with. A viewer's socket still receives
+  // every frame — reading is the whole point of the role — but anything it
+  // pushes that would change the board is refused below. The store read is
+  // awaited before anything is sent, so a tab is never told to be read-only
+  // by a frame that arrives after its first welcome.
+  let role = null;
+  try {
+    role = roomRole(roomOfMeta((await readRoomStore()).rooms, await readMeta(id)), ws.user);
+  } catch (error) {
+    log("socket role lookup failed", id, error?.message);
+    // no role means no write: a database hiccup must never grant one
+    role = "viewer";
+  }
+  ws.role = role;
+  ws.canWrite = canWriteRoom(role);
 
   // the same tab reconnecting (reload, network blip) takes its old slot back:
   // dropping the previous socket keeps one person at one place in the room
@@ -3908,6 +4026,9 @@ live.on("connection", (ws, request, id) => {
     // it back so a frame from before a history restore can be recognised
     epoch: boardEpochOf(id),
     you: { id: ws.peerId, name: ws.peerName, color: ws.peerColor },
+    // the editor opens read-only off this, and the pill says why
+    canWrite: ws.canWrite,
+    role: ws.role,
   });
   announce(id);
 
@@ -3930,6 +4051,13 @@ live.on("connection", (ws, request, id) => {
       // while this one was in flight is not mistaken for saved.
       const saveId = Number.isSafeInteger(message.saveId) ? message.saveId : undefined;
       const ack = (ok) => send({ type: ok ? "saved" : "save-failed", saveId, at: Date.now() });
+      if (!ws.canWrite) {
+        // a viewer's frame is answered, never merged: the "save-failed" ack
+        // keeps the sending tab's book honest if one ever did send
+        send({ type: "read-only", board: id, reason: VIEWER_NOTICE });
+        ack(false);
+        return;
+      }
       const sentEpoch = Number(message.epoch);
       const atEpoch = Number.isSafeInteger(sentEpoch) && sentEpoch >= 0 ? sentEpoch : 0;
       let result;
@@ -4140,6 +4268,12 @@ async function handleRequest(req, res) {
     if (path === "/api/boards") {
       if (method === "GET") return await apiList(res, req);
       if (method === "POST") return await apiCreate(res, req);
+      return fail(res, 405, "method not allowed");
+    }
+
+    // the people directory the room dialog searches (not in AUTH_MODE=none)
+    if (path === "/api/users") {
+      if (method === "GET") return await apiUsersSearch(res, req, url);
       return fail(res, 405, "method not allowed");
     }
 

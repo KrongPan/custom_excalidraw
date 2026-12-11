@@ -16,11 +16,17 @@ datasource db {
 
 /// A person the app has actually seen through identity. Members can be listed
 /// before they ever sign in, so memberships store the id as a plain string.
+/// This table is also the people directory that the room dialog searches, which
+/// is why name and email sit next to the id.
 model User {
   id         String   @id
   name       String?
+  email      String?
   firstSeenAt DateTime @default(now())
   lastSeenAt DateTime @default(now())
+
+  @@index([name])
+  @@index([email])
 }
 
 model Room {

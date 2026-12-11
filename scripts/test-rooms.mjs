@@ -355,7 +355,8 @@ try {
     const added = await api(base, `/api/rooms/${designRoom}/members`, json("POST", { userId: "u-alice" }, ADMIN));
     assert.equal(added.status, 201);
     assert.equal(added.body.member.userId, "u-alice");
-    assert.equal(added.body.member.role, "member");
+    // no role named: an editor is what an unnamed invite has always been
+    assert.equal(added.body.member.role, "editor");
     assert.equal(added.body.member.addedBy.id, "u-admin");
     // once inside, a plain member still cannot manage the room's people
     assert.equal((await api(base, `/api/rooms/${designRoom}/members`, json("POST", { userId: "u-bob" }, ALICE))).status, 403);
@@ -365,8 +366,8 @@ try {
     assert.equal((await api(base, `/api/rooms/${designRoom}/members`, json("POST", { userId: "u-bob" }, ADMIN))).status, 201);
     assert.deepEqual((await members(base, designRoom, ADMIN)).map((m) => [m.userId, m.role]), [
       ["u-admin", "owner"],
-      ["u-alice", "member"],
-      ["u-bob", "member"],
+      ["u-alice", "editor"],
+      ["u-bob", "editor"],
     ]);
   });
 
@@ -381,8 +382,8 @@ try {
 
     // the everyone room keeps the library it always had …
     assert.deepEqual((await roomsOf(base, ALICE)).map((room) => [room.id, room.role]), [
-      [defaultRoom, "member"],
-      [designRoom, "member"],
+      [defaultRoom, "editor"],
+      [designRoom, "editor"],
     ]);
     assert.deepEqual((await boardIds(base, ALICE)).sort(), ["board-a", "board-b"]);
     // … and a room nobody was invited to is nowhere in her answers
@@ -534,7 +535,7 @@ try {
     // promote alice, then the admin may step back
     assert.equal((await api(base, `/api/rooms/${designRoom}/members/u-alice`, json("PATCH", { role: "owner" }, ADMIN))).status, 200);
     assert.equal((await api(base, `/api/rooms/${designRoom}/members/u-admin`, json("PATCH", { role: "member" }, ADMIN))).status, 200);
-    assert.equal((await members(base, designRoom, ALICE)).find((m) => m.userId === "u-admin").role, "member");
+    assert.equal((await members(base, designRoom, ALICE)).find((m) => m.userId === "u-admin").role, "editor");
     // alice, now an owner, can rename; a member can leave on their own
     assert.equal((await api(base, `/api/rooms/${designRoom}`, json("PATCH", { name: "ทีมดีไซน์" }, ALICE))).status, 200);
     assert.equal((await api(base, `/api/rooms/${designRoom}/members/u-bob`, { method: "DELETE", headers: BOB })).status, 200);
