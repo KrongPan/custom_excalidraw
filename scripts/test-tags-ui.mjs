@@ -706,6 +706,9 @@ async function main() {
     await cdp.waitFor(`__t.cardIn('.board-section[data-group="${G1}"]', "${slugOf.alpha}").querySelectorAll('.tag-chips .tag-chip').length >= 3`, {
       label: "own tag added",
     });
+    await cdp.waitFor(`!document.querySelector('#tag-popover')?.hasAttribute('aria-busy')`, {
+      label: "tag picker settled after add",
+    });
     check(
       "picker: checking a tag adds it to the board",
       wrote("POST", `/api/boards/${slugOf.alpha}/tags`) &&

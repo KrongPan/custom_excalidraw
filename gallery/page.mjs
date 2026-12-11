@@ -351,7 +351,7 @@ ${roomRows}
       // data-elements is what the packer ranks a section's tiles by, so the big
       // tile goes to the busiest board in that section rather than to a board
       // that happens to clear a fixed threshold.
-      return `      <article class="card" data-testid="board-card" data-slug="${escapeHtml(entry.slug)}" data-type="${type}" data-weight="${escapeHtml(
+      return `      <article class="card" data-testid="board-card" data-slug="${escapeHtml(entry.slug)}" data-can-delete="${mayDeleteBoards ? "1" : ""}" data-type="${type}" data-weight="${escapeHtml(
         entry.weight || "small",
       )}" data-elements="${escapeHtml(String(entry.elements ?? 0))}" data-updated="${escapeHtml(
         String(Date.parse(entry.updated) || Number(entry.updated) || 0),
@@ -4002,7 +4002,7 @@ ${roomModals}
       return;
     }
     const currentGroup = groupById(groupOf(slug));
-    if (groups.length) {
+    if (canEditTagsHere() && groups.length) {
       cardMenu.appendChild(
         cardMenuRow({
           action: "open-group",
@@ -4012,7 +4012,7 @@ ${roomModals}
         }),
       );
     }
-    if (rooms.length > 1) {
+    if (canEditTagsHere() && rooms.length > 1) {
       cardMenu.appendChild(
         cardMenuRow({
           action: "open-room",
@@ -4023,7 +4023,7 @@ ${roomModals}
       );
     }
     const columns = currentView() === "kanban" ? kanbanColumnOptions(state.section) : [];
-    if (columns.some((option) => option.value !== option.current)) {
+    if (canEditTagsHere() && columns.some((option) => option.value !== option.current)) {
       cardMenu.appendChild(
         cardMenuRow({
           action: "open-kanban",
@@ -4393,6 +4393,7 @@ ${roomModals}
     }
     renderTagViews();
     tagBusy = true;
+    menu.setAttribute("aria-busy", "true");
     box.disabled = true;
     const request = on
       ? apiJson("POST", tagUrl(scope), { tagId: tag.id })
@@ -4419,6 +4420,7 @@ ${roomModals}
       })
       .finally(() => {
         tagBusy = false;
+        menu.removeAttribute("aria-busy");
       });
   }
 

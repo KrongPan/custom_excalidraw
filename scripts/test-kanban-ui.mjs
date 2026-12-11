@@ -906,6 +906,9 @@ async function main() {
     await cdp.waitFor(`document.querySelector('.board-section[data-group="__notag__"] .card[data-slug="${slugOf.beta}"]') !== null`, {
       label: "beta filed under no tag",
     });
+    await cdp.waitFor(`/เอา tag/.test(document.getElementById("toast").textContent)`, {
+      label: "beta tag removal settled",
+    });
     check(
       "drop into ไม่มี tag: removes the source tag",
       wrote("DELETE", `/api/boards/${slugOf.beta}/tags/${T.todo}`) &&
