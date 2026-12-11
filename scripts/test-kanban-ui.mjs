@@ -751,6 +751,8 @@ async function main() {
         label: getComputedStyle(document.querySelector(".room-act-label")).display,
         stored: localStorage.getItem("boards-sidebar"),
         tooltip: document.querySelector(".room-row").getAttribute("title"),
+        collapseLabel: (() => { const el = document.getElementById("side-collapse"); return { label: el.getAttribute("aria-label"), title: el.getAttribute("title"), expanded: el.getAttribute("aria-expanded") }; })(),
+        actions: [...document.querySelectorAll(".room-act")].map((el) => ({ title: el.getAttribute("title"), label: el.querySelector(".room-act-label") && getComputedStyle(el.querySelector(".room-act-label")).display })),
         initials: [...document.querySelectorAll(".room-initial")].map((el) => { const r = el.getBoundingClientRect(); return { text: el.textContent, display: getComputedStyle(el).display, left: Math.round(r.left), right: Math.round(r.right) }; }),
         brandImg: getComputedStyle(document.querySelector(".side-brand img")).display,
         brand: (() => { const r = document.querySelector(".side-brand").getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width) }; })(),
@@ -767,8 +769,11 @@ async function main() {
     check(
       "sidebar: the collapsed choice is remembered",
       sidebarCollapsed.stored === "collapsed" && Boolean(sidebarCollapsed.tooltip) &&
+        sidebarCollapsed.collapseLabel.label === "ขยายแถบห้อง" && sidebarCollapsed.collapseLabel.title === "ขยายแถบห้อง" &&
+        sidebarCollapsed.collapseLabel.expanded === "false" &&
+        sidebarCollapsed.actions.length === 2 && sidebarCollapsed.actions.every((el) => el.title && el.label === "none") &&
         sidebarCollapsed.initials.length > 0 && sidebarCollapsed.initials.every((el) => el.display !== "none" && el.text),
-      JSON.stringify({ stored: sidebarCollapsed.stored, tooltip: sidebarCollapsed.tooltip }),
+      JSON.stringify({ stored: sidebarCollapsed.stored, tooltip: sidebarCollapsed.tooltip, collapse: sidebarCollapsed.collapseLabel, actions: sidebarCollapsed.actions }),
     );
     await cdp.quiet();
     await cdp.screenshot(path.join(OUT, "07-sidebar-collapsed.png"));
@@ -1062,6 +1067,9 @@ async function main() {
     await cdp.screenshot(path.join(OUT, "09-sidebar-dark-collapsed.png"));
     await cdp.evaluate(`document.getElementById("side-collapse").click()`);
     await cdp.waitFor(`document.documentElement.dataset.side !== "collapsed"`, { label: "dark sidebar expanded" });
+    await sleep(240);
+    await cdp.quiet();
+    await cdp.screenshot(path.join(OUT, "10-sidebar-dark-expanded.png"));
     await cdp.click("#theme-toggle");
     await cdp.waitFor(`document.documentElement.dataset.theme === "light"`, { label: "light theme" });
 

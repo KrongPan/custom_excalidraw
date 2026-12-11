@@ -95,6 +95,34 @@ test.describe("catalogue and rooms", () => {
     await expect(page.locator(".side")).toHaveCSS("width", "240px");
   });
 
+  test("switches rooms from the collapsed rail and renders when storage is unavailable", async ({ alicePage: page, runtime }) => {
+    await openCatalog(page, { room: runtime.room.id });
+    await page.locator("#side-collapse").click();
+    await expect(page.locator("html")).toHaveAttribute("data-side", "collapsed");
+    await page.locator(`a.room-row[data-room="${runtime.studio.id}"]`).click();
+    await expect(page).toHaveURL(new RegExp(`room=${runtime.studio.id}`));
+    await expect(page.getByTestId("room-title")).toHaveText(runtime.studio.name);
+    await expect(page.locator("html")).toHaveAttribute("data-side", "collapsed");
+    await expect(page.locator(".side")).toHaveCSS("width", "56px");
+
+    await page.addInitScript(() => {
+      Object.defineProperty(Storage.prototype, "getItem", {
+        configurable: true,
+        value() { throw new DOMException("storage unavailable", "SecurityError"); },
+      });
+      Object.defineProperty(Storage.prototype, "setItem", {
+        configurable: true,
+        value() { throw new DOMException("storage unavailable", "SecurityError"); },
+      });
+    });
+    await page.reload();
+    await expect(page.getByTestId("room-title")).toHaveText(runtime.studio.name);
+    await expect(page.locator("html")).not.toHaveAttribute("data-side", "collapsed");
+    await expect(page.locator(".side")).toHaveCSS("width", "240px");
+    await expect(page.locator("#side-collapse")).toBeVisible();
+    await expect(page.locator("#boards")).toBeVisible();
+  });
+
   test("remembers the last room on a plain reload and applies per-board themes", async ({ alicePage: page, runtime }) => {
     await openCatalog(page, { room: runtime.studio.id });
     await expect(page.getByTestId("room-title")).toHaveText(runtime.studio.name);
