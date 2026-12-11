@@ -10,9 +10,9 @@ const esc = (value) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
   );
 
-export function renderDrawdbShell({ id, title, updatedAt = null }) {
+export function renderDrawdbShell({ id, title, updatedAt = null, readOnly = false }) {
   const safeTitle = esc(title || id);
-  const config = JSON.stringify({ id, title: title || id, updatedAt }).replace(/</g, "\\u003c");
+  const config = JSON.stringify({ id, title: title || id, updatedAt, readOnly }).replace(/</g, "\\u003c");
 
   return `<!doctype html>
 <html lang="th">
@@ -111,6 +111,24 @@ button, a { font: inherit; }
   font-size: 13px;
 }
 .alert[hidden] { display: none; }
+.readonly-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+}
+.readonly-bar[hidden] { display: none; }
+.readonly-bar .dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--brand);
+}
 .alert button { margin-left: auto; }
 .frame-wrap { position: relative; flex: 1; min-height: 0; background: var(--surface); }
 iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--surface); }
@@ -169,7 +187,12 @@ iframe { display: block; width: 100%; height: 100%; border: 0; background: var(-
 </style>
 </head>
 <body>
-<span class="sr-only" id="state" data-state="idle" role="status" aria-live="polite">พร้อมแก้ไข</span>
+<span class="sr-only" id="state" data-state="idle" role="status" aria-live="polite">${readOnly ? "ดูอย่างเดียว" : "พร้อมแก้ไข"}</span>
+
+<div class="readonly-bar" id="readonly" ${readOnly ? "" : "hidden"}>
+  <span class="dot" aria-hidden="true"></span>
+  <span>ดูอย่างเดียว</span>
+</div>
 
 <div class="alert" id="conflict" hidden>
   <span id="conflict-text">แผนภาพถูกแก้ไขจากแท็บอื่น</span>

@@ -151,7 +151,13 @@ export function renderPage(entries, generatedAt, catalogue = null) {
       name: String(room.name || room.id),
       color: ROOM_COLORS.includes(room.color) ? room.color : "slate",
       everyone: room.everyone === true,
-      role: room.role === "owner" || room.role === "member" ? room.role : null,
+      role: room.role === "owner"
+        ? "owner"
+        : room.role === "member" || room.role === "editor"
+          ? "editor"
+          : room.role === "viewer"
+            ? "viewer"
+            : null,
       boardCount: Number(room.boardCount) || 0,
     }));
   const activeRoom =
@@ -215,6 +221,9 @@ export function renderPage(entries, generatedAt, catalogue = null) {
   // a member's card never offers the button. No rooms at all is the pre-rooms
   // deployment, where there is no role to ask.
   const mayDeleteBoards = !showRooms || canManageRoom;
+  // a viewer reads the room: no new board, no rename, no move, no group or tag
+  // editing. The server refuses these too, so this only keeps the page honest.
+  const canWriteHere = !showRooms || Boolean(catalogue && catalogue.canWrite);
   // Making a room is open to anyone the server lets in (the API has no role
   // gate); a signed-out visitor in oidc mode would only get a 401, so no button.
   const canCreateRoom = showRooms && (!authMode || Boolean(me));
@@ -272,14 +281,18 @@ ${roomRows}
       <h3>สมาชิก <span id="room-member-count" class="room-member-count"></span></h3>
       <ul id="room-member-list" class="room-member-list"></ul>
       <div class="room-add" id="room-add">
-        <input id="room-add-id" type="text" autocomplete="off" spellcheck="false" placeholder="user id หรืออีเมล" aria-label="user id หรืออีเมลของสมาชิกใหม่">
+        <div class="person-search">
+          <input id="room-add-id" type="text" autocomplete="off" spellcheck="false" placeholder="ค้นหาชื่อหรืออีเมล" aria-label="ค้นหาชื่อหรืออีเมลของสมาชิกใหม่" role="combobox" aria-expanded="false" aria-controls="room-add-results" aria-autocomplete="list">
+          <div class="person-menu" id="room-add-results" role="listbox" aria-label="ผลการค้นหาบุคคล" hidden></div>
+        </div>
         <select id="room-add-role" aria-label="บทบาทของสมาชิกใหม่">
-          <option value="member">สมาชิก</option>
+          <option value="editor">แก้ไขได้</option>
           <option value="owner">เจ้าของ</option>
+          <option value="viewer">ดูอย่างเดียว</option>
         </select>
-        <button class="ghost" type="button" id="room-add-btn">เพิ่ม</button>
+        <button class="ghost" type="button" id="room-add-btn" disabled>เพิ่ม</button>
       </div>
-      <p class="room-member-hint">พิมพ์ id ผู้ใช้จากระบบยืนยันตัวตน — อีเมลจะใช้ได้เมื่อตรงกับ id ที่ระบบภายในเก็บไว้</p>
+      <p class="room-member-hint">พิมพ์อย่างน้อย 2 ตัวอักษรเพื่อค้นหาชื่อหรืออีเมล แล้วเลือกคนและบทบาทก่อนกดเพิ่ม</p>
     </section>
     <p class="modal-note" id="room-note" hidden></p>
     <p class="modal-note" id="room-members-note" hidden></p>
@@ -375,7 +388,7 @@ ${roomRows}
               )}"><span class="lbl">ไม่มีกลุ่ม</span><span class="chev">${ICON_CHEVRON}</span></button>
               <div class="group-menu" hidden></div>
             </div>
-            <div class="room-pick"${showRooms && roomList.length > 1 ? "" : " hidden"}>
+            <div class="room-pick"${showRooms && roomList.length > 1 && canWriteHere ? "" : " hidden"}>
               <button type="button" class="card-room" data-slug="${escapeHtml(
                 entry.slug,
               )}" aria-haspopup="true" aria-expanded="false" aria-label="ย้าย ${escapeHtml(
@@ -387,9 +400,9 @@ ${roomRows}
           <div class="actions">
             <a class="primary" href="${href}">เปิด</a>
             <span class="grow"></span>
-            <button class="iconbtn rename" type="button" data-id="${escapeHtml(
+            ${canWriteHere ? `<button class="iconbtn rename" type="button" data-id="${escapeHtml(
               entry.slug,
-            )}" aria-label="แก้ชื่อ ${escapeHtml(entry.title)}" title="แก้ชื่อกระดาน">${ICON_PENCIL}<span>แก้ชื่อ</span></button>
+            )}" aria-label="แก้ชื่อ ${escapeHtml(entry.title)}" title="แก้ชื่อกระดาน">${ICON_PENCIL}<span>แก้ชื่อ</span></button>` : ""}
             <a class="iconbtn" href="${download}" download aria-label="ดาวน์โหลด ${escapeHtml(
               entry.title,
             )}" title="ดาวน์โหลด">${ICON_DOWNLOAD}</a>
@@ -966,11 +979,18 @@ try {
     display: flex; align-items: center; gap: 7px; padding: 4px 7px; border-radius: var(--radius);
     border: 1px solid var(--line); background: var(--surface-2);
   }
+  .room-member-list .mb-person {
+    flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px;
+  }
   .room-member-list .mb-name {
-    flex: 1; min-width: 0; font-size: 12px; color: var(--ink);
+    font-size: 12px; color: var(--ink); font-weight: 550;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .room-member-list .mb-name small { color: var(--muted); font-size: 10.5px; margin-left: 4px; }
+  .room-member-list .mb-name small { color: var(--muted); font-size: 10.5px; margin-left: 4px; font-weight: 400; }
+  .room-member-list .mb-email {
+    font-size: 10.5px; color: var(--muted); line-height: 1.35;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
   .room-member-list select {
     font: inherit; font-size: 11.5px; height: 26px; padding: 0 5px; border-radius: var(--radius);
     color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong);
@@ -983,12 +1003,36 @@ try {
   .room-member-list .mb-empty { border: 1px dashed var(--line-strong); color: var(--muted); font-size: 11.5px; }
   .room-add { display: flex; gap: 6px; align-items: center; }
   .room-add[hidden] { display: none; }
+  .person-search { position: relative; flex: 1; min-width: 0; }
   .room-add input {
-    flex: 1; min-width: 0; height: 28px; padding: 0 8px; font: inherit; font-size: 12.5px;
+    width: 100%; min-width: 0; height: 28px; padding: 0 8px; font: inherit; font-size: 12.5px;
     color: var(--ink); background: var(--surface);
     border: 1px solid var(--line-strong); border-radius: var(--radius); outline: none;
   }
   .room-add input:focus { border-color: var(--accent); box-shadow: var(--ring); }
+  .person-menu {
+    position: absolute; z-index: 4; top: calc(100% + 4px); left: 0; right: 0;
+    display: flex; flex-direction: column; gap: 1px; padding: 4px;
+    max-height: 196px; overflow: auto; overscroll-behavior: contain;
+    border: 1px solid var(--line-strong); border-radius: var(--radius);
+    background: var(--surface); box-shadow: 0 12px 28px rgba(16, 24, 40, .16);
+  }
+  :root[data-theme="dark"] .person-menu { box-shadow: 0 14px 30px rgba(0, 0, 0, .48); }
+  .person-menu[hidden] { display: none; }
+  .person-option {
+    display: flex; flex-direction: column; gap: 1px; width: 100%; padding: 6px 7px;
+    border: 0; border-radius: 6px; background: transparent; color: var(--ink);
+    font: inherit; text-align: left; cursor: pointer;
+  }
+  .person-option:hover, .person-option[data-active="1"] { background: var(--accent-soft); }
+  .person-option:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .person-option .person-name {
+    font-size: 12px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .person-option .person-email {
+    font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .person-empty { margin: 0; padding: 8px 7px; font-size: 11.5px; color: var(--muted); }
   .room-add select {
     font: inherit; font-size: 12px; height: 28px; padding: 0 5px; border-radius: var(--radius);
     color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong);
@@ -1004,6 +1048,8 @@ try {
   .room-card[data-readonly="1"] .room-member-list select { opacity: .85; }
   .room-card[data-readonly="1"] .mb-remove,
   .room-card[data-readonly="1"] .room-add { display: none; }
+  .room-card[data-readonly="1"] #room-add-btn { display: none; }
+  .room-add button:disabled { opacity: .55; cursor: default; }
   @media (max-width: 520px) {
     .room-btn { max-width: 148px; font-size: 11.5px; }
     .room-menu { width: 240px; }
@@ -1011,7 +1057,8 @@ try {
     .room-actions .grow { display: none; }
     .room-actions .ghost, .room-actions .primary, .room-actions .dangerbtn { flex: 1 1 auto; }
     .room-add { flex-wrap: wrap; }
-    .room-add input { flex: 1 1 100%; }
+    .person-search { flex: 1 1 100%; }
+    .person-menu { max-height: 40vh; }
   }
 
   .card {
@@ -1708,7 +1755,7 @@ ${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
         <button type="button" class="view-btn" data-view="bento" role="radio" aria-checked="false" title="เบนโต" tabindex="-1">${ICON_VIEW_BENTO}</button>
       </div>
       <button class="themebtn" type="button" id="theme-toggle" aria-label="สลับเป็นโหมดมืด" title="สลับธีม"><span class="theme-glyph" aria-hidden="true">☾</span></button>
-      <a class="app-link" id="new-board" href="${newBoardHref}">+ กระดานใหม่</a>
+      ${canWriteHere ? `<a class="app-link" id="new-board" href="${newBoardHref}">+ กระดานใหม่</a>` : ""}
 ${authBlock}    </div>
   </div>
   <div id="groupwrap" class="group-wrap">
@@ -1726,7 +1773,7 @@ ${authBlock}    </div>
         </div>
         <div class="bar-row">
           <div id="group-chips" role="group" aria-label="กรองตามกลุ่ม"></div>
-          <button id="group-new" type="button">+ กลุ่มใหม่</button>
+          <button id="group-new" type="button"${canWriteHere ? "" : " hidden"}>+ กลุ่มใหม่</button>
         </div>
         <div class="bar-row" id="tagbar" hidden>
           <span class="bar-label">tag</span>
@@ -1891,6 +1938,9 @@ ${roomModals}
     tags: tagList,
     groupNames,
   })};
+  // A viewer gets a catalogue without the affordances whose only possible
+  // answer is 403. No rooms at all keeps the pre-rooms build behaviour.
+  const canWriteHere = !CATALOGUE.rooms.length || Boolean(CATALOGUE.canWrite);
   const q = document.getElementById("q");
   const boardsEl = document.getElementById("boards");
   const count = document.getElementById("count");
@@ -1910,7 +1960,9 @@ ${roomModals}
   const NO_GROUP_TEXT = "ไม่มีกระดานในกลุ่มนี้ — เลือก “ทั้งหมด” หรือย้ายกระดานเข้ากลุ่มนี้";
   const NO_TAG_TEXT = "ไม่มีกระดานที่ใช้ tag นี้ — เลือก “ทั้งหมด” หรือติด tag ให้กระดานก่อน";
   // the page shows one room, so "empty" is empty here, not empty everywhere
-  const ROOM_EMPTY_TEXT = "ห้องนี้ยังไม่มีกระดาน — กด “+ กระดานใหม่” เพื่อเริ่ม";
+  const ROOM_EMPTY_TEXT = canWriteHere
+    ? "ห้องนี้ยังไม่มีกระดาน — กด “+ กระดานใหม่” เพื่อเริ่ม"
+    : "ห้องนี้ยังไม่มีกระดาน";
   const SERVER_DOWN_TEXT =
     "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — รายการที่เห็นคือชุดที่สร้างไว้ตอน build จึงอาจไม่ใช่ข้อมูลล่าสุด";
   const STALE_LIST_TEXT = "เซิร์ฟเวอร์ไม่ได้ส่งรายการกระดานมา — ยังแสดงชุดที่สร้างไว้แทน";
@@ -2321,7 +2373,7 @@ ${roomModals}
   function canEditTagsHere() {
     if (noneMode || rooms.length === 0) return true;
     const room = roomById(currentRoom);
-    return Boolean(room && (room.role === "owner" || room.role === "member"));
+    return Boolean(room && (room.role === "owner" || room.role === "editor" || room.role === "member"));
   }
 
   function canDeleteTagsHere() {
@@ -2813,6 +2865,7 @@ ${roomModals}
   const roomAddId = document.getElementById("room-add-id");
   const roomAddRole = document.getElementById("room-add-role");
   const roomAddBtn = document.getElementById("room-add-btn");
+  const roomAddResults = document.getElementById("room-add-results");
   let roomEditId = null;
   let roomBusy = false;
   let roomMembers = [];
@@ -2820,13 +2873,26 @@ ${roomModals}
   /* the caller's role inside the room being edited; AUTH_MODE=none answers
      "owner" for every room, so that mode never has to explain permissions */
   let myRoomRole = null;
+  /* the person picked from the search results; adding always needs one, so the
+     button can never post a bare id again */
+  let roomPicked = null;
+  let roomSearchTimer = 0;
+  let roomSearchSeq = 0;
+  let roomResults = [];
+  let roomResultIndex = -1;
 
   function roomIsOwner() {
     return noneMode || myRoomRole === "owner";
   }
 
   function roleName(role) {
-    return role === "owner" ? "เจ้าของ" : "สมาชิก";
+    if (role === "owner") return "เจ้าของ";
+    if (role === "viewer") return "ดูอย่างเดียว";
+    return "แก้ไขได้";
+  }
+
+  function personName(member) {
+    return member && typeof member.name === "string" && member.name ? member.name : member && member.userId ? member.userId : "ไม่ทราบชื่อ";
   }
 
   function pickedRoomColor() {
@@ -2871,22 +2937,32 @@ ${roomModals}
     }
     for (const member of roomMembers) {
       const row = document.createElement("li");
+      const person = document.createElement("span");
+      person.className = "mb-person";
       const name = document.createElement("span");
       name.className = "mb-name";
-      name.textContent = member.userId;
+      name.textContent = personName(member);
       if (member.userId === meId) {
         const meTag = document.createElement("small");
         meTag.textContent = "(คุณ)";
         name.appendChild(meTag);
       }
-      row.appendChild(name);
+      person.appendChild(name);
+      if (member.email) {
+        const email = document.createElement("span");
+        email.className = "mb-email";
+        email.textContent = member.email;
+        person.appendChild(email);
+      }
+      row.appendChild(person);
+      const current = member.role === "member" ? "editor" : member.role;
       const select = document.createElement("select");
-      select.setAttribute("aria-label", "บทบาทของ " + member.userId);
-      for (const role of ["owner", "member"]) {
+      select.setAttribute("aria-label", "บทบาทของ " + personName(member));
+      for (const role of ["owner", "editor", "viewer"]) {
         const option = document.createElement("option");
         option.value = role;
         option.textContent = roleName(role);
-        if (member.role === role) option.selected = true;
+        if (current === role) option.selected = true;
         select.appendChild(option);
       }
       select.disabled = !owner;
@@ -2896,7 +2972,7 @@ ${roomModals}
       remove.type = "button";
       remove.className = "mb-remove";
       remove.textContent = "นำออก";
-      remove.setAttribute("aria-label", "นำ " + member.userId + " ออกจากห้อง");
+      remove.setAttribute("aria-label", "นำ " + personName(member) + " ออกจากห้อง");
       remove.hidden = !owner;
       remove.addEventListener("click", () => removeRoomMember(member.userId));
       row.appendChild(remove);
@@ -2904,6 +2980,7 @@ ${roomModals}
     }
     roomMemberList.replaceChildren(frag);
     roomAddBox.hidden = !owner || noneMode;
+    if (roomAddBox.hidden) resetPersonSearch();
   }
 
   function applyRoomReadonly() {
@@ -2912,7 +2989,9 @@ ${roomModals}
     for (const input of roomColorsBox.querySelectorAll("input")) input.disabled = !owner;
     roomForm.dataset.readonly = owner ? "0" : "1";
     roomDeleteBtn.hidden = !owner;
-    if (!owner) {
+    if (myRoomRole === "viewer") {
+      roomSub.textContent = "คุณอยู่ในห้องนี้แบบดูอย่างเดียว — เปลี่ยนชื่อ สี และสมาชิกได้เฉพาะเจ้าของห้อง";
+    } else if (!owner) {
       roomSub.textContent = "คุณเป็นสมาชิกของห้องนี้ — เปลี่ยนชื่อ สี และสมาชิกได้เฉพาะเจ้าของห้อง";
     }
   }
@@ -2922,6 +3001,7 @@ ${roomModals}
     roomEditId = room ? room.id : null;
     myRoomRole = room ? room.role : "owner";
     roomMembers = [];
+    resetPersonSearch();
     roomBusy = false;
     roomNote.hidden = true;
     roomNote.textContent = "";
@@ -2949,8 +3029,9 @@ ${roomModals}
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error("HTTP " + res.status))))
       .then((data) => {
         if (roomModal.hidden || roomEditId !== room.id) return;
-        if (data && data.room && (data.room.role === "owner" || data.room.role === "member")) {
-          myRoomRole = data.room.role;
+        if (data && data.room) {
+          const role = data.room.role === "member" ? "editor" : data.room.role;
+          if (role === "owner" || role === "editor" || role === "viewer") myRoomRole = role;
         }
         roomMembers = Array.isArray(data && data.members) ? data.members : [];
         renderRoomMembers();
@@ -2972,6 +3053,7 @@ ${roomModals}
     roomEditId = null;
     roomMembers = [];
     myRoomRole = null;
+    resetPersonSearch();
     if (trigger && trigger.isConnected) trigger.focus();
   }
 
@@ -3117,36 +3199,184 @@ ${roomModals}
       });
   }
 
+  function resetPersonSearch() {
+    clearTimeout(roomSearchTimer);
+    roomSearchTimer = 0;
+    roomSearchSeq += 1;
+    roomPicked = null;
+    roomResults = [];
+    roomResultIndex = -1;
+    if (roomAddId) {
+      roomAddId.value = "";
+      roomAddId.setAttribute("aria-expanded", "false");
+      roomAddId.removeAttribute("aria-activedescendant");
+    }
+    if (roomAddResults) {
+      roomAddResults.hidden = true;
+      roomAddResults.replaceChildren();
+    }
+    if (roomAddBtn) roomAddBtn.disabled = true;
+  }
+
+  function closePersonResults() {
+    if (!roomAddResults) return;
+    roomAddResults.hidden = true;
+    roomAddId.setAttribute("aria-expanded", "false");
+    roomAddId.removeAttribute("aria-activedescendant");
+  }
+
+  function pickPerson(person) {
+    roomPicked = person;
+    roomAddId.value = person.name || person.email || person.id;
+    roomAddId.setAttribute("aria-expanded", "false");
+    roomAddId.removeAttribute("aria-activedescendant");
+    if (roomAddResults) roomAddResults.hidden = true;
+    roomAddBtn.disabled = false;
+    roomAddRole.focus();
+  }
+
+  function paintPersonResults() {
+    if (!roomAddResults) return;
+    roomAddResults.replaceChildren();
+    if (!roomResults.length) {
+      const empty = document.createElement("p");
+      empty.className = "person-empty";
+      empty.textContent = "ไม่พบชื่อหรืออีเมลที่ตรงกัน";
+      roomAddResults.appendChild(empty);
+      roomAddResults.hidden = false;
+      roomAddId.setAttribute("aria-expanded", "true");
+      roomAddId.removeAttribute("aria-activedescendant");
+      return;
+    }
+    roomResults.forEach((person, index) => {
+      const option = document.createElement("button");
+      option.type = "button";
+      option.className = "person-option";
+      option.id = "room-add-person-" + index;
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", index === roomResultIndex ? "true" : "false");
+      if (index === roomResultIndex) option.dataset.active = "1";
+      const name = document.createElement("span");
+      name.className = "person-name";
+      name.textContent = person.name || person.email || person.id;
+      const email = document.createElement("span");
+      email.className = "person-email";
+      email.textContent = person.email || person.id;
+      option.append(name, email);
+      // keep focus in the input: the list is a suggestion list, not a form row
+      option.addEventListener("pointerdown", (event) => event.preventDefault());
+      option.addEventListener("click", () => pickPerson(person));
+      roomAddResults.appendChild(option);
+    });
+    roomAddResults.hidden = false;
+    roomAddId.setAttribute("aria-expanded", "true");
+    const active = roomResultIndex >= 0 ? "room-add-person-" + roomResultIndex : null;
+    if (active) roomAddId.setAttribute("aria-activedescendant", active);
+    else roomAddId.removeAttribute("aria-activedescendant");
+  }
+
+  function movePersonResult(delta) {
+    if (!roomResults.length) return;
+    const count = roomResults.length;
+    roomResultIndex = (roomResultIndex + delta + count) % count;
+    paintPersonResults();
+    const active = roomAddResults.querySelector('[data-active="1"]');
+    if (active && active.scrollIntoView) active.scrollIntoView({ block: "nearest" });
+  }
+
+  function searchPeople() {
+    const q = roomAddId.value.trim();
+    roomPicked = null;
+    roomAddBtn.disabled = true;
+    roomResults = [];
+    roomResultIndex = -1;
+    if (q.length < 2) {
+      closePersonResults();
+      return;
+    }
+    const seq = ++roomSearchSeq;
+    fetch("/api/users?q=" + encodeURIComponent(q), { headers: { accept: "application/json" } })
+      .then((res) => (res.ok ? res.json() : { users: [] }))
+      .then((data) => {
+        if (seq !== roomSearchSeq || roomModal.hidden) return;
+        roomResults = Array.isArray(data && data.users) ? data.users : [];
+        roomResultIndex = roomResults.length ? 0 : -1;
+        paintPersonResults();
+      })
+      .catch(() => {
+        if (seq !== roomSearchSeq || roomModal.hidden) return;
+        roomResults = [];
+        roomResultIndex = -1;
+        paintPersonResults();
+      });
+  }
+
+  if (roomAddId) {
+    roomAddId.addEventListener("input", () => {
+      clearTimeout(roomSearchTimer);
+      roomSearchTimer = setTimeout(searchPeople, 220);
+    });
+    roomAddId.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        if (roomAddResults.hidden) searchPeople();
+        else movePersonResult(1);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        movePersonResult(-1);
+      } else if (event.key === "Enter") {
+        if (roomResults.length && !roomAddResults.hidden) {
+          event.preventDefault();
+          pickPerson(roomResults[Math.max(0, roomResultIndex)]);
+        }
+      } else if (event.key === "Escape" && !roomAddResults.hidden) {
+        event.preventDefault();
+        closePersonResults();
+      }
+    });
+    roomAddId.addEventListener("blur", () => {
+      // a mousedown on an option prevents the blur; a real one just closes
+      setTimeout(() => {
+        if (document.activeElement !== roomAddId) closePersonResults();
+      }, 120);
+    });
+  }
+
   function addRoomMember() {
     if (!roomEditId || roomBusy) return;
-    const userId = roomAddId.value.trim();
-    if (!userId) {
+    if (!roomPicked) {
       roomAddId.focus();
       return;
     }
-    const role = roomAddRole.value === "owner" ? "owner" : "member";
+    const person = roomPicked;
+    const role = ["owner", "editor", "viewer"].includes(roomAddRole.value) ? roomAddRole.value : "editor";
     roomBusy = true;
     roomAddBtn.disabled = true;
-    apiJson("POST", "/api/rooms/" + encodeURIComponent(roomEditId) + "/members", { userId, role })
+    apiJson("POST", "/api/rooms/" + encodeURIComponent(roomEditId) + "/members", {
+      userId: person.id,
+      role,
+    })
       .then(({ ok, status, data }) => {
         roomBusy = false;
         roomAddBtn.disabled = false;
         if (!ok) {
           showMembersNote(
             status === 409
-              ? "“" + userId + "” เป็นสมาชิกของห้องนี้อยู่แล้ว"
+              ? "“" + (person.name || person.email || person.id) + "” เป็นสมาชิกของห้องนี้อยู่แล้ว"
               : status === 403
                 ? "เฉพาะเจ้าของห้องเท่านั้นที่เพิ่มสมาชิกได้"
-                : "เพิ่มสมาชิกไม่สำเร็จ — ตรวจ id แล้วลองอีกครั้ง",
+                : "เพิ่มสมาชิกไม่สำเร็จ — ลองอีกครั้ง",
           );
           return;
         }
-        const member = data && data.member ? data.member : { userId, role };
+        const member = data && data.member
+          ? data.member
+          : { userId: person.id, role, name: person.name, email: person.email };
         roomMembers = roomMembers.filter((item) => item.userId !== member.userId).concat([member]);
-        roomAddId.value = "";
+        resetPersonSearch();
         renderRoomMembers();
         syncLeaveVisibility();
-        toast("เพิ่ม “" + member.userId + "” เป็น" + roleName(member.role) + "แล้ว");
+        toast("เพิ่ม “" + personName(member) + "” เป็น" + roleName(member.role) + "แล้ว");
       })
       .catch(() => {
         roomBusy = false;
@@ -3218,11 +3448,6 @@ ${roomModals}
     roomDeleteBtn.addEventListener("click", armRoomDelete);
     roomLeaveBtn.addEventListener("click", leaveCurrentRoom);
     roomAddBtn.addEventListener("click", addRoomMember);
-    roomAddId.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter") return;
-      event.preventDefault();
-      addRoomMember();
-    });
     roomModal.addEventListener("pointerdown", (event) => {
       if (event.target === roomModal) closeRoomModal();
     });
@@ -5925,7 +6150,7 @@ ${roomModals}
 
   // progressive enhancement: without JS the link still opens the Excalidraw
   // editor, the only kind that existed before drawDB
-  newBoard.addEventListener("click", (event) => {
+  newBoard?.addEventListener("click", (event) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     openTypeModal();
@@ -6127,23 +6352,28 @@ ${roomModals}
           card.innerHTML =
             shot +
             '<div class="body"><div class="card-head"><h2><a class="title-link" href="' + href + '"></a></h2>' + badge + '</div><p class="meta"></p>' +
-            '<div class="picks"><div class="group-pick" hidden><button type="button" class="card-group" aria-haspopup="true" aria-expanded="false">' +
-            '<span class="lbl">ไม่มีกลุ่ม</span><span class="chev">' + ICONS.chevron + '</span></button>' +
-            '<div class="group-menu" hidden></div></div>' +
-            '<div class="room-pick" hidden><button type="button" class="card-room" aria-haspopup="true" aria-expanded="false">' +
-            '<span class="lbl">ย้ายห้อง</span><span class="chev">' + ICONS.chevron + '</span></button>' +
-            '<div class="room-pick-menu" hidden></div></div></div>' +
+            (canWriteHere
+              ? '<div class="picks"><div class="group-pick" hidden><button type="button" class="card-group" aria-haspopup="true" aria-expanded="false">' +
+                '<span class="lbl">ไม่มีกลุ่ม</span><span class="chev">' + ICONS.chevron + '</span></button>' +
+                '<div class="group-menu" hidden></div></div>' +
+                '<div class="room-pick" hidden><button type="button" class="card-room" aria-haspopup="true" aria-expanded="false">' +
+                '<span class="lbl">ย้ายห้อง</span><span class="chev">' + ICONS.chevron + '</span></button>' +
+                '<div class="room-pick-menu" hidden></div></div></div>'
+              : '<div class="picks"></div>') +
             '<div class="actions">' +
             '<a class="primary" href="' + href + '">เปิด</a><span class="grow"></span>' +
-            '<button class="iconbtn rename" type="button" aria-label="แก้ชื่อกระดาน" title="แก้ชื่อกระดาน">' +
-            ICONS.pencil + '<span>แก้ชื่อ</span></button>' +
+            (canWriteHere
+              ? '<button class="iconbtn rename" type="button" aria-label="แก้ชื่อกระดาน" title="แก้ชื่อกระดาน">' +
+                ICONS.pencil + '<span>แก้ชื่อ</span></button>'
+              : '') +
             '<a class="iconbtn" download aria-label="ดาวน์โหลด" title="ดาวน์โหลด">' + ICONS.download + '</a>' +
             (mayDeleteHere()
               ? '<button class="iconbtn danger del" type="button" aria-label="ลบกระดาน" title="ลบ">' +
                 ICONS.trash + '<span>ลบ</span></button>'
               : "") +
             '</div></div>';
-          card.querySelector(".rename").dataset.id = board.id;
+          const rename = card.querySelector(".rename");
+          if (rename) rename.dataset.id = board.id;
           const del = card.querySelector(".del");
           if (del) del.dataset.id = board.id;
           card.querySelector(".meta").textContent =

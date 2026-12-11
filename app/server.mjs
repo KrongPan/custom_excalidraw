@@ -2105,6 +2105,21 @@ function roomRole(room, user) {
 /** Roles that may change something in the room: everything but a viewer. */
 const canWriteRoom = (role) => role === "owner" || role === "editor";
 
+/**
+ * The role the API echoes. Legacy rooms stored "member", and older clients read
+ * that string, so a stored member keeps its old name on the wire even though
+ * everything internal treats it as an editor. Anything else is already new.
+ */
+function publicRoomRole(room, user) {
+  const role = roomRole(room, user);
+  if (role !== "editor") return role;
+  if (!isRealUser(user)) return "member";
+  const member = room.members.find((entry) => entry.userId === user.id);
+  // only an old explicit member row keeps its old name; a signed-in person who
+  // reaches the everyone room by default is an editor
+  return member && member.role === "member" ? "member" : "editor";
+}
+
 const canSeeRoom = (room, user) => roomRole(room, user) !== null;
 
 /**
@@ -2241,7 +2256,25 @@ async function writeRoomStore(rooms) {
   await dbStore.putRoomStore(rooms);
 }
 
-const memberView = (member) => ({ ...member });
+const memberView = (member, person = null) => ({
+  ...member,
+  // a member row only stores the id; the dialog shows the name and email the
+  // people directory has for that id (and falls back to the id when it has none)
+  name: person?.name || null,
+  email: person?.email || null,
+});
+
+/** One directory query for the whole member list, never one per row. */
+async function membersView(members) {
+  let people = [];
+  try {
+    people = await dbStore.usersByIds(members.map((member) => member.userId));
+  } catch (error) {
+    log("member directory lookup failed", error?.message);
+  }
+  const byId = new Map(people.map((person) => [person.id, person]));
+  return members.map((member) => memberView(member, byId.get(member.userId)));
+}
 
 /**
  * Public shape of a room: what the caller may know about it right now. `role` is
@@ -2604,7 +2637,7 @@ async function renderCatalogue(req, res, { manifest = false } = {}) {
   const role = roomRole(room, req.user);
   const catalogue = {
     rooms: visible.map((entry) =>
-      roomView(entry, { role: roomRole(entry, req.user), boardCount: counts.get(entry.id) || 0 }),
+      roomView(entry, { role: publicRoomRole(entry, req.user), boardCount: counts.get(entry.id) || 0 }),
     ),
     roomId: room.id,
     tags: await dbStore.listTags(room.id),
@@ -2728,7 +2761,7 @@ async function apiRoomsList(res, req) {
   const counts = await roomBoardCounts(rooms);
   json(res, 200, {
     rooms: visibleRooms(rooms, req.user).map((room) =>
-      roomView(room, { role: roomRole(room, req.user), boardCount: counts.get(room.id) || 0 }),
+      roomView(room, { role: publicRoomRole(room, req.user), boardCount: counts.get(room.id) || 0 }),
     ),
   });
 }
@@ -2768,7 +2801,7 @@ async function apiRoomCreate(res, req) {
   if (outcome.clash) return fail(res, 409, "another room already has that name");
   log("room created", outcome.id, outcome.name);
   scheduleGalleryRebuild();
-  json(res, 201, { room: roomView(outcome, { role: roomRole(outcome, req.user) }) });
+  json(res, 201, { room: roomView(outcome, { role: publicRoomRole(outcome, req.user) }) });
 }
 
 async function apiRoomPatch(res, req, id) {
@@ -2803,7 +2836,7 @@ async function apiRoomPatch(res, req, id) {
   if (outcome.clash) return fail(res, 409, "another room already has that name");
   log("room updated", id);
   scheduleGalleryRebuild();
-  json(res, 200, { room: roomView(outcome.room, { role: roomRole(outcome.room, req.user) }) });
+  json(res, 200, { room: roomView(outcome.room, { role: publicRoomRole(outcome.room, req.user) }) });
 }
 
 async function apiRoomDelete(res, req, id) {
@@ -2842,8 +2875,8 @@ async function apiRoomMembers(res, req, id) {
   if (!access) return;
   const { room } = access;
   json(res, 200, {
-    room: roomView(room, { role: roomRole(room, req.user) }),
-    members: room.members.map(memberView),
+    room: roomView(room, { role: publicRoomRole(room, req.user) }),
+    members: await membersView(room.members),
   });
 }
 
@@ -2879,7 +2912,7 @@ async function apiRoomMemberAdd(res, req, id) {
   if (outcome.missing) return fail(res, 404, `room not found: ${id}`);
   if (outcome.present) return fail(res, 409, `${userId} is already a member of this room`);
   log("room member added", id, userId);
-  json(res, 201, { member: memberView(outcome.member) });
+  json(res, 201, { member: (await membersView([outcome.member]))[0] });
 }
 
 /** The one invariant member edits must not break: a room keeps at least one owner. */
@@ -2915,7 +2948,7 @@ async function apiRoomMemberPatch(res, req, id, userId) {
   if (outcome.absent) return fail(res, 404, `${userId} is not a member of this room`);
   if (outcome.orphan) return fail(res, 409, "a room needs at least one owner");
   log("room member updated", id, userId, wanted);
-  json(res, 200, { member: memberView(outcome.member) });
+  json(res, 200, { member: (await membersView([outcome.member]))[0] });
 }
 
 async function apiRoomMemberRemove(res, req, id, userId) {
@@ -3415,8 +3448,12 @@ function drawdbError(res, error) {
 }
 
 async function apiDrawdbGet(res, req, id) {
-  if (!(await drawdbBoard(req, res, id))) return;
-  json(res, 200, await drawdb.read(id));
+  const access = await drawdbBoard(req, res, id);
+  if (!access) return;
+  const envelope = await drawdb.read(id);
+  // the hosted drawDB client opens read-only when this is false; its save is
+  // refused here as well, so hiding the toolbar is a courtesy, not the gate
+  json(res, 200, { ...envelope, canWrite: canWriteRoom(roomRole(access.room, req.user)) });
 }
 
 async function apiDrawdbPut(res, req, id) {
@@ -4591,10 +4628,12 @@ async function handleRequest(req, res) {
         return redirect(res, `/b/${encodeURIComponent(id)}`);
       }
       const title = typeof meta.title === "string" && meta.title.trim() ? meta.title : id;
+      const { rooms } = await readRoomStore();
+      const readOnly = !canWriteRoom(roomRole(roomOfMeta(rooms, meta), req.user));
       return send(
         res,
         200,
-        renderDrawdbShell({ id, title, updatedAt: meta.updatedAt || null }),
+        renderDrawdbShell({ id, title, updatedAt: meta.updatedAt || null, readOnly }),
         { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" },
       );
     }

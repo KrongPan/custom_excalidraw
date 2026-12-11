@@ -192,6 +192,14 @@ export async function searchUsers(q, limit = 10) {
   return rows.map((row) => ({ id: row.id, name: row.name || null, email: row.email || null }));
 }
 
+/** Names and emails for a room's member list, in one query. */
+export async function usersByIds(ids, limit = 500) {
+  const wanted = [...new Set((Array.isArray(ids) ? ids : []).map((id) => text(id, 200)).filter(Boolean))].slice(0, limit);
+  if (!wanted.length) return [];
+  const rows = await client().user.findMany({ where: { id: { in: wanted } }, take: limit });
+  return rows.map((row) => ({ id: row.id, name: row.name || null, email: row.email || null }));
+}
+
 /* ----------------------------------------------------------------- boards */
 
 const boardRow = (meta) => ({

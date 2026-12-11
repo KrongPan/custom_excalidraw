@@ -118,7 +118,13 @@ async function cloudLoad(id) {
   const data = await res.json();
   version = Number(data.version) || 0;
   post({ type: "drawdb:loaded", version });
-  return data.diagram ? normalizeDiagram(data.diagram) : null;
+  const canWrite = data.canWrite !== false;
+  if (!data.diagram) {
+    // A viewer still needs the read-only editor, not the "new diagram" state:
+    // an empty document that the workspace opens with readOnly already set.
+    return canWrite ? null : { ...normalizeDiagram({}), canWrite: false };
+  }
+  return { ...normalizeDiagram(data.diagram), canWrite };
 }
 
 /** One save at a time: a second edit waits for the first version bump. */

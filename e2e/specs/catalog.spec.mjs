@@ -185,10 +185,14 @@ test.describe("catalogue and rooms", () => {
     await openCatalog(page, { room: room.id });
     await page.locator("#room-edit").click();
     await page.locator("#room-add-id").fill("bob");
+    const bobResult = page.locator("#room-add-results .person-option").filter({ hasText: "Bob Viewer" });
+    await expect(bobResult).toBeVisible();
+    await bobResult.click();
+    await expect(page.locator("#room-add-btn")).toBeEnabled();
     await page.locator("#room-add-btn").click();
-    const bobRow = page.locator("#room-member-list li").filter({ hasText: "bob" });
+    const bobRow = page.locator("#room-member-list li").filter({ hasText: "Bob Viewer" });
     await expect(bobRow).toBeVisible();
-    await bobRow.locator("select").selectOption("member");
+    await bobRow.locator("select").selectOption("editor");
     await expect.poll(async () => (await api.call(`/api/rooms/${room.id}/members`)).data.members.some((one) => one.userId === "bob")).toBe(true);
     await bobRow.locator("button.mb-remove").click();
     await expect.poll(async () => (await api.call(`/api/rooms/${room.id}/members`)).data.members.some((one) => one.userId === "bob")).toBe(false);
