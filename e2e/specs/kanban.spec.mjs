@@ -48,7 +48,7 @@ test.describe("kanban", () => {
     await expect(page.locator(".view-btn")).toHaveCount(4);
     await openKanban(page);
 
-    await expect(page.locator("#groupby [data-groupby]")).toHaveCount(3);
+    await expect(page.locator("#groupby [data-groupby]")).toHaveCount(2);
     // the default ดูตาม is กลุ่ม, so the first Kanban is by group
     await expect(page.locator('#groupby [data-groupby="group"]')).toHaveAttribute("aria-checked", "true");
     await page.locator('#groupby [data-groupby="tag"]').click();
@@ -90,7 +90,7 @@ test.describe("kanban", () => {
     await expect(noGroupColumn(page)).toBeVisible();
     const card = groupColumn(page, source.id).locator(`.card[data-slug="${board.id}"]`);
     await expect(card).toBeVisible();
-    await expect(card.locator(".kanban-move")).toBeVisible();
+    await expect(card.locator("button.card-menu-btn")).toBeVisible();
 
     await card.dragTo(groupColumn(page, target.id).locator(".sect-head"));
     await expect(groupColumn(page, target.id).locator(`.card[data-slug="${board.id}"]`)).toBeVisible();
@@ -161,9 +161,11 @@ test.describe("kanban", () => {
     await openCatalog(page, { room: room.id });
     await openKanbanByTag(page);
     const card = tagColumn(page, todo.id).locator(`.card[data-slug="${board.id}"]`);
-    await card.locator(".kanban-move summary").click();
-    await expect(card.locator(".kanban-move")).toHaveAttribute("open", "");
-    await card.locator(`.kanban-move button[data-move-to="${doing.id}"]`).click();
+    await card.locator("button.card-menu-btn").click();
+    const menu = page.locator("#card-menu");
+    await expect(menu).toBeVisible();
+    await menu.locator('[data-action="open-kanban"]').click();
+    await menu.locator(`[data-action="kanban-move"][data-value="${doing.id}"]`).click();
     await expect(tagColumn(page, doing.id).locator(`.card[data-slug="${board.id}"]`)).toBeVisible();
     await expect.poll(async () => (await api.boardTags(board.id)).map((one) => one.id)).toEqual([doing.id]);
 
