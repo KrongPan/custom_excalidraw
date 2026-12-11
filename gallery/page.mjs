@@ -3299,7 +3299,10 @@ ${roomModals}
       .then((res) => (res.ok ? res.json() : { users: [] }))
       .then((data) => {
         if (seq !== roomSearchSeq || roomModal.hidden) return;
-        roomResults = Array.isArray(data && data.users) ? data.users : [];
+        const alreadyIn = new Set(roomMembers.map((member) => member.userId));
+        roomResults = (Array.isArray(data && data.users) ? data.users : []).filter(
+          (person) => !alreadyIn.has(person.id),
+        );
         roomResultIndex = roomResults.length ? 0 : -1;
         paintPersonResults();
       })

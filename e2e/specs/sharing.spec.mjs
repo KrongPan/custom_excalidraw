@@ -51,6 +51,14 @@ test.describe("room sharing", () => {
     await expect(row.locator("select")).toHaveValue("viewer");
     const members = (await api.call(`/api/rooms/${room.id}/members`)).data.members;
     expect(members.find((member) => member.userId === "bob")?.role).toBe("viewer");
+
+    // Someone already in the room is not a candidate for adding again. The
+    // empty hint proves the request finished, so the count assertion cannot
+    // pass just because the debounced search has not started yet.
+    await search.fill("bo");
+    await expect(page.locator("#room-add-results .person-empty")).toHaveText("ไม่พบชื่อหรืออีเมลที่ตรงกัน");
+    await expect(page.locator("#room-add-results .person-option").filter({ hasText: "Bob Viewer" })).toHaveCount(0);
+    await expect(page.locator("#room-add-btn")).toBeDisabled();
   });
 
   test("a viewer opens the board read-only and cannot save", async ({ bobPage: page, api }) => {
