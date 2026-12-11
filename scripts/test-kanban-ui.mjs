@@ -697,7 +697,7 @@ async function main() {
         inherited: card.querySelectorAll(".tag-chips .tag-chip.inherited").length,
         preview: Boolean(card.querySelector("a.shot")),
         open: Boolean(card.querySelector(".actions .primary")),
-        move: Boolean(card.querySelector(".kanban-move")),
+        move: Boolean(card.querySelector("button.card-menu-btn")),
         height: Math.round(card.getBoundingClientRect().height),
       };
     })()`);
@@ -896,13 +896,15 @@ async function main() {
     );
 
     /* ------------------------------------------------------- ย้ายไป… menu */
+    const openKanbanMenu = async (sectionKey, slug) => {
+      await cdp.click(`.board-section[data-group="${sectionKey}"] .card[data-slug="${slug}"] button.card-menu-btn`);
+      await cdp.waitFor("document.getElementById('card-menu').hidden === false", { label: "card menu open" });
+      await cdp.click('#card-menu [data-action="open-kanban"]');
+      await cdp.waitFor("document.getElementById('card-menu').dataset.view === 'kanban'", { label: "column picker" });
+    };
     await cdp.quiet();
-    await cdp.evaluate(`(() => {
-      const details = document.querySelector('.board-section[data-group="tag:${T.done}"] .card[data-slug="${slugOf.gamma}"] .kanban-move');
-      details.open = true;
-      const button = details.querySelector('button[data-move-kind="tag"][data-move-to=""]');
-      button.click();
-    })()`);
+    await openKanbanMenu(`tag:${T.done}`, slugOf.gamma);
+    await cdp.click('#card-menu [data-action="kanban-move"][data-value=""]');
     await cdp.waitFor(`document.querySelector('.board-section[data-group="__notag__"] .card[data-slug="${slugOf.gamma}"]') !== null`, {
       label: "menu removed tag",
     });
@@ -912,10 +914,9 @@ async function main() {
         !state.boards.find((board) => board.slug === slugOf.gamma).tags.includes(T.done),
       JSON.stringify(state.boards.find((board) => board.slug === slugOf.gamma).tags),
     );
+    await openKanbanMenu("__notag__", slugOf.gamma);
     const menuOptions = await cdp.evaluate(`(() => {
-      const details = document.querySelector('.board-section[data-group="__notag__"] .card[data-slug="${slugOf.gamma}"] .kanban-move');
-      details.open = true;
-      return [...details.querySelectorAll("button")].map((b) => ({ label: b.textContent.trim(), to: b.dataset.moveTo }));
+      return [...document.querySelectorAll('#card-menu [data-action="kanban-move"]')].map((b) => ({ label: b.textContent.trim(), to: b.dataset.value }));
     })()`);
     check(
       "ย้ายไป…: the menu lists every other column",
@@ -924,7 +925,7 @@ async function main() {
         !menuOptions.some((entry) => entry.to === ""),
       JSON.stringify(menuOptions),
     );
-    await cdp.evaluate(`document.querySelector('.board-section[data-group="__notag__"] .card[data-slug="${slugOf.gamma}"] .kanban-move button[data-move-to="${T.todo}"]').click()`);
+    await cdp.click(`#card-menu [data-action="kanban-move"][data-value="${T.todo}"]`);
     await cdp.waitFor(`document.querySelector('.board-section[data-group="tag:${T.todo}"] .card[data-slug="${slugOf.gamma}"]') !== null`, {
       label: "menu added tag",
     });

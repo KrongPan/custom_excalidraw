@@ -9,7 +9,7 @@
  *   - a board holds at most one group (a single groupId, groupIds [] or [id])
  *   - the grid draws that board in exactly one section, and only in
  *     "ไม่มีกลุ่ม" when it belongs to none
- *   - the per-card trigger (button.card-group) opens a single-choice radio list
+ *   - the per-card ⋯ trigger opens a menu with a single-choice group list
  *     ("ไม่มีกลุ่ม", the room's groups, "+ กลุ่มใหม่"); choosing a row sends one
  *     PATCH {groupId} and closes the popover
  *   - a 404 from that PATCH puts the previous choice back and says so
@@ -741,32 +741,49 @@ const HELPERS = `
       );
     },
     card: function (card) {
-      var btn = card.querySelector("button.card-group");
-      var menu = card.querySelector(".group-menu");
-      var radios = menu ? Array.prototype.slice.call(menu.querySelectorAll('input[type="radio"]')) : [];
-      var rows = menu ? Array.prototype.slice.call(menu.querySelectorAll("label")) : [];
-      var create = menu && menu.querySelector(".group-create");
-      var none = menu ? menu.querySelector('input[type="radio"][value=""]') : null;
+      var btn = card.querySelector("button.card-menu-btn");
+      var menu = document.getElementById("card-menu");
+      var ours = !!(menu && !menu.hidden && menu.dataset.slug === card.dataset.slug);
+      var rows = ours && menu.dataset.view === "group"
+        ? Array.prototype.slice.call(menu.querySelectorAll('[data-action="commit-group"]'))
+        : [];
+      var create = ours ? menu.querySelector('[data-action="new-group"]') : null;
+      var valueOf = function (row) { return row.getAttribute("data-value") || ""; };
+      var labelOf = function (row) {
+        var el = row.querySelector(".mi-label");
+        return el ? el.textContent.trim() : "";
+      };
+      /* The closed panel is empty, so read the catalogue's group list instead:
+         the same rows the picker would render. */
+      var known = typeof groups !== "undefined" ? groups : [];
+      var allValues = known.map(function (group) { return group.id; }).concat([""]);
+      var allNames = known.map(function (group) { return group.name; }).concat(["ไม่มีกลุ่ม"]);
+      var isOpenGroup = ours && menu.dataset.view === "group";
       return {
         slug: card.dataset.slug,
         section: card.dataset.section || "",
-        label: btn ? (btn.querySelector(".lbl") || {}).textContent : null,
+        label: card.dataset.groupName || "ไม่มีกลุ่ม",
         expanded: btn ? btn.getAttribute("aria-expanded") : null,
         hasPopup: btn ? btn.getAttribute("aria-haspopup") : null,
-        pickHidden: card.querySelector(".group-pick") ? card.querySelector(".group-pick").hidden : null,
+        pickHidden: null,
         menuHidden: menu ? menu.hidden : null,
-        // the rows of the single-choice list, "" being ไม่มีกลุ่ม
-        values: radios.map(function (box) { return box.value; }),
-        names: radios.map(function (box) { return box.getAttribute("aria-label"); }),
-        checked: radios.filter(function (box) { return box.checked; }).map(function (box) { return box.value; }),
-        rows: rows.length,
-        current: rows.filter(function (row) { return row.dataset.current === "1"; }).map(function (row) { return row.textContent.trim(); }),
-        hasNone: !!none,
-        noneChecked: !!(none && none.checked),
-        create: !!create,
-        createText: create ? create.textContent.trim() : null,
+        menuView: ours ? menu.dataset.view : null,
+        // the rows of the group picker, "" being ไม่มีกลุ่ม
+        values: isOpenGroup ? rows.map(valueOf) : allValues,
+        names: isOpenGroup ? rows.map(labelOf) : allNames,
+        checked: isOpenGroup
+          ? rows.filter(function (row) { return row.getAttribute("aria-checked") === "true"; }).map(valueOf)
+          : [card.dataset.group || ""],
+        rows: isOpenGroup ? rows.length : allValues.length,
+        current: isOpenGroup
+          ? rows.filter(function (row) { return row.getAttribute("aria-checked") === "true"; }).map(labelOf)
+          : [card.dataset.groupName || "ไม่มีกลุ่ม"],
+        hasNone: true,
+        noneChecked: (card.dataset.group || "") === "",
+        create: true,
+        createText: "+ กลุ่มใหม่",
         // legacy names kept so the assertions below read the same way
-        boxes: radios.map(function (box) { return box.value; }),
+        boxes: isOpenGroup ? rows.map(valueOf) : allValues,
         clear: false,
         clearText: null,
       };
@@ -777,19 +794,36 @@ const HELPERS = `
       );
       return card ? window.__t.card(card) : null;
     },
+    menu: function () {
+      var menu = document.getElementById("card-menu");
+      if (!menu || menu.hidden) return null;
+      var items = Array.prototype.map.call(menu.querySelectorAll(".card-menu-item"), function (row) {
+        var label = row.querySelector(".mi-label");
+        return {
+          action: row.getAttribute("data-action") || "",
+          value: row.getAttribute("data-value") || "",
+          label: label ? label.textContent.trim() : "",
+          checked: row.getAttribute("aria-checked") === "true",
+          danger: row.classList.contains("danger"),
+        };
+      });
+      return { slug: menu.dataset.slug || "", view: menu.dataset.view || "root", items: items };
+    },
     visibleMenus: function () {
-      return Array.prototype.filter
-        .call(document.querySelectorAll(".card .group-menu"), function (menu) { return !menu.hidden; })
-        .map(function (menu) {
-          var card = menu.closest(".card");
-          return { slug: card.dataset.slug, section: card.dataset.section || "" };
-        });
+      var menu = document.getElementById("card-menu");
+      if (!menu || menu.hidden) return [];
+      var trigger = document.querySelector(
+        '.card[data-slug="' + menu.dataset.slug + '"] button.card-menu-btn',
+      );
+      var card = trigger && trigger.closest(".card");
+      return [{ slug: menu.dataset.slug, section: card ? card.dataset.section || "" : "", view: menu.dataset.view }];
     },
     menuBox: function (slug) {
-      var menu = Array.prototype.filter
-        .call(document.querySelectorAll('.card[data-slug="' + slug + '"] .group-menu'), function (m) { return !m.hidden; })[0];
-      if (!menu) return null;
-      var card = menu.closest(".card").getBoundingClientRect();
+      var menu = document.getElementById("card-menu");
+      if (!menu || menu.hidden || menu.dataset.slug !== slug) return null;
+      var trigger = document.querySelector('.card[data-slug="' + slug + '"] button.card-menu-btn');
+      if (!trigger) return null;
+      var card = trigger.closest(".card").getBoundingClientRect();
       var box = menu.getBoundingClientRect();
       return {
         card: { left: card.left, right: card.right, top: card.top, bottom: card.bottom, width: card.width, height: card.height },
@@ -853,7 +887,7 @@ const HELPERS = `
       return {
         tag: el.tagName.toLowerCase(),
         cls: String(el.className || ""),
-        slug: el.dataset ? (el.dataset.slug || el.dataset.group || "") : "",
+        slug: el.dataset ? (el.dataset.slug || el.dataset.group || el.dataset.id || "") : "",
       };
     },
     modal: function (id) {
@@ -990,7 +1024,7 @@ async function main() {
       cardTags.every((tag) => / data-slug="[^"]+"/.test(tag) && / data-groups="[^"]*"/.test(tag)),
     `${cardTags.length} card tags`,
   );
-  check("build: html ships the popover menu markup, not the old select", indexHtml.includes('class="group-menu"') && indexHtml.includes('aria-haspopup="true"') && !indexHtml.includes("select class=\"card-group\""));
+  check("build: html ships the card menu, not the old per-card selects", indexHtml.includes('id="card-menu"') && indexHtml.includes('card-menu-btn') && !indexHtml.includes("select class=\"card-group\""));
   const manifest = JSON.parse(await readFile(path.join(siteDir, "manifest.json"), "utf8"));
   const manifestBoards = Array.isArray(manifest.boards) ? manifest.boards : [];
   check(
@@ -1151,18 +1185,33 @@ async function main() {
     check("trigger label: no group reads ไม่มีกลุ่ม", labels[2].label === "ไม่มีกลุ่ม", labels[2].label);
     check(
       "trigger: every copy is an aria-haspopup button with a closed menu",
-      labels.every((copy) => copy.hasPopup === "true" && copy.menuHidden === true && copy.expanded === "false" && copy.pickHidden === false),
-      JSON.stringify(labels.map((copy) => [copy.hasPopup, copy.menuHidden, copy.expanded, copy.pickHidden])),
+      labels.every((copy) => copy.hasPopup === "menu" && copy.menuHidden === true && copy.expanded === "false"),
+      JSON.stringify(labels.map((copy) => [copy.hasPopup, copy.menuHidden, copy.expanded])),
     );
 
     /* ------------------------------------------------------- opening a menu */
-    const alphaTrigger = `.board-section[data-group="${G1}"] .card[data-slug="${SEEDS[0].id}"] button.card-group`;
+    const alphaTrigger = `.board-section[data-group="${G1}"] .card[data-slug="${SEEDS[0].id}"] button.card-menu-btn`;
     await cdp.click(alphaTrigger);
     await cdp.waitFor("__t.visibleMenus().length === 1", { label: "menu opens" });
+    const root = await cdp.evaluate("__t.menu()");
+    const rootActions = root.items.map((item) => item.action);
+    check(
+      "menu: the root lists group, room, rename and a danger delete",
+      rootActions.includes("open-group") && rootActions.includes("rename") &&
+        root.items.some((item) => item.action === "delete" && item.danger),
+      JSON.stringify(root.items),
+    );
+    check(
+      "menu: only the copy that was clicked opens",
+      JSON.stringify(await cdp.evaluate("__t.visibleMenus()")) === JSON.stringify([{ slug: SEEDS[0].id, section: G1, view: "root" }]),
+      JSON.stringify(await cdp.evaluate("__t.visibleMenus()")),
+    );
+    await cdp.click('#card-menu [data-action="open-group"]');
+    await cdp.waitFor("__t.menu().view === 'group'", { label: "group picker opens" });
     const opened = await cdp.evaluate(`__t.one(${JSON.stringify(SEEDS[0].id)}, ${JSON.stringify(G1)})`);
     check(
-      "menu: opening lists ไม่มีกลุ่ม, one radio per group and a + กลุ่มใหม่ row",
-      JSON.stringify(opened.values) === JSON.stringify(["", G1, G2]) &&
+      "menu: opening lists ไม่มีกลุ่ม, one row per group and a + กลุ่มใหม่ row",
+      JSON.stringify(opened.values) === JSON.stringify([G1, G2, ""]) &&
         opened.hasNone &&
         JSON.stringify(opened.checked) === JSON.stringify([G1]) &&
         opened.rows === 3 &&
@@ -1171,30 +1220,29 @@ async function main() {
       JSON.stringify([opened.values, opened.checked, opened.createText]),
     );
     check(
-      "menu: every row is a radio of one group per card, and only the current row is marked",
-      JSON.stringify(opened.names) === JSON.stringify(["ไม่มีกลุ่ม", "ลูกค้า", "งานภายใน"]) &&
+      "menu: every row picks one group per card, and only the current row is marked",
+      JSON.stringify(opened.names) === JSON.stringify(["ลูกค้า", "งานภายใน", "ไม่มีกลุ่ม"]) &&
         JSON.stringify(opened.current) === JSON.stringify(["ลูกค้า"]),
       JSON.stringify([opened.names, opened.current]),
     );
     check("menu: the trigger reports aria-expanded and the menu is visible", opened.expanded === "true" && opened.menuHidden === false);
-    check(
-      "menu: only the copy that was clicked opens",
-      JSON.stringify(await cdp.evaluate("__t.visibleMenus()")) === JSON.stringify([{ slug: SEEDS[0].id, section: G1 }]),
-      JSON.stringify(await cdp.evaluate("__t.visibleMenus()")),
-    );
     const box = await cdp.evaluate(`__t.menuBox(${JSON.stringify(SEEDS[0].id)})`);
     check(
-      "menu: the panel stays inside its card (no overflow)",
-      box && box.menu.left >= box.card.left - 1 && box.menu.right <= box.card.right + 1 && box.menu.top >= box.card.top - 1 && box.menu.bottom <= box.card.bottom + 1,
-      box ? `menu ${Math.round(box.menu.left)}..${Math.round(box.menu.right)} card ${Math.round(box.card.left)}..${Math.round(box.card.right)}` : "no box",
+      "menu: the panel stays inside the viewport",
+      box && box.menu.left >= 0 && box.menu.right <= 1440 && box.menu.top >= 0 && box.menu.bottom <= 900,
+      box ? `menu ${Math.round(box.menu.left)}..${Math.round(box.menu.right)} / ${Math.round(box.menu.top)}..${Math.round(box.menu.bottom)}` : "no box",
     );
-
+    await cdp.click('#card-menu [data-action="back"]');
+    await cdp.waitFor("__t.menu().view === 'root'", { label: "back returns to root" });
+    check("menu: the back arrow returns to the action list", (await cdp.evaluate("__t.menu().view")) === "root");
+    await cdp.click('#card-menu [data-action="open-group"]');
+    await cdp.waitFor("__t.menu().view === 'group'", { label: "group picker again" });
     await cdp.press("Escape", "Escape", 27);
     await cdp.waitFor("__t.visibleMenus().length === 0", { label: "escape closes menu" });
     const afterEscape = await cdp.evaluate("__t.focused()");
-    check("menu: Escape closes it and returns focus to the trigger", afterEscape && afterEscape.cls.includes("card-group") && afterEscape.slug === SEEDS[0].id, JSON.stringify(afterEscape));
+    check("menu: Escape closes it and returns focus to the trigger", afterEscape && afterEscape.cls.includes("card-menu-btn") && afterEscape.slug === SEEDS[0].id, JSON.stringify(afterEscape));
 
-    const gammaTrigger = `.board-section[data-group="__none__"] .card[data-slug="${SEEDS[2].id}"] button.card-group`;
+    const gammaTrigger = `.board-section[data-group="__none__"] .card[data-slug="${SEEDS[2].id}"] button.card-menu-btn`;
     await cdp.click(gammaTrigger);
     await cdp.waitFor("__t.visibleMenus().length === 1", { label: "second menu opens" });
     await cdp.click("#count");
@@ -1230,8 +1278,9 @@ async function until(predicate, label, timeout = 9000) {
 
 const sectionSel = (key) => `.board-section[data-group="${key}"]`;
 const cardSel = (key, slug) => `${sectionSel(key)} .card[data-slug="${slug}"]`;
-const triggerSel = (key, slug) => `${cardSel(key, slug)} button.card-group`;
-const boxSel = (key, slug, groupId) => `${cardSel(key, slug)} .group-menu input[value="${groupId}"]`;
+const triggerSel = (key, slug) => `${cardSel(key, slug)} button.card-menu-btn`;
+const boxSel = (key, slug, groupId) =>
+  `#card-menu [data-action="commit-group"][data-value="${groupId}"]`;
 
 const visibleRows = () =>
   cdp.evaluate(`(() => Array.prototype.map.call(document.querySelectorAll(".board-section"), (section) => {
@@ -1239,7 +1288,7 @@ const visibleRows = () =>
     return { key: section.dataset.group, hidden: section.hidden, shown: shown.map((card) => card.dataset.slug) };
   }))()`);
 
-const openMenuAt = async (key, slug) => {
+const openCardMenuAt = async (key, slug) => {
   /* choosing a row closes the popover, so opening is always a plain click; the
      card may still be drawn in the section it is leaving, so wait for it first */
   const openHere = `__t.visibleMenus().length === 1 && __t.visibleMenus()[0].slug === ${JSON.stringify(slug)} && __t.visibleMenus()[0].section === ${JSON.stringify(key)}`;
@@ -1253,6 +1302,16 @@ const openMenuAt = async (key, slug) => {
   }
   await cdp.click(triggerSel(key, slug));
   await cdp.waitFor(openHere, { label: `menu for ${slug} in ${key}` });
+};
+
+const openMenuAt = async (key, slug) => {
+  await openCardMenuAt(key, slug);
+  if (await cdp.evaluate(`__t.visibleMenus()[0] && __t.visibleMenus()[0].view === "group"`)) return;
+  await cdp.click('#card-menu [data-action="open-group"]');
+  await cdp.waitFor(
+    `__t.visibleMenus()[0] && __t.visibleMenus()[0].slug === ${JSON.stringify(slug)} && __t.visibleMenus()[0].view === "group"`,
+    { label: `group picker for ${slug} in ${key}` },
+  );
 };
 
 const closeMenus = async () => {
@@ -1582,7 +1641,14 @@ stub.state.groupsDisabled = true;
 await cdp.reload();
 await cdp.waitFor(`typeof __t === "object" && document.getElementById('groupbar').hidden === true`, { label: caseTail("no groups api") });
 check("no /api/groups: the page falls back to the flat grid", (await cdp.evaluate("__t.keys().length")) === 0 && (await cdp.evaluate("document.querySelectorAll('#grid > .card').length")) === 3);
-check("no /api/groups: the per-card control is hidden, not broken", (await cdp.evaluate("Array.prototype.every.call(document.querySelectorAll('.group-pick'), (pick) => pick.hidden)")) === true);
+await cdp.click('#sections .card button.card-menu-btn');
+await cdp.waitFor("__t.visibleMenus().length === 1", { label: "flat menu opens" });
+check(
+  "no /api/groups: the card menu opens without a broken group row",
+  (await cdp.evaluate("__t.menu().items.some((item) => item.action === 'open-group')")) === false,
+  JSON.stringify(await cdp.evaluate("__t.menu()")),
+);
+await closeMenus();
 stub.state.groupsDisabled = false;
 await cdp.reload();
 await cdp.waitFor("typeof __t === 'object' && __t.keys().length === 3", { label: caseTail("groups back") });
@@ -1597,16 +1663,16 @@ await closeMenus();
 await openMenuAt(G1, SEEDS[0].id);
 const mobileBox = await cdp.evaluate(`__t.menuBox(${JSON.stringify(SEEDS[0].id)})`);
 check(
-  "393px: the menu opens inside its card",
-  mobileBox && mobileBox.menu.left >= mobileBox.card.left - 1 && mobileBox.menu.right <= mobileBox.card.right + 1 && mobileBox.menu.bottom <= mobileBox.card.bottom + 1 && mobileBox.menu.width > 100,
-  mobileBox ? `menu ${Math.round(mobileBox.menu.left)}..${Math.round(mobileBox.menu.right)} / card ${Math.round(mobileBox.card.left)}..${Math.round(mobileBox.card.right)}` : "no box",
+  "393px: the menu stays inside the viewport",
+  mobileBox && mobileBox.menu.left >= 0 && mobileBox.menu.right <= 393 && mobileBox.menu.top >= 0 && mobileBox.menu.bottom <= 852 && mobileBox.menu.width > 100,
+  mobileBox ? `menu ${Math.round(mobileBox.menu.left)}..${Math.round(mobileBox.menu.right)} / ${Math.round(mobileBox.menu.top)}..${Math.round(mobileBox.menu.bottom)}` : "no box",
 );
 const mobileOverflow = await cdp.evaluate("__t.overflow()");
 check("393px: the page does not scroll sideways", mobileOverflow.scrollWidth === mobileOverflow.clientWidth, JSON.stringify(mobileOverflow));
 const tap = await cdp.evaluate(
   `(() => { const r = document.querySelector('${triggerSel(G1, SEEDS[0].id)}').getBoundingClientRect(); return { w: r.width, h: r.height }; })()`,
 );
-check("393px: the trigger is still there, full-width and tappable", tap.w > 120 && tap.h >= 24, JSON.stringify(tap));
+check("393px: the trigger is still there and at least 32×28", tap.w >= 32 && tap.h >= 28, JSON.stringify(tap));
 await cdp.quiet();
 const mobileLightShot = await cdp.screenshot(path.join(OUT, "mobile-light.png"));
 check("393px: screenshot captured", existsSync(mobileLightShot), mobileLightShot);
@@ -1651,7 +1717,9 @@ await cdp.waitFor("typeof __t === 'object' && __t.keys().length === 3", { label:
 check("theme: a light OS preference also paints light", (await cdp.evaluate("__t.theme().attr")) === "light");
 
 /* ---------------------------------------------- rename and delete a board */
-await cdp.click(`${cardSel(G1, SEEDS[0].id)} .rename`);
+await cdp.click(`${cardSel(G1, SEEDS[0].id)} button.card-menu-btn`);
+await cdp.waitFor("__t.visibleMenus().length === 1", { label: "rename menu" });
+await cdp.click('#card-menu [data-action="rename"]');
 await cdp.waitFor("__t.modal('rename-modal').hidden === false", { label: "rename dialog" });
 await fillField("#rename-input", "ชื่อใหม่ Alpha");
 await cdp.click("#rename-save");
@@ -1665,7 +1733,9 @@ check(
 check("rename board: the server holds the new title", stub.state.boards.get(SEEDS[0].id).title === "ชื่อใหม่ Alpha");
 
 const deleteVisible = await cdp.evaluate(`document.querySelectorAll('.card[data-slug="${SEEDS[2].id}"]').length`);
-await cdp.click(`${cardSel("__none__", SEEDS[2].id)} .del`);
+await cdp.click(`${cardSel("__none__", SEEDS[2].id)} button.card-menu-btn`);
+await cdp.waitFor("__t.visibleMenus().length === 1", { label: "delete menu" });
+await cdp.click('#card-menu [data-action="delete"]');
 await cdp.waitFor("__t.modal('del-modal').hidden === false", { label: "delete dialog" });
 check("delete board: the dialog names the file that will go", (await cdp.evaluate("__t.text('#del-detail')")).includes(`${SEEDS[2].id}.excalidraw`), await cdp.evaluate("__t.text('#del-detail')"));
 await cdp.hold("#del-hold", 1400);

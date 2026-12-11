@@ -131,6 +131,8 @@ export function renderPage(entries, generatedAt, catalogue = null) {
     '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"/></svg>';
   const ICON_CHECK =
     '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
+  const ICON_MORE =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>';
   // three layouts for the board list: two tall cards, rows, and a bento tile set
   const ICON_VIEW_CARD =
     '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="3.5" width="7" height="17" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="17" rx="1.8"/></svg>';
@@ -355,7 +357,7 @@ ${roomRows}
         String(Date.parse(entry.updated) || Number(entry.updated) || 0),
       )}" data-group="${escapeHtml(
         entry.groupId || "",
-      )}" data-groups="${escapeHtml(groupHints.join(" "))}" data-search="${escapeHtml(
+      )}" data-group-name="${escapeHtml(groupNames[entry.groupId] || "")}" data-groups="${escapeHtml(groupHints.join(" "))}" data-search="${escapeHtml(
         `${entry.title} ${entry.subtitle} ${entry.slug} ${type === "drawdb" ? "drawdb" : "excalidraw"}`.toLowerCase(),
       )}">
         <a class="shot" href="${href}" aria-label="เปิด ${escapeHtml(entry.title)}">${preview}</a>
@@ -372,39 +374,18 @@ ${roomRows}
                 entry.title,
               )}"><span class="lbl">tag</span><span class="chev">${ICON_CHEVRON}</span></button>
             </div>
-            <div class="group-pick" hidden>
-              <button type="button" class="card-group" data-slug="${escapeHtml(
-                entry.slug,
-              )}" aria-haspopup="true" aria-expanded="false" aria-label="กลุ่มของ ${escapeHtml(
-                entry.title,
-              )}"><span class="lbl">ไม่มีกลุ่ม</span><span class="chev">${ICON_CHEVRON}</span></button>
-              <div class="group-menu" hidden></div>
-            </div>
-            <div class="room-pick"${showRooms && roomList.length > 1 ? "" : " hidden"}>
-              <button type="button" class="card-room" data-slug="${escapeHtml(
-                entry.slug,
-              )}" aria-haspopup="true" aria-expanded="false" aria-label="ย้าย ${escapeHtml(
-                entry.title,
-              )} ไปห้องอื่น"><span class="lbl">ย้ายห้อง</span><span class="chev">${ICON_CHEVRON}</span></button>
-              <div class="room-pick-menu" hidden></div>
-            </div>
           </div>
           <div class="actions">
             <a class="primary" href="${href}">เปิด</a>
             <span class="grow"></span>
-            <button class="iconbtn rename" type="button" data-id="${escapeHtml(
-              entry.slug,
-            )}" aria-label="แก้ชื่อ ${escapeHtml(entry.title)}" title="แก้ชื่อกระดาน">${ICON_PENCIL}<span>แก้ชื่อ</span></button>
             <a class="iconbtn" href="${download}" download aria-label="ดาวน์โหลด ${escapeHtml(
               entry.title,
             )}" title="ดาวน์โหลด">${ICON_DOWNLOAD}</a>
-            ${
-              mayDeleteBoards
-                ? `<button class="iconbtn danger del" type="button" data-id="${escapeHtml(
-                    entry.slug,
-                  )}" aria-label="ลบ ${escapeHtml(entry.title)}" title="ลบ">${ICON_TRASH}<span>ลบ</span></button>`
-                : ""
-            }
+            <button class="iconbtn card-menu-btn" type="button" data-id="${escapeHtml(
+              entry.slug,
+            )}" aria-haspopup="menu" aria-expanded="false" aria-label="ตัวเลือกอื่นสำหรับ ${escapeHtml(
+              entry.title,
+            )}" title="ตัวเลือกอื่น">${ICON_MORE}</button>
           </div>
         </div>
       </article>`;
@@ -761,6 +742,46 @@ try {
     text-align: left;
   }
   #tag-popover[hidden] { display: none; }
+  /* One overflow menu for every card action. Like the tag popover it lives on
+     <body>, so a card's clipping or a hover lift can never cut it off. */
+  #card-menu {
+    position: fixed; z-index: 92; margin: 0; padding: 5px;
+    width: 208px; max-width: calc(100vw - 16px);
+    max-height: min(70vh, 340px); overflow-y: auto; overscroll-behavior: contain;
+    border: 1px solid var(--line-strong); border-radius: 9px;
+    background: var(--surface); box-shadow: var(--shadow-pop);
+    text-align: left;
+  }
+  #card-menu[hidden] { display: none; }
+  .card-menu-head {
+    display: flex; align-items: center; gap: 6px; min-height: 26px;
+    padding: 0 4px 4px 6px; color: var(--muted); font-size: 11px; font-weight: 600;
+  }
+  .card-menu-back {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px;
+    color: var(--muted); background: transparent; cursor: pointer;
+  }
+  .card-menu-back:hover, .card-menu-back:focus-visible { background: var(--surface-2); color: var(--ink); outline: none; }
+  .card-menu-back svg { transform: rotate(90deg); }
+  .card-menu-item {
+    display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px;
+    padding: 5px 8px; border: 0; border-radius: 6px;
+    color: var(--ink); background: transparent;
+    font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
+  }
+  .card-menu-item:hover, .card-menu-item:focus-visible { background: var(--surface-2); outline: none; }
+  .card-menu-item .mi-icon { flex: none; display: inline-flex; width: 16px; justify-content: center; color: var(--muted); }
+  .card-menu-item .mi-label { flex: none; }
+  .card-menu-item .mi-hint {
+    margin-left: auto; max-width: 94px; overflow: hidden; white-space: nowrap;
+    text-overflow: ellipsis; color: var(--muted); font-size: 11px;
+  }
+  .card-menu-item .mi-check { flex: none; margin-left: auto; color: var(--accent); }
+  .card-menu-item.danger { color: var(--danger); }
+  .card-menu-item.danger .mi-icon { color: var(--danger); }
+  .card-menu-item.danger:hover, .card-menu-item.danger:focus-visible { background: var(--danger-bg); }
+  .card-menu-sep { height: 1px; margin: 4px 6px; background: var(--line); }
   #tag-popover .tag-options { max-height: none; flex: 1 1 auto; min-height: 0; }
   #tag-popover .tag-search { flex: none; }
   .tag-search {
@@ -1510,8 +1531,8 @@ try {
   body[data-view="kanban"] .card .tag-chips { margin: 0; gap: 3px; }
   body[data-view="kanban"] .card .tag-chip { font-size: 9.5px; padding: 1px 5px; }
   body[data-view="kanban"] .card .actions { margin-top: 2px; }
-  body[data-view="kanban"] .card .actions .iconbtn,
   body[data-view="kanban"] .card .actions .grow { display: none; }
+  body[data-view="kanban"] .card .actions .iconbtn { display: inline-flex; width: 22px; height: 22px; padding: 0; }
   body[data-view="kanban"] .card .actions .primary { height: 22px; padding: 0 8px; font-size: 10.5px; }
   body[data-view="kanban"] .board-section.drop-target { outline-offset: -3px; }
   /* touch/keyboard move: an inline disclosure, never clipped by the column */
@@ -1864,6 +1885,7 @@ try {
 </head>
 <body data-view="card">
 <div id="tag-popover" class="tag-menu floating" role="dialog" aria-label="เลือก tag" hidden></div>
+<div id="card-menu" class="card-menu floating" role="menu" aria-label="ตัวเลือกกระดาน" hidden></div>
 <script>
 /* Runs before the first paint: the saved layout and a folded group bar are
    already right on the first frame, so nothing jumps once the page settles. */
@@ -2501,16 +2523,13 @@ ${roomModals}
     if (!proto) return null;
     const card = proto.cloneNode(true);
     card.dataset.section = sectionKey;
+    const memberOf = groupOf(slug);
+    card.dataset.group = memberOf || "";
+    card.dataset.groupName = memberOf ? groupNameOf(memberOf) : "ไม่มีกลุ่ม";
     card.hidden = false;
     // Native HTML5 drag: no library, and every drop has a picker equivalent
     // for touch and keyboard users, so drag stays an enhancement.
     card.draggable = canEditTagsHere() && groupBy !== "none";
-    // A touch screen has no HTML5 drag at all, so every Kanban card carries
-    // the same move as a disclosure menu. It lists the other columns only.
-    if (currentView() === "kanban" && sectionKey && canEditTagsHere()) {
-      const move = kanbanMove(card, sectionKey);
-      if (move) card.appendChild(move);
-    }
     return card;
   }
 
@@ -2764,6 +2783,7 @@ ${roomModals}
     tagsSettled = false;
     activeTag = "all";
     openTagPicker = null;
+    closeCardMenu(false);
     closeDrawer(false);
     hideRoomPicks(false);
     hideMenus(false);
@@ -3012,26 +3032,6 @@ ${roomModals}
     }
   }
 
-  boardsEl.addEventListener("click", (event) => {
-    const trigger = event.target.closest && event.target.closest("button.card-room");
-    if (trigger) {
-      event.preventDefault();
-      const card = trigger.closest(".card");
-      if (!card) return;
-      if (openRoomPick && openRoomPick.slug === card.dataset.slug) hideRoomPicks(true);
-      else {
-        hideMenus(false);
-        showRoomPick(card);
-      }
-      return;
-    }
-    const row = event.target.closest && event.target.closest(".room-pick-menu button[data-room]");
-    if (!row) return;
-    event.preventDefault();
-    const card = row.closest(".card");
-    if (card) openMove(card.dataset.slug, row.dataset.room);
-  });
-
   /* ---- the move confirmation ---- */
   const moveModal = document.getElementById("move-modal");
   const moveDetail = document.getElementById("move-detail");
@@ -3040,14 +3040,16 @@ ${roomModals}
   let moveState = null;
   let moveBusy = false;
 
-  function openMove(slug, roomId) {
+  function openMove(slug, roomId, trigger) {
     if (!moveModal || moveBusy) return;
     const title = cardTitle(slug);
     moveState = { slug, roomId, title };
     moveDetail.textContent = "“" + title + "” จะย้ายไปห้อง “" + roomNameOf(roomId) + "” และหายไปจากห้องนี้";
     moveNote.hidden = true;
     moveNote.textContent = "";
-    moveModal._trigger = boardsEl.querySelector('.card[data-slug="' + safeId(slug) + '"] button.card-room');
+    moveModal._trigger =
+      (trigger && trigger.isConnected && trigger) ||
+      boardsEl.querySelector('.card[data-slug="' + safeId(slug) + '"] button.card-menu-btn');
     moveModal.hidden = false;
     syncModals();
     moveConfirm.focus();
@@ -3601,11 +3603,6 @@ ${roomModals}
     if (trigger) trigger.focus();
   }
 
-  function openCardMenu(card, focusValue) {
-    hideMenus(false);
-    showMenu(card, focusValue);
-  }
-
   function restoreOpenMenu() {
     if (!openMenu) return;
     const state = openMenu;
@@ -3843,6 +3840,347 @@ ${roomModals}
     panel.style.left = Math.round(left) + "px";
     panel.style.top = Math.round(top) + "px";
   }
+
+  /* ---- one overflow menu for every card action ---- */
+  const cardMenu = document.getElementById("card-menu");
+  let cardMenuState = null;
+  const CARD_MENU_ICON_NEXT =
+    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7"/></svg>';
+  const CARD_MENU_ICON_GROUP =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.5 7.5h6l2 2h9v9h-17z"/><path d="M3.5 7.5v-2h6l2 2"/></svg>';
+  const CARD_MENU_ICON_ROOM =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/></svg>';
+  const CARD_MENU_ICON_COLUMN =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="4.5" width="4.5" height="15" rx="1"/><rect x="9.75" y="4.5" width="4.5" height="15" rx="1"/><rect x="16" y="4.5" width="4.5" height="15" rx="1"/></svg>';
+
+  function canDeleteBoardsHere() {
+    return rooms.length === 0 || Boolean(CATALOGUE.canManage);
+  }
+
+  function cardMenuTriggerFor(slug, section) {
+    if (cardMenuState && cardMenuState.trigger && cardMenuState.trigger.isConnected) {
+      return cardMenuState.trigger;
+    }
+    if (section) {
+      const scoped = boardsEl.querySelector(
+        '.board-section[data-group="' + safeId(section) + '"] .card[data-slug="' + safeId(slug) + '"] button.card-menu-btn',
+      );
+      if (scoped) return scoped;
+    }
+    return boardsEl.querySelector('.card[data-slug="' + safeId(slug) + '"] button.card-menu-btn');
+  }
+
+  function cardMenuRow({ action, label, icon, hint, dot, danger, checked, value }) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "card-menu-item" + (danger ? " danger" : "");
+    row.dataset.action = action;
+    if (value !== undefined) row.dataset.value = value;
+    row.setAttribute("role", value !== undefined ? "menuitemradio" : "menuitem");
+    if (value !== undefined) row.setAttribute("aria-checked", checked ? "true" : "false");
+    row.tabIndex = -1;
+    if (dot) {
+      const mark = document.createElement("span");
+      mark.className = "mi-icon";
+      mark.appendChild(dotFor(dot));
+      row.appendChild(mark);
+    } else if (icon) {
+      const mark = document.createElement("span");
+      mark.className = "mi-icon";
+      mark.innerHTML = icon;
+      row.appendChild(mark);
+    }
+    const text = document.createElement("span");
+    text.className = "mi-label";
+    text.textContent = label;
+    row.appendChild(text);
+    if (checked) {
+      const check = document.createElement("span");
+      check.className = "mi-check";
+      check.innerHTML = ICONS.check;
+      row.appendChild(check);
+    } else if (hint) {
+      const tail = document.createElement("span");
+      tail.className = "mi-hint";
+      tail.textContent = hint;
+      row.appendChild(tail);
+    }
+    return row;
+  }
+
+  function cardMenuHead(title) {
+    const head = document.createElement("div");
+    head.className = "card-menu-head";
+    const back = document.createElement("button");
+    back.type = "button";
+    back.className = "card-menu-back";
+    back.dataset.action = "back";
+    back.setAttribute("role", "menuitem");
+    back.setAttribute("aria-label", "กลับไปตัวเลือกกระดาน");
+    back.title = "กลับ";
+    back.tabIndex = -1;
+    back.innerHTML = ICONS.chevron;
+    head.appendChild(back);
+    const label = document.createElement("span");
+    label.textContent = title;
+    head.appendChild(label);
+    return head;
+  }
+
+  function kanbanColumnOptions(sectionKey) {
+    if (groupBy === "group") {
+      const current = sectionKey || "";
+      return groups
+        .map((group) => ({ kind: "group", value: group.id, label: group.name, color: group.color, current }))
+        .concat([{ kind: "group", value: "", label: "ไม่มีกลุ่ม", color: "slate", current }]);
+    }
+    if (groupBy === "tag") {
+      const current =
+        sectionKey === "__notag__" ? "" : sectionKey && sectionKey.startsWith("tag:") ? sectionKey.slice(4) : "";
+      return tags
+        .filter((tag) => tag.kanban)
+        .map((tag) => ({ kind: "tag", value: tag.id, label: tag.name, color: tag.color, current }))
+        .concat([{ kind: "tag", value: "", label: "ไม่มี tag", color: "slate", current }]);
+    }
+    return [];
+  }
+
+  /* Fill the panel for the current screen: the action list, or one of the
+     pickers it drills into. The panel itself never moves out of the DOM. */
+  function renderCardMenu() {
+    const state = cardMenuState;
+    if (!state) return;
+    const slug = state.slug;
+    cardMenu.replaceChildren();
+    cardMenu.dataset.slug = slug;
+    cardMenu.dataset.view = state.view;
+    if (state.view === "group") {
+      cardMenu.appendChild(cardMenuHead("ย้ายไปกลุ่ม"));
+      const current = groupOf(slug);
+      for (const group of groups) {
+        cardMenu.appendChild(
+          cardMenuRow({
+            action: "commit-group",
+            value: group.id,
+            label: group.name,
+            dot: group.color,
+            checked: group.id === current,
+          }),
+        );
+      }
+      cardMenu.appendChild(
+        cardMenuRow({ action: "commit-group", value: "", label: "ไม่มีกลุ่ม", dot: "slate", checked: current === "" }),
+      );
+      cardMenu.appendChild(cardMenuRow({ action: "new-group", label: "+ กลุ่มใหม่", icon: CARD_MENU_ICON_GROUP }));
+      return;
+    }
+    if (state.view === "room") {
+      cardMenu.appendChild(cardMenuHead("ย้ายไปห้อง"));
+      for (const room of rooms) {
+        if (room.id === currentRoom) continue;
+        cardMenu.appendChild(
+          cardMenuRow({ action: "move-room", value: room.id, label: room.name, dot: room.color }),
+        );
+      }
+      return;
+    }
+    if (state.view === "kanban") {
+      cardMenu.appendChild(cardMenuHead("ย้ายไปคอลัมน์"));
+      for (const option of kanbanColumnOptions(state.section)) {
+        if (option.value === option.current) continue;
+        cardMenu.appendChild(
+          cardMenuRow({
+            action: "kanban-move",
+            value: option.value,
+            label: option.label,
+            dot: option.color,
+            checked: false,
+          }),
+        );
+      }
+      return;
+    }
+    const currentGroup = groupById(groupOf(slug));
+    if (groups.length) {
+      cardMenu.appendChild(
+        cardMenuRow({
+          action: "open-group",
+          label: "ย้ายไปกลุ่ม",
+          icon: CARD_MENU_ICON_GROUP,
+          hint: currentGroup ? currentGroup.name : "ไม่มีกลุ่ม",
+        }),
+      );
+    }
+    if (rooms.length > 1) {
+      cardMenu.appendChild(
+        cardMenuRow({
+          action: "open-room",
+          label: "ย้ายไปห้อง",
+          icon: CARD_MENU_ICON_ROOM,
+          hint: roomNameOf(currentRoom),
+        }),
+      );
+    }
+    const columns = currentView() === "kanban" ? kanbanColumnOptions(state.section) : [];
+    if (columns.some((option) => option.value !== option.current)) {
+      cardMenu.appendChild(
+        cardMenuRow({
+          action: "open-kanban",
+          label: "ย้ายไปคอลัมน์",
+          icon: CARD_MENU_ICON_COLUMN,
+          hint: "คอลัมน์อื่น",
+        }),
+      );
+    }
+    if (canEditTagsHere()) {
+      cardMenu.appendChild(cardMenuRow({ action: "rename", label: "เปลี่ยนชื่อ", icon: ICONS.pencil }));
+    }
+    if (canDeleteBoardsHere()) {
+      const sep = document.createElement("div");
+      sep.className = "card-menu-sep";
+      sep.setAttribute("role", "separator");
+      cardMenu.appendChild(sep);
+      cardMenu.appendChild(cardMenuRow({ action: "delete", label: "ลบกระดาน", icon: ICONS.trash, danger: true }));
+    }
+  }
+
+  function focusCardMenuItem(index = 0) {
+    const items = [...cardMenu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')];
+    if (!items.length) return;
+    const next = Math.max(0, Math.min(items.length - 1, index));
+    items[next].focus({ preventScroll: true });
+  }
+
+  function placeCardMenu() {
+    if (!cardMenuState) return;
+    const trigger = cardMenuState.trigger;
+    if (!trigger || !trigger.isConnected) {
+      closeCardMenu(false);
+      return;
+    }
+    positionFloatingPanel(cardMenu, trigger, { width: 208, maxHeight: 340 });
+  }
+
+  function openCardMenu(card, trigger) {
+    if (!card || !cardMenu) return;
+    closeCardMenu(false);
+    cardMenuState = {
+      slug: card.dataset.slug,
+      section: card.dataset.section || "",
+      trigger: trigger || card.querySelector("button.card-menu-btn"),
+      view: "root",
+    };
+    renderCardMenu();
+    cardMenu.hidden = false;
+    card.classList.add("menu-open");
+    if (cardMenuState.trigger) cardMenuState.trigger.setAttribute("aria-expanded", "true");
+    placeCardMenu();
+    focusCardMenuItem(0);
+  }
+
+  function closeCardMenu(refocus) {
+    const state = cardMenuState;
+    if (!state) return;
+    cardMenuState = null;
+    cardMenu.hidden = true;
+    cardMenu.replaceChildren();
+    delete cardMenu.dataset.view;
+    for (const card of boardsEl.querySelectorAll(".card.menu-open")) card.classList.remove("menu-open");
+    const trigger = state.trigger && state.trigger.isConnected ? state.trigger : null;
+    if (trigger) trigger.setAttribute("aria-expanded", "false");
+    if (refocus && trigger) trigger.focus();
+  }
+
+  function showCardMenuView(view) {
+    if (!cardMenuState) return;
+    cardMenuState.view = view;
+    renderCardMenu();
+    placeCardMenu();
+    focusCardMenuItem(0);
+  }
+
+  cardMenu.addEventListener("keydown", (event) => {
+    const items = [...cardMenu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')];
+    if (!items.length) return;
+    const at = items.indexOf(document.activeElement);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeCardMenu(true);
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      const step = event.shiftKey ? -1 : 1;
+      const next = (at + step + items.length) % items.length;
+      items[next].focus();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") {
+      return;
+    }
+    event.preventDefault();
+    let next = at < 0 ? 0 : at;
+    if (event.key === "ArrowDown") next = (at + 1) % items.length;
+    else if (event.key === "ArrowUp") next = (at - 1 + items.length) % items.length;
+    else if (event.key === "Home") next = 0;
+    else next = items.length - 1;
+    items[next].focus();
+  });
+
+  cardMenu.addEventListener("click", (event) => {
+    const row = event.target.closest && event.target.closest("[data-action]");
+    if (!row || !cardMenuState) return;
+    event.preventDefault();
+    const state = cardMenuState;
+    const action = row.dataset.action;
+    if (action === "back") {
+      showCardMenuView("root");
+      return;
+    }
+    if (action === "open-group") return showCardMenuView("group");
+    if (action === "open-room") return showCardMenuView("room");
+    if (action === "open-kanban") return showCardMenuView("kanban");
+    if (action === "commit-group") {
+      const nextId = row.dataset.value || "";
+      closeCardMenu(false);
+      if (nextId === groupOf(state.slug)) return;
+      commitGroup(state.slug, nextId);
+      return;
+    }
+    if (action === "new-group") {
+      const trigger = state.trigger;
+      closeCardMenu(false);
+      openGroupModal(null, trigger, state.slug);
+      return;
+    }
+    if (action === "move-room") {
+      const trigger = state.trigger;
+      closeCardMenu(false);
+      openMove(state.slug, row.dataset.value, trigger);
+      return;
+    }
+    if (action === "kanban-move") {
+      const to = row.dataset.value || "";
+      closeCardMenu(false);
+      const option = kanbanColumnOptions(state.section).find((entry) => entry.value === to);
+      if (option && option.kind === "group") commitGroup(state.slug, to);
+      else dropOnTagFrame(state.slug, option ? option.current : "", to);
+      return;
+    }
+    if (action === "rename") {
+      const trigger = state.trigger;
+      const title = cardTitle(state.slug);
+      closeCardMenu(false);
+      openRename(state.slug, title, trigger);
+      return;
+    }
+    if (action === "delete") {
+      const trigger = state.trigger;
+      closeCardMenu(false);
+      openDelete(state.slug, trigger);
+    }
+  });
 
   /* The in-card menus are fixed, so they keep their anchor while the page
      scrolls instead of closing under the pointer. */
@@ -4385,6 +4723,7 @@ ${roomModals}
   // section. A board is filed under exactly one group, so it appears in exactly
   // one section (or under __none__). The master nodes stay detached.
   function layout() {
+    if (cardMenuState) closeCardMenu(false);
     const slugs = [...prototypes.keys()];
     const kanban = currentView() === "kanban";
     // Kanban always keeps its columns, even the lone "ไม่มีกลุ่ม" one: an empty
@@ -4953,19 +5292,12 @@ ${roomModals}
     searchText.set(id, card.dataset.search);
     const shot = card.querySelector("a.shot");
     if (shot) shot.setAttribute("aria-label", "เปิด " + name);
-    const rename = card.querySelector(".rename");
-    if (rename) {
-      rename.dataset.id = id;
-      rename.setAttribute("aria-label", "แก้ชื่อ " + name);
-      rename.title = "แก้ชื่อกระดาน";
+    const menu = card.querySelector("button.card-menu-btn");
+    if (menu) {
+      menu.dataset.id = id;
+      menu.setAttribute("aria-label", "ตัวเลือกอื่นสำหรับ " + name);
+      menu.title = "ตัวเลือกอื่น";
     }
-    const del = card.querySelector(".del");
-    if (del) {
-      del.dataset.id = id;
-      del.setAttribute("aria-label", "ลบ " + name);
-    }
-    const pick = card.querySelector("button.card-group");
-    if (pick) pick.setAttribute("aria-label", "กลุ่มของ " + name);
     const download = card.querySelector(".actions a[download]");
     if (download) download.setAttribute("aria-label", "ดาวน์โหลด " + name);
   }
@@ -5927,36 +6259,13 @@ ${roomModals}
     // a picker owns all of its clicks: the checkboxes write through change, and
     // letting a click fall through would close the menu on its first use
     if (target.closest && target.closest(".tag-menu")) return;
-    const openTrigger = target.closest && target.closest("button.card-group");
-    if (openTrigger) {
-      const card = openTrigger.closest(".card");
+    const menuTrigger = target.closest && target.closest("button.card-menu-btn");
+    if (menuTrigger) {
+      event.preventDefault();
+      const card = menuTrigger.closest(".card");
       if (!card) return;
-      const menu = card.querySelector(".group-menu");
-      if (menu && !menu.hidden) hideMenus(false);
-      else openCardMenu(card, null);
-      return;
-    }
-    const create = target.closest && target.closest(".group-menu .group-create");
-    if (create) {
-      const card = create.closest(".card");
-      if (!card) return;
-      const trigger = card.querySelector("button.card-group");
-      hideMenus(false);
-      openGroupModal(null, trigger, card.dataset.slug);
-      return;
-    }
-    // choosing a row is the whole write: same id = nothing changed, just close
-    const row = target.closest && target.closest(".group-menu input[type=radio]");
-    if (row) {
-      const card = row.closest(".card");
-      if (!card) return;
-      const slug = card.dataset.slug;
-      const nextId = row.value || "";
-      if (nextId === groupOf(slug)) {
-        hideMenus(true);
-        return;
-      }
-      commitGroup(slug, nextId);
+      if (cardMenuState && cardMenuState.trigger === menuTrigger) closeCardMenu(true);
+      else openCardMenu(card, menuTrigger);
       return;
     }
     const sect = target.closest && target.closest("[data-act]");
@@ -6053,32 +6362,27 @@ ${roomModals}
     "scroll",
     (event) => {
       if (openTagPicker) requestAnimationFrame(positionTagPopover);
-      if (openMenu || openRoomPick) requestAnimationFrame(positionOpenCardMenus);
-      // a scroll inside the fixed move list must not close the list itself
-      if (!(event.target.closest && event.target.closest(".kanban-move-list"))) {
-        for (const details of boardsEl.querySelectorAll(".kanban-move[open]")) details.open = false;
-      }
+      if (cardMenuState) requestAnimationFrame(placeCardMenu);
     },
     true,
   );
   window.addEventListener("resize", () => {
-    if (!openTagPicker) return;
-    if (tagPopover) requestAnimationFrame(positionTagPopover);
+    if (openTagPicker) requestAnimationFrame(positionTagPopover);
+    if (cardMenuState) requestAnimationFrame(placeCardMenu);
   });
 
   // an outside click closes the menu; a click inside it (another tick) does not
   document.addEventListener("pointerdown", (event) => {
-    const insideGroup = event.target.closest && event.target.closest(".group-pick");
     const insideTag =
       event.target.closest &&
       (event.target.closest(".tag-pick") ||
         event.target.closest(".sect-tag-pick") ||
         event.target.closest(".tag-menu"));
-    if (openMenu && !insideGroup) hideMenus(false);
     if (openTagPicker && !insideTag) hideTagMenus(false);
-    for (const details of boardsEl.querySelectorAll(".kanban-move[open]")) {
-      if (!details.contains(event.target)) details.open = false;
-    }
+    const insideCardMenu =
+      event.target.closest &&
+      (event.target.closest("#card-menu") || event.target.closest("button.card-menu-btn"));
+    if (cardMenuState && !insideCardMenu) closeCardMenu(false);
   });
 
   groupNew.addEventListener("click", () => openGroupModal(null, groupNew));
@@ -6670,9 +6974,8 @@ ${roomModals}
     else if (!modal.hidden) closeDelete();
     else if (tagDelModal && !tagDelModal.hidden) closeTagDelete();
     else if (tagModal && !tagModal.hidden) closeTagManager();
+    else if (cardMenuState) closeCardMenu(true);
     else if (openTagPicker) hideTagMenus(true);
-    else if (openMenu) hideMenus(true);
-    else if (openRoomPick) hideRoomPicks(true);
     else if (drawerOpen()) closeDrawer(true);
   });
   holdBtn.addEventListener("pointerdown", startHold);
