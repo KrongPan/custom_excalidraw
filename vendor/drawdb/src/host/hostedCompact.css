@@ -105,8 +105,11 @@ html.drawdb-hosted .drawdb-title > span:nth-child(2) {
 }
 
 html.drawdb-hosted .drawdb-title > span:nth-child(3) {
+  min-width: 0;
+  max-width: clamp(120px, 30vw, 420px);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 html.drawdb-hosted .drawdb-version-tag {
@@ -136,9 +139,34 @@ html.drawdb-hosted .drawdb-menu {
 }
 
 html.drawdb-hosted .drawdb-menu-item {
-  padding: 4px 7px;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
   border-radius: 5px;
-  line-height: 18px;
+  line-height: 1;
+  box-sizing: border-box;
+}
+
+/* Keep the "new" dot inside the item, after its label. */
+html.drawdb-hosted .drawdb-menu-item .semi-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+html.drawdb-hosted .drawdb-menu-item .semi-badge-rightTop {
+  position: static !important;
+  right: auto !important;
+  top: auto !important;
+  transform: none !important;
+}
+
+html.drawdb-hosted .drawdb-menu-item .semi-badge-dot {
+  width: 6px;
+  height: 6px;
+  border: 0;
+  background: var(--semi-color-primary);
 }
 
 html.drawdb-hosted .drawdb-save-tag {
@@ -154,6 +182,64 @@ html.drawdb-hosted .drawdb-header-actions {
   margin: 0 !important;
   gap: 2px;
   flex: 0 0 auto;
+}
+
+/* Compact save status: dot + short label, mirroring the shell's states. */
+html.drawdb-hosted .drawdb-save-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--semi-color-text-2);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  cursor: default;
+}
+
+html.drawdb-hosted .drawdb-save-state-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--semi-color-text-3);
+  flex: 0 0 auto;
+}
+
+html.drawdb-hosted .drawdb-save-state[data-state="saved"] .drawdb-save-state-dot {
+  background: var(--semi-color-success);
+}
+
+html.drawdb-hosted .drawdb-save-state[data-state="saving"] .drawdb-save-state-dot {
+  background: var(--semi-color-warning);
+}
+
+html.drawdb-hosted .drawdb-save-state[data-state="error"],
+html.drawdb-hosted .drawdb-save-state[data-state="load-error"] {
+  color: var(--semi-color-danger);
+}
+
+html.drawdb-hosted .drawdb-save-state[data-state="error"] .drawdb-save-state-dot,
+html.drawdb-hosted .drawdb-save-state[data-state="load-error"] .drawdb-save-state-dot {
+  background: var(--semi-color-danger);
+}
+
+html.drawdb-hosted .drawdb-save-state[data-state="error"] {
+  cursor: pointer;
+}
+
+html.drawdb-hosted .drawdb-save-state[data-state="error"]:hover {
+  background: var(--semi-color-fill-0);
+}
+
+html.drawdb-hosted .drawdb-save-state:focus-visible {
+  outline: 2px solid var(--semi-color-primary);
+  outline-offset: 1px;
 }
 
 /* hosted-only header buttons: back, history, download */
@@ -401,8 +487,18 @@ html.drawdb-hosted .toolbar-theme .semi-icon {
   }
 
   html.drawdb-hosted .drawdb-menu-item {
-    padding: 4px 5px;
+    padding: 0 8px;
     font-size: 12px;
+  }
+
+  html.drawdb-hosted .drawdb-save-state {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  html.drawdb-hosted .drawdb-save-state-text {
+    display: none;
   }
 
   /* 14 controls cannot fit 390px; let the strip scroll instead of clipping. */

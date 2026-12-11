@@ -68,6 +68,16 @@ export function hostedExit() {
   post({ type: "drawdb:exit" });
 }
 
+/** The hosted chip is Thai and short; other builds keep their locale. */
+export function hostedSavedAt(date = new Date()) {
+  if (!isHosted()) return date.toLocaleString();
+  return date.toLocaleTimeString("th-TH", {
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Asia/Bangkok",
+  });
+}
+
 async function readError(res) {
   const body = await res.json().catch(() => null);
   return body?.error || `HTTP ${res.status}`;

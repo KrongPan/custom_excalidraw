@@ -788,8 +788,9 @@ export default function ControlPanel({
 
     const scaleX = canvas.width / width;
     const scaleY = canvas.height / height;
-    // Making sure the scale is a multiple of 0.05
-    const scale = Math.floor(Math.min(scaleX, scaleY) * 20) / 20;
+    // Fit-to-screen should not enlarge a sparse diagram: opening zoom stays
+    // at or below 100%. Explicit zoom remains uncapped.
+    const scale = Math.min(1, Math.floor(Math.min(scaleX, scaleY) * 20) / 20);
 
     const centerX = (minMaxXY.minX + minMaxXY.maxX) / 2;
     const centerY = (minMaxXY.minY + minMaxXY.maxY) / 2;
@@ -2132,6 +2133,8 @@ export default function ControlPanel({
   useHotkeys("up", panUp, EDITOR_HOTKEY);
   useHotkeys("down", panDown, EDITOR_HOTKEY);
 
+  const status = getSaveStatus();
+
   return (
     <>
       <div>
@@ -2142,6 +2145,27 @@ export default function ControlPanel({
           >
             {header()}
             <div className="drawdb-header-actions flex items-center gap-2 me-7">
+              {isHosted() && !layout.readOnly && (
+                <button
+                  type="button"
+                  className="drawdb-save-state"
+                  data-state={status.key}
+                  aria-live="polite"
+                  aria-label={status.text}
+                  aria-disabled={saveState !== State.ERROR}
+                  title={
+                    saveState === State.ERROR
+                      ? `${status.text} — คลิกเพื่อลองอีกครั้ง`
+                      : status.text
+                  }
+                  onClick={() => {
+                    if (saveState === State.ERROR) setSaveState(State.SAVING);
+                  }}
+                >
+                  <span className="drawdb-save-state-dot" aria-hidden="true" />
+                  <span className="drawdb-save-state-text">{status.text}</span>
+                </button>
+              )}
               <Slot name="header-actions-start" />
               {!isTemplate && !isHosted() && (
                 <Button
@@ -2446,6 +2470,23 @@ export default function ControlPanel({
         return t("failed_to_load");
       default:
         return "";
+    }
+  }
+
+  function getSaveStatus() {
+    switch (saveState) {
+      case State.SAVED:
+        return { key: "saved", text: "บันทึกแล้ว" };
+      case State.SAVING:
+        return { key: "saving", text: "กำลังบันทึก…" };
+      case State.LOADING:
+        return { key: "saving", text: "กำลังโหลด…" };
+      case State.ERROR:
+        return { key: "error", text: "บันทึกไม่สำเร็จ" };
+      case State.FAILED_TO_LOAD:
+        return { key: "load-error", text: "โหลดไม่สำเร็จ" };
+      default:
+        return { key: "idle", text: "พร้อมแก้ไข" };
     }
   }
 
