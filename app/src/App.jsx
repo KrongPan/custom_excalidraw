@@ -505,6 +505,9 @@ export default function App() {
   const [cellSel, setCellSel] = useState(null);
   const [peers, setPeers] = useState([]);
   const [live, setLive] = useState("connecting"); // connecting | open | closed
+  // a viewer reads the board but cannot change it; the server says so on the
+  // socket welcome and refuses every write independently
+  const [canWrite, setCanWrite] = useState(true);
   const [title, setTitle] = useState(boardId || "");
   // The one theme setting: this browser's key, never a board's scene. The head
   // script already painted it before React runs, and this is the same read.
@@ -618,6 +621,7 @@ export default function App() {
   const collabFrameRef = useRef(0);
   const pointerSentRef = useRef(0);
   const goneRef = useRef(false);
+  const canWriteRef = useRef(true);
   const presenceRef = useRef(null);
   const canvasRef = useRef(null);
   const resizeDragRef = useRef(null); // scene as it was before the current slider drag
@@ -1035,7 +1039,7 @@ export default function App() {
   /** Queue a change: websocket first, plain HTTP when the socket is down. */
   const queueSave = useCallback(
     (elements, appState, files) => {
-      if (!boardId || goneRef.current) return;
+      if (!boardId || goneRef.current || !canWriteRef.current) return;
       // Always persist the tombstones as well. The store merges by id and keeps
       // every element a save does not mention, so a live-only snapshot lets a
       // cell that a merge deleted come back on the next reload or peer sync.
@@ -1770,6 +1774,10 @@ export default function App() {
         if (message.type === "welcome") {
           if (Number.isSafeInteger(message.epoch)) boardEpochRef.current = message.epoch;
           meRef.current = message.you;
+          if (typeof message.canWrite === "boolean") {
+            canWriteRef.current = message.canWrite;
+            setCanWrite(message.canWrite);
+          }
         } else if (message.type === "presence") {
           const list = Array.isArray(message.peers) ? message.peers : [];
           setPeers(list);
@@ -2998,6 +3006,12 @@ export default function App() {
   const statusLabel = status === "saved" ? `${savedLine}. ${liveLine}` : `${statusText}. ${savedLine}. ${liveLine}`;
   // The pill is a disabled control while there is nothing to click, and Chrome
   // drops the tooltip of a disabled control, so the wrapper carries the words.
+  const viewOnlyBadge = (
+    <span className="view-only" data-testid="view-only" role="status" title="คุณอยู่ในห้องนี้แบบดูอย่างเดียว — แก้ไขกระดานไม่ได้">
+      <span className="view-only-dot" aria-hidden="true" />
+      ดูอย่างเดียว
+    </span>
+  );
   const savePill = (
     <span className="save-status" title={statusTitle}>
       <button
@@ -3200,7 +3214,7 @@ export default function App() {
       {presenceHost ? (
         createPortal(
           <span className="top-actions docked">
-            {savePill}
+            {canWrite ? savePill : viewOnlyBadge}
             {themeButton}
             {authControls}
             {presenceNode}
@@ -3209,7 +3223,7 @@ export default function App() {
         )
       ) : (
         <span className="top-actions">
-          {savePill}
+          {canWrite ? savePill : viewOnlyBadge}
           {themeButton}
           {authControls}
           {presenceNode}
@@ -3243,6 +3257,7 @@ export default function App() {
           <Excalidraw
             langCode={LANG_CODE}
             theme={theme}
+            viewModeEnabled={!canWrite}
             initialData={{
               elements: scene.elements || [],
               /* Excalidraw keeps its minimap off until someone asks for it; the

@@ -157,11 +157,47 @@ export async function touchUser(user) {
   const id = text(user?.id, 200);
   if (!id) return;
   const name = text(user?.name, 80);
+  const email = text(user?.email, 254);
+  // a token without a name must not wipe one already stored, so absent fields
+  // are left out of the update instead of written as null
+  const fill = { ...(name ? { name } : {}), ...(email ? { email } : {}) };
   await client().user.upsert({
     where: { id },
-    create: { id, name, lastSeenAt: new Date() },
-    update: { name, lastSeenAt: new Date() },
+    create: { id, name, email, lastSeenAt: new Date() },
+    update: { ...fill, lastSeenAt: new Date() },
   });
+}
+
+/**
+ * The people directory behind the room dialog's search box: everyone identity
+ * has seen, matched on display name or email. `q` is expected to be already
+ * trimmed and at least two characters; the caller decides that, because an
+ * empty query would list the whole company.
+ */
+export async function searchUsers(q, limit = 10) {
+  const needle = text(q, 254);
+  if (!needle) return [];
+  // Prisma's `contains` is case-insensitive on SQLite (ASCII only) but not on
+  // Postgres, so both cases of an ASCII query are matched explicitly and the
+  // result is de-duplicated by id. Non-ASCII keeps whatever case was typed.
+  const folded = needle.toLowerCase();
+  const variants = [...new Set([needle, folded, needle.toUpperCase()])];
+  const rows = await client().user.findMany({
+    where: {
+      OR: variants.flatMap((variant) => [{ name: { contains: variant } }, { email: { contains: variant } }]),
+    },
+    orderBy: [{ lastSeenAt: "desc" }, { id: "asc" }],
+    take: limit,
+  });
+  return rows.map((row) => ({ id: row.id, name: row.name || null, email: row.email || null }));
+}
+
+/** Names and emails for a room's member list, in one query. */
+export async function usersByIds(ids, limit = 500) {
+  const wanted = [...new Set((Array.isArray(ids) ? ids : []).map((id) => text(id, 200)).filter(Boolean))].slice(0, limit);
+  if (!wanted.length) return [];
+  const rows = await client().user.findMany({ where: { id: { in: wanted } }, take: limit });
+  return rows.map((row) => ({ id: row.id, name: row.name || null, email: row.email || null }));
 }
 
 /* ----------------------------------------------------------------- boards */

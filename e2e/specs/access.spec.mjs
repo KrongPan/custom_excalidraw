@@ -8,6 +8,11 @@ test.describe("access and security", () => {
     await expect(card).toBeVisible();
     const menu = await openBoardMenu(page, "Sprint 42");
     await expect(menu.locator('[data-action="delete"]')).toHaveCount(0);
+    await expect(menu.locator('[data-action="rename"]')).toBeVisible();
+    // Bob sees one room here, so there is nowhere to move the board to.
+    await expect(menu.locator('[data-action="open-room"]')).toHaveCount(0);
+    await expect(menu.locator(".card-menu-note")).toHaveCount(0);
+    await expect(card).toHaveAttribute("draggable", "true");
     const response = await bobApi.call(`/api/boards/${runtime.boards[0].id}`, { method: "DELETE" });
     expect(response.status).toBe(404);
   });

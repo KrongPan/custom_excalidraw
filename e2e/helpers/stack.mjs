@@ -1,4 +1,5 @@
 import { spawn, execFile } from "node:child_process";
+import { createServer } from "node:net";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,6 +24,17 @@ import { startMockOidc } from "./mock-oidc.mjs";
 
 const run = promisify(execFile);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function freePort() {
+  return new Promise((ok, no) => {
+    const probe = createServer();
+    probe.on("error", no);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => ok(port));
+    });
+  });
+}
 
 export function defaultScene(elements = []) {
   return {
@@ -148,6 +160,9 @@ export async function startStack() {
   const galleryDir = await mkdtemp(join(tmpdir(), "boards-pw-gallery-"));
   const oidcDataDir = await mkdtemp(join(tmpdir(), "boards-pw-oidc-data-"));
   const oidcGalleryDir = await mkdtemp(join(tmpdir(), "boards-pw-oidc-gallery-"));
+  const noneDataDir = await mkdtemp(join(tmpdir(), "boards-pw-none-data-"));
+  const noneGalleryDir = await mkdtemp(join(tmpdir(), "boards-pw-none-gallery-"));
+  const nonePort = await freePort();
   const logs = [];
   const children = [];
 
@@ -166,6 +181,23 @@ export async function startStack() {
   });
   children.push(main);
   await waitForHealth(APP_URL, main, logs);
+
+  // The pre-login deployment mode still has to behave exactly as before: one
+  // shared room, no member list, no people search.
+  const noneBaseUrl = `http://127.0.0.1:${nonePort}`;
+  const none = startServer({
+    port: nonePort,
+    baseUrl: noneBaseUrl,
+    dataDir: noneDataDir,
+    galleryDir: noneGalleryDir,
+    logs,
+    extraEnv: {
+      AUTH_MODE: "none",
+      GALLERY_BUILD: join(ROOT, "gallery", "build.mjs"),
+    },
+  });
+  children.push(none);
+  await waitForHealth(noneBaseUrl, none, logs);
 
   const alice = USERS.alice;
   const bob = USERS.bob;
@@ -261,11 +293,12 @@ export async function startStack() {
 
   const runtime = {
     appUrl: APP_URL,
+    noneUrl: noneBaseUrl,
     oidcUrl: OIDC_URL,
     idpOrigin: idp.issuer,
     idpBaseUrl: idp.origin,
     idpPort: Number(new URL(idp.origin).port),
-    pids: { main: main.pid, oidc: oidc.pid },
+    pids: { main: main.pid, none: none.pid, oidc: oidc.pid },
     dataDir,
     galleryDir,
     room,
@@ -287,7 +320,7 @@ export async function startStack() {
     await idp.close();
     await writeFile(SERVER_LOG, logs.join(""));
     if (!process.env.E2E_KEEP_DATA) {
-      await Promise.all([dataDir, galleryDir, oidcDataDir, oidcGalleryDir].map((dir) => rm(dir, { recursive: true, force: true })));
+      await Promise.all([dataDir, galleryDir, noneDataDir, noneGalleryDir, oidcDataDir, oidcGalleryDir].map((dir) => rm(dir, { recursive: true, force: true })));
     }
   };
   return { runtime, logs, stop };

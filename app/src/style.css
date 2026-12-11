@@ -141,6 +141,29 @@ body {
    = saved, amber = in flight or reconnecting, red = the write failed (a click
    retries it) or the connection is gone. */
 .save-status { display: inline-flex; }
+/* A viewer gets one quiet chip instead of a save pill: nothing they do reaches
+   the server, so "saved" would be a lie. */
+.view-only {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  user-select: none;
+}
+.view-only-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
 .save-pill {
   display: inline-flex;
   align-items: center;
