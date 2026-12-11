@@ -209,6 +209,11 @@ try {
       ["ToDo", "InProgress", "Done"],
     );
     [todo, doing, done] = res.body.tags;
+    assert.deepEqual(
+      res.body.tags.map((tag) => tag.kanban),
+      [true, true, true],
+      "the three starter tags are Kanban columns",
+    );
   });
 
   await step("room tags: a member may read them", async () => {
@@ -225,6 +230,7 @@ try {
     assert.equal(res.status, 201);
     assert.equal(res.body.tag.name, "รีวิว");
     assert.equal(res.body.tag.color, "teal");
+    assert.equal(res.body.tag.kanban, false, "a new tag starts outside Kanban");
     review = res.body.tag;
   });
 
@@ -243,6 +249,23 @@ try {
     assert.equal(res.body.tag.name, "รีวิวละเอียด");
     assert.equal(res.body.tag.color, "amber");
     review = res.body.tag;
+  });
+
+  await step("room tags: a member toggles a tag as a Kanban column", async () => {
+    const res = await patch(base, `/api/rooms/${ROOM}/tags/${review.id}`, { kanban: true }, MEMBER);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.tag.kanban, true);
+    review = res.body.tag;
+    const listed = await api(base, `/api/rooms/${ROOM}/tags`, { headers: MEMBER });
+    assert.equal(listed.body.tags.find((tag) => tag.id === review.id).kanban, true);
+  });
+
+  await step("room tags: the Kanban flag goes back off and survives a rename", async () => {
+    const off = await patch(base, `/api/rooms/${ROOM}/tags/${review.id}`, { kanban: false }, MEMBER);
+    assert.equal(off.body.tag.kanban, false);
+    const renamed = await patch(base, `/api/rooms/${ROOM}/tags/${review.id}`, { name: "รีวิวสุดท้าย" }, MEMBER);
+    assert.equal(renamed.body.tag.name, "รีวิวสุดท้าย");
+    assert.equal(renamed.body.tag.kanban, false, "a rename must not resurrect the column flag");
   });
 
   await step("room tags: only the owner deletes (member 403)", async () => {

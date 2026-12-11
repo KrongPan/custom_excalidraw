@@ -138,6 +138,9 @@ export function renderPage(entries, generatedAt, catalogue = null) {
     '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="4.5" height="4.5" rx="1.2"/><path d="M10.5 6.2h10.5"/><rect x="3" y="9.8" width="4.5" height="4.5" rx="1.2"/><path d="M10.5 12h10.5"/><rect x="3" y="15.5" width="4.5" height="4.5" rx="1.2"/><path d="M10.5 17.8h10.5"/></svg>';
   const ICON_VIEW_BENTO =
     '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="9.5" height="9.5" rx="1.8"/><rect x="15" y="3" width="6" height="4.5" rx="1.4"/><rect x="15" y="10" width="6" height="11" rx="1.8"/><rect x="3" y="15" width="9.5" height="6" rx="1.4"/></svg>';
+  // four layouts: cards, rows, bento tiles, and columns with a header each
+  const ICON_VIEW_KANBAN =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3.5" width="5" height="17" rx="1.4"/><rect x="9.5" y="3.5" width="5" height="17" rx="1.4"/><rect x="16" y="3.5" width="5" height="17" rx="1.4"/><path d="M3.8 7.5h3.4M10.3 7.5h3.4M16.8 7.5h3.4"/></svg>';
 
   /* ---- rooms ---------------------------------------------------------------
      One request renders one room. `entries` is already filtered by the caller
@@ -347,7 +350,9 @@ ${roomRows}
       // that happens to clear a fixed threshold.
       return `      <article class="card" data-testid="board-card" data-slug="${escapeHtml(entry.slug)}" data-type="${type}" data-weight="${escapeHtml(
         entry.weight || "small",
-      )}" data-elements="${escapeHtml(String(entry.elements ?? 0))}" data-group="${escapeHtml(
+      )}" data-elements="${escapeHtml(String(entry.elements ?? 0))}" data-updated="${escapeHtml(
+        String(Date.parse(entry.updated) || Number(entry.updated) || 0),
+      )}" data-group="${escapeHtml(
         entry.groupId || "",
       )}" data-groups="${escapeHtml(groupHints.join(" "))}" data-search="${escapeHtml(
         `${entry.title} ${entry.subtitle} ${entry.slug} ${type === "drawdb" ? "drawdb" : "excalidraw"}`.toLowerCase(),
@@ -1360,6 +1365,112 @@ try {
   body[data-view="bento"] .board-section[data-collapsed="1"] .grid { display: none; }
   body[data-view="list"] #sections.searching .board-section[data-collapsed="1"] .grid { display: flex; }
   body[data-view="bento"] #sections.searching .board-section[data-collapsed="1"] .grid { display: grid; }
+  /* ------------------------------------------------------ kanban view ----- */
+  /* The strip of columns is its own horizontal scroller: the page still
+     scrolls vertically, and each column body scrolls on its own under a
+     header that never leaves the column. */
+  body[data-view="kanban"] #boards { padding-bottom: 16px; }
+  body[data-view="kanban"] #sections {
+    flex-direction: row; align-items: flex-start; gap: 12px;
+    overflow-x: auto; overflow-y: hidden;
+    padding: 2px 2px 12px;
+    scrollbar-width: thin;
+    overscroll-behavior-x: contain;
+  }
+  /* A Kanban header is dot + name + count; group tags and rename/delete
+     chrome belong to the group layout, where there is room for them. */
+  body[data-view="kanban"] .board-section .sect-tags,
+  body[data-view="kanban"] .board-section .sect-btn { display: none; }
+  body[data-view="kanban"] .board-section {
+    flex: 0 0 280px; width: 280px;
+    max-height: calc(100dvh - 190px);
+    display: flex; flex-direction: column;
+    border: 1px solid var(--line); border-radius: var(--radius-card);
+    background: var(--surface-2);
+    overflow: hidden;
+  }
+  body[data-view="kanban"] .board-section > .sect-head {
+    position: sticky; top: 0; z-index: 2; flex: none;
+    margin: 0; padding: 9px 10px; min-height: 38px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--line);
+  }
+  body[data-view="kanban"] .sect-head h2 {
+    flex: 1 1 auto; min-width: 0; font-size: 12.5px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  body[data-view="kanban"] .sect-head .sect-btn,
+  body[data-view="kanban"] .sect-head .sect-toggle { flex: none; white-space: nowrap; }
+  body[data-view="kanban"] .sect-count {
+    flex: none; padding: 1px 7px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--line); font-size: 10.5px;
+  }
+  /* a column is always open: collapsing belongs to the stacked views */
+  body[data-view="kanban"] .sect-toggle { display: none; }
+  body[data-view="kanban"] .board-section .grid {
+    flex: 1 1 auto; min-height: 0;
+    display: flex; flex-direction: column; gap: 8px;
+    padding: 8px; overflow-y: auto; overscroll-behavior-y: contain;
+  }
+  body[data-view="kanban"] .board-section[data-collapsed="1"] .grid { display: flex; }
+  body[data-view="kanban"] .card {
+    display: grid; grid-template-columns: 76px minmax(0, 1fr);
+    grid-template-areas: "shot body" "move move";
+    align-items: start; overflow: hidden; border-radius: 8px;
+  }
+  body[data-view="kanban"] .card:hover { transform: none; }
+  body[data-view="kanban"] .card .shot {
+    grid-area: shot; width: 76px; height: 58px; aspect-ratio: auto;
+    border-bottom: 0; border-right: 1px solid var(--line); border-radius: 0;
+  }
+  /* a compact thumbnail is too narrow for the full empty-state sentence */
+  body[data-view="kanban"] .card .shot .placeholder { font-size: 0; padding: 0; }
+  body[data-view="kanban"] .card .shot .placeholder::after { content: "ไม่มีภาพ"; font-size: 8.5px; }
+  body[data-view="kanban"] .card .body {
+    grid-area: body; min-width: 0; padding: 7px 8px; gap: 3px;
+  }
+  body[data-view="kanban"] .card .sub,
+  body[data-view="kanban"] .card .meta,
+  body[data-view="kanban"] .card .picks { display: none; }
+  body[data-view="kanban"] .card .card-head { gap: 5px; }
+  body[data-view="kanban"] .card-head h2 { font-size: 12.5px; line-height: 1.3; }
+  body[data-view="kanban"] .card .type-badge { font-size: 8.5px; padding: 0 4px; }
+  body[data-view="kanban"] .card .tag-chips { margin: 0; gap: 3px; }
+  body[data-view="kanban"] .card .tag-chip { font-size: 9.5px; padding: 1px 5px; }
+  body[data-view="kanban"] .card .actions { margin-top: 2px; }
+  body[data-view="kanban"] .card .actions .iconbtn,
+  body[data-view="kanban"] .card .actions .grow { display: none; }
+  body[data-view="kanban"] .card .actions .primary { height: 22px; padding: 0 8px; font-size: 10.5px; }
+  body[data-view="kanban"] .board-section.drop-target { outline-offset: -3px; }
+  /* touch/keyboard move: an inline disclosure, never clipped by the column */
+  .kanban-move { border-top: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 60%, var(--surface)); }
+  .kanban-move summary {
+    list-style: none; cursor: pointer; padding: 5px 8px 6px;
+    color: var(--muted); font-size: 10.5px; line-height: 1.35; white-space: nowrap;
+  }
+  .kanban-move summary::-webkit-details-marker { display: none; }
+  .kanban-move summary::after { content: " ▾"; }
+  .kanban-move[open] summary::after { content: " ▴"; }
+  .kanban-move summary:hover { color: var(--ink); }
+  .kanban-move summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .kanban-move-list { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 8px; }
+  .kanban-move-list button {
+    display: inline-flex; align-items: center; gap: 4px;
+    max-width: 100%; padding: 2px 6px; cursor: pointer;
+    border: 1px solid var(--line); border-radius: var(--radius);
+    background: var(--surface); color: var(--ink);
+    font: inherit; font-size: 10.5px;
+  }
+  .kanban-move-list button:hover { border-color: var(--accent); background: var(--surface-hover); }
+  .kanban-move-list button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .kanban-move-list .dot { width: 7px; height: 7px; }
+  @media (max-width: 640px) {
+    body[data-view="kanban"] #sections { scroll-snap-type: x mandatory; gap: 10px; }
+    body[data-view="kanban"] .board-section {
+      flex-basis: 85vw; width: 85vw; max-height: calc(100dvh - 235px);
+      scroll-snap-align: start;
+    }
+  }
   /* On a phone only the bars that change what you see stay pinned: title,
      layout controls and search. The group chips scroll away with the page, so
      the header can never eat the viewport. display:contents lets each bar be
@@ -1551,6 +1662,12 @@ try {
   }
   .tag-row .tag-row-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
   .tag-row .tag-row-count { flex: none; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+  .tag-row .tag-row-kanban {
+    display: inline-flex; align-items: center; gap: 4px; flex: none;
+    font-size: 10.5px; color: var(--muted); cursor: pointer; white-space: nowrap;
+  }
+  .tag-row .tag-row-kanban input { accent-color: var(--accent); width: 13px; height: 13px; margin: 0; cursor: pointer; }
+  .tag-row .tag-row-kanban:hover { color: var(--ink); }
   .tag-row button.tag-row-btn {
     flex: none; width: 26px; height: 26px; padding: 0; font: inherit; font-size: 13px; line-height: 1;
     cursor: pointer; border: 1px solid var(--line-strong); border-radius: 6px;
@@ -1670,7 +1787,7 @@ try {
    already right on the first frame, so nothing jumps once the page settles. */
 try {
   var savedView = localStorage.getItem("boards-view");
-  document.body.dataset.view = savedView === "list" || savedView === "bento" ? savedView : "card";
+  document.body.dataset.view = ["list", "bento", "kanban"].includes(savedView) ? savedView : "card";
 } catch (err) {
   document.body.dataset.view = "card";
 }
@@ -1706,6 +1823,7 @@ ${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
         <button type="button" class="view-btn" data-view="card" role="radio" aria-checked="true" title="การ์ด" tabindex="0">${ICON_VIEW_CARD}</button>
         <button type="button" class="view-btn" data-view="list" role="radio" aria-checked="false" title="รายการ" tabindex="-1">${ICON_VIEW_LIST}</button>
         <button type="button" class="view-btn" data-view="bento" role="radio" aria-checked="false" title="เบนโต" tabindex="-1">${ICON_VIEW_BENTO}</button>
+        <button type="button" class="view-btn" data-view="kanban" role="radio" aria-checked="false" title="คันบัน" tabindex="-1">${ICON_VIEW_KANBAN}</button>
       </div>
       <button class="themebtn" type="button" id="theme-toggle" aria-label="สลับเป็นโหมดมืด" title="สลับธีม"><span class="theme-glyph" aria-hidden="true">☾</span></button>
       <a class="app-link" id="new-board" href="${newBoardHref}">+ กระดานใหม่</a>
@@ -1723,6 +1841,7 @@ ${authBlock}    </div>
           </div>
           <span class="grow"></span>
           <button id="tag-manage" class="tag-manage" type="button"${canEditTags ? "" : " hidden"}>จัดการ tag</button>
+          <button id="kanban-cols" class="tag-manage kanban-cols" type="button" hidden>คอลัมน์</button>
         </div>
         <div class="bar-row">
           <div id="group-chips" role="group" aria-label="กรองตามกลุ่ม"></div>
@@ -1901,6 +2020,7 @@ ${roomModals}
   const tagbar = document.getElementById("tagbar");
   const tagChipsEl = document.getElementById("tag-chips");
   const tagManage = document.getElementById("tag-manage");
+  const kanbanCols = document.getElementById("kanban-cols");
   const groupby = document.getElementById("groupby");
   const toastEl = document.getElementById("toast");
   const banner = document.getElementById("server-banner");
@@ -2290,7 +2410,59 @@ ${roomModals}
     // Native HTML5 drag: no library, and every drop has a picker equivalent
     // for touch and keyboard users, so drag stays an enhancement.
     card.draggable = canEditTagsHere() && groupBy !== "none";
+    // A touch screen has no HTML5 drag at all, so every Kanban card carries
+    // the same move as a disclosure menu. It lists the other columns only.
+    if (currentView() === "kanban" && sectionKey && canEditTagsHere()) {
+      const move = kanbanMove(card, sectionKey);
+      if (move) card.appendChild(move);
+    }
     return card;
+  }
+
+  /* The keyboard/touch twin of a drop: one button per other column. A group
+     move is the same PATCH as commitGroup; a tag move is the same swap/add/
+     remove as dropOnTagFrame, including the inherited-tag refusal. */
+  function kanbanMove(card, sectionKey) {
+    const current =
+      groupBy === "group"
+        ? sectionKey
+        : sectionKey === "__notag__"
+          ? ""
+          : sectionKey.startsWith("tag:")
+            ? sectionKey.slice(4)
+            : "";
+    const options =
+      groupBy === "group"
+        ? groups
+            .map((group) => ({ kind: "group", value: group.id, label: group.name, color: group.color }))
+            .concat([{ kind: "group", value: "", label: "ไม่มีกลุ่ม", color: "slate" }])
+        : tags
+            .filter((tag) => tag.kanban)
+            .map((tag) => ({ kind: "tag", value: tag.id, label: tag.name, color: tag.color }))
+            .concat([{ kind: "tag", value: "", label: "ไม่มี tag", color: "slate" }]);
+    const others = options.filter((option) => option.value !== current);
+    if (!others.length) return null;
+    const details = document.createElement("details");
+    details.className = "kanban-move";
+    const summary = document.createElement("summary");
+    summary.textContent = "ย้ายไป…";
+    summary.title = "ย้ายไปคอลัมน์อื่น";
+    summary.setAttribute("aria-label", "ย้าย " + cardTitle(card.dataset.slug) + " ไปคอลัมน์อื่น");
+    details.appendChild(summary);
+    const list = document.createElement("div");
+    list.className = "kanban-move-list";
+    for (const option of others) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.moveKind = option.kind;
+      btn.dataset.moveTo = option.value;
+      if (option.kind === "tag") btn.dataset.fromTag = current;
+      btn.appendChild(dotFor(option.color));
+      btn.appendChild(document.createTextNode(option.label));
+      list.appendChild(btn);
+    }
+    details.appendChild(list);
+    return details;
   }
 
   /* ---------------------------------------------------------------- rooms */
@@ -3825,6 +3997,14 @@ ${roomModals}
 
   boardsEl.addEventListener("dragover", (event) => {
     if (!dragState) return;
+    // Near a horizontal edge, keep the column strip moving with the pointer so
+    // a drag can reach a column that is off screen.
+    if (currentView() === "kanban") {
+      const strip = document.getElementById("sections") || boardsEl;
+      const box = strip.getBoundingClientRect();
+      if (event.clientX > box.right - 90) strip.scrollLeft += 18;
+      else if (event.clientX < box.left + 90) strip.scrollLeft -= 18;
+    }
     const section = dragFrame(event);
     if (!section || !canDropOnFrame(section)) {
       clearDropTargets();
@@ -3874,6 +4054,34 @@ ${roomModals}
     clearDropTargets();
   });
 
+  /* The "ย้ายไป…" disclosure is the drop without a pointer drag. It reuses the
+     two commit paths, so the optimistic move, the toast and the rollback are
+     exactly the ones a drag gets. */
+  boardsEl.addEventListener("click", (event) => {
+    const item = event.target.closest && event.target.closest(".kanban-move-list button");
+    if (!item) return;
+    const card = item.closest(".card");
+    const details = item.closest(".kanban-move");
+    if (details) details.open = false;
+    if (!card) return;
+    const slug = card.dataset.slug;
+    const to = item.dataset.moveTo || "";
+    if (item.dataset.moveKind === "group") commitGroup(slug, to);
+    else dropOnTagFrame(slug, item.dataset.fromTag || "", to);
+  });
+  // one disclosure at a time, like the other popovers
+  boardsEl.addEventListener(
+    "toggle",
+    (event) => {
+      const open = event.target.closest && event.target.closest(".kanban-move");
+      if (!open || !open.open) return;
+      for (const other of boardsEl.querySelectorAll(".kanban-move[open]")) {
+        if (other !== open) other.open = false;
+      }
+    },
+    true,
+  );
+
   /* Choosing a row is the board's whole membership: one PATCH with groupId
      (null for ไม่มีกลุ่ม), the popover closes at once, and the card moves to its
      new section. A failed write puts the membership back and says so. */
@@ -3908,13 +4116,24 @@ ${roomModals}
   }
 
   /* ---------------------------------------------------------------- layout */
+  // Kanban columns read like a board: the freshest work sits at the top.
+  // Everywhere else keeps the catalogue's own order.
+  function newestFirst(slugs) {
+    if (currentView() !== "kanban") return slugs;
+    const updated = (slug) => Number(prototypes.get(slug)?.dataset.updated) || 0;
+    return slugs.slice().sort((a, b) => updated(b) - updated(a));
+  }
+
   // Cards are laid out into one section per group plus a final "ไม่มีกลุ่ม"
   // section. A board is filed under exactly one group, so it appears in exactly
   // one section (or under __none__). The master nodes stay detached.
   function layout() {
     const slugs = [...prototypes.keys()];
-    const groupFrames = groupBy === "group" && groups.length > 0;
-    const tagFrames = groupBy === "tag" && tagsLoaded;
+    const kanban = currentView() === "kanban";
+    // Kanban always keeps its columns, even the lone "ไม่มีกลุ่ม" one: an empty
+    // board is still a place to drop work. The other views keep the flat grid.
+    const groupFrames = groupBy === "group" && (groups.length > 0 || kanban);
+    const tagFrames = groupBy === "tag" && (tagsLoaded || kanban);
     /* no frames (flat view, no groups, or the groups API is down): keep the
        original flat grid and its id, so the page looks untouched */
     if (!groupFrames && !tagFrames) {
@@ -4009,7 +4228,7 @@ ${roomModals}
         gridBox.className = "grid";
         gridBox.id = "grid-" + key;
         toggle.setAttribute("aria-controls", gridBox.id);
-        for (const slug of buckets.get(key)) {
+        for (const slug of newestFirst(buckets.get(key))) {
           const card = cardCopy(slug, key);
           if (card) gridBox.appendChild(card);
         }
@@ -4019,13 +4238,19 @@ ${roomModals}
       }
     } else {
       /* ดูตาม Tag: one frame per tag the room has, plus ไม่มี tag. A board with
-         several effective tags appears in each of those frames on purpose. */
-      const keys = tags.map((tag) => "tag:" + tag.id);
+         several effective tags appears in each of those frames on purpose.
+         In Kanban only the tags flagged as columns get a frame; a board whose
+         tags are all off-column has no column and reads as ไม่มี tag. */
+      const columnTags = kanban ? tags.filter((tag) => tag.kanban) : tags;
+      const columnIds = new Set(columnTags.map((tag) => tag.id));
+      const keys = columnTags.map((tag) => "tag:" + tag.id);
       const buckets = new Map();
       for (const key of keys) buckets.set(key, []);
       const noTagBoards = [];
       for (const slug of slugs) {
-        const ids = [...new Set(boardTagsOf(slug).map((tag) => tag.id))].filter((id) => tagById(id));
+        const ids = [...new Set(boardTagsOf(slug).map((tag) => tag.id))].filter(
+          (id) => tagById(id) && (!kanban || columnIds.has(id)),
+        );
         if (!ids.length) {
           noTagBoards.push(slug);
           continue;
@@ -4035,7 +4260,7 @@ ${roomModals}
           if (buckets.has(key)) buckets.get(key).push(slug);
         }
       }
-      const sections = tags.map((tag) => ({
+      const sections = columnTags.map((tag) => ({
         key: "tag:" + tag.id,
         tag,
         label: tag.name,
@@ -4084,7 +4309,7 @@ ${roomModals}
         gridBox.className = "grid";
         gridBox.id = "grid-" + item.key.replace(/[^A-Za-z0-9_-]/g, "_");
         toggle.setAttribute("aria-controls", gridBox.id);
-        for (const slug of item.boards) {
+        for (const slug of newestFirst(item.boards)) {
           const card = cardCopy(slug, item.key);
           if (card && item.tag) card.dataset.fromTag = item.tag.id;
           if (card) gridBox.appendChild(card);
@@ -4258,7 +4483,8 @@ ${roomModals}
         seen.add(card.dataset.slug);
         visible += 1;
       }
-      section.hidden = visible === 0;
+      // a Kanban column stays on screen when empty: it is still a drop target
+      section.hidden = currentView() !== "kanban" && visible === 0;
       const total = section.querySelector(".sect-count");
       if (total) total.textContent = String(visible);
     }
@@ -4539,7 +4765,7 @@ ${roomModals}
   if (schemeQuery.addEventListener) schemeQuery.addEventListener("change", onSchemeChange);
 
   /* ------------------------------------------------------------ view modes */
-  const VIEWS = ["card", "list", "bento"];
+  const VIEWS = ["card", "list", "bento", "kanban"];
   const VIEW_KEY = "boards-view";
   const viewSwitch = document.getElementById("view-switch");
   const viewBtns = viewSwitch ? [...viewSwitch.querySelectorAll(".view-btn")] : [];
@@ -4562,16 +4788,25 @@ ${roomModals}
   function setView(mode, remember) {
     const next = VIEWS.includes(mode) ? mode : "card";
     document.body.dataset.view = next;
+    // Kanban needs a column axis: "ไม่จัดกลุ่ม" has none, so Tag is the honest
+    // fallback and is remembered like any other ดูตาม choice.
+    if (next === "kanban" && groupBy === "none") groupBy = "tag";
     if (remember) {
       try {
         localStorage.setItem(VIEW_KEY, next);
+        if (next === "kanban" && groupBy === "tag") localStorage.setItem(GROUPBY_KEY + ":" + currentRoom, groupBy);
       } catch (err) {
         /* private mode: still switches for this page */
       }
     }
     paintViewSwitch();
-    // the spans belong to bento only; the other two views keep their own grid
+    // the fallback above changed the ดูตาม axis: show it on the switch too
+    updateGroupByButtons();
+    // the spans belong to bento only; the other views keep their own grid
     syncBento();
+    syncBarChrome();
+    layout();
+    applyFilter();
   }
 
   if (viewSwitch) {
@@ -4649,6 +4884,11 @@ ${roomModals}
     groupChips.hidden = !hasGroups;
     if (tagbar) tagbar.hidden = !hasTags;
     if (tagManage) tagManage.hidden = !canEditTagsHere();
+    if (kanbanCols) {
+      // same gate as the tag manager button: whoever may edit tags may choose
+      // which of them are Kanban columns
+      kanbanCols.hidden = !(currentView() === "kanban" && groupBy === "tag" && !tagManage.hidden);
+    }
     updateGroupByButtons();
     if ((groupsLoaded || tagsLoaded) && !hasBarContent) {
       document.documentElement.setAttribute("data-bar-empty", "1");
@@ -4740,6 +4980,7 @@ ${roomModals}
       name: String(raw.name || "").trim() || raw.id,
       color: COLORS.includes(raw.color) ? raw.color : "slate",
       order: Number.isFinite(raw.order) ? raw.order : 0,
+      kanban: raw.kanban === true,
       boardCount: Number.isFinite(raw.boardCount) ? raw.boardCount : 0,
       groupCount: Number.isFinite(raw.groupCount) ? raw.groupCount : 0,
     };
@@ -4905,6 +5146,7 @@ ${roomModals}
   });
 
   tagManage.addEventListener("click", () => openTagManager(tagManage));
+  if (kanbanCols) kanbanCols.addEventListener("click", () => openTagManager(kanbanCols));
 
   groupChips.addEventListener("click", (event) => {
     const chip = event.target.closest(".chip");
@@ -5636,6 +5878,19 @@ ${roomModals}
       const count = document.createElement("span");
       count.className = "tag-row-count";
       count.textContent = boards + " กระดาน · " + groupsUsed + " กลุ่ม";
+      // per-room and shared: this checkbox is the column switch the Kanban bar
+      // opens, so both places read and write the same Tag.kanban flag
+      const kanbanLabel = document.createElement("label");
+      kanbanLabel.className = "tag-row-kanban";
+      kanbanLabel.title = "แสดงเป็นคอลัมน์ Kanban";
+      const kanbanBox = document.createElement("input");
+      kanbanBox.type = "checkbox";
+      kanbanBox.dataset.tagId = tag.id;
+      kanbanBox.checked = Boolean(tag.kanban);
+      kanbanBox.setAttribute("aria-label", "แสดง tag " + tag.name + " เป็นคอลัมน์ Kanban");
+      const kanbanText = document.createElement("span");
+      kanbanText.textContent = "คอลัมน์";
+      kanbanLabel.append(kanbanBox, kanbanText);
       const up = document.createElement("button");
       up.type = "button";
       up.className = "tag-row-btn tag-row-move";
@@ -5657,7 +5912,7 @@ ${roomModals}
       edit.className = "tag-row-btn tag-row-edit";
       edit.dataset.tagAct = "edit";
       edit.textContent = "แก้ไข";
-      row.append(dot, name, count, up, down, edit);
+      row.append(dot, name, count, kanbanLabel, up, down, edit);
       if (canDeleteTagsHere()) {
         const del = document.createElement("button");
         del.type = "button";
@@ -5736,6 +5991,46 @@ ${roomModals}
       });
   }
 
+  /* One checkbox is one PATCH: the room shares the column set, so everyone's
+     next Kanban render reads the same flag. A refusal restores the box. */
+  function commitKanbanColumn(box) {
+    const tag = tagById(box.dataset.tagId);
+    if (!tag || tagManagerBusy) {
+      if (tagManagerBusy) box.checked = !box.checked;
+      return;
+    }
+    const next = box.checked;
+    tagManagerBusy = true;
+    tagCreateBtn.disabled = true;
+    apiJson("PATCH", "/api/rooms/" + encodeURIComponent(currentRoom) + "/tags/" + encodeURIComponent(tag.id), {
+      kanban: next,
+    })
+      .then(({ ok, status, data }) => {
+        if (!ok) throw new Error(String(status));
+        const fresh = normalizeTag(data && data.tag);
+        if (fresh) tags = tags.map((entry) => (entry.id === fresh.id ? fresh : entry));
+        return loadTags();
+      })
+      .then(() => {
+        renderTagManager();
+        renderTagViews();
+        // a column can appear or disappear while the board is looking at it
+        if (currentView() === "kanban") {
+          layout();
+          applyFilter();
+        }
+        toast(next ? "แสดง “" + tag.name + "” เป็นคอลัมน์ Kanban แล้ว" : "เอา “" + tag.name + "” ออกจากคอลัมน์แล้ว");
+      })
+      .catch(() => {
+        box.checked = !next;
+        showTagNote("บันทึกคอลัมน์ Kanban ไม่สำเร็จ");
+      })
+      .finally(() => {
+        tagManagerBusy = false;
+        tagCreateBtn.disabled = false;
+      });
+  }
+
   function openTagDelete(tag, trigger) {
     if (!tag || !canDeleteTagsHere()) return;
     tagDeleteTarget = tag;
@@ -5804,6 +6099,11 @@ ${roomModals}
     } else if (act === "del" && tag) {
       openTagDelete(tag, button);
     }
+  });
+
+  tagListEl.addEventListener("change", (event) => {
+    const box = event.target.closest('input[type="checkbox"][data-tag-id]');
+    if (box) commitKanbanColumn(box);
   });
 
   tagListEl.addEventListener("keydown", (event) => {

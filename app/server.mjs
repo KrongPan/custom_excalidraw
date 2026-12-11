@@ -1847,7 +1847,12 @@ async function apiTagCreate(res, req, roomId) {
   const body = await readJsonBody(req, res);
   if (!body) return;
   try {
-    const tag = await dbStore.createTag(room.id, { name: body.name, color: body.color, order: body.order });
+    const tag = await dbStore.createTag(room.id, {
+      name: body.name,
+      color: body.color,
+      order: body.order,
+      kanban: body.kanban,
+    });
     log("tag created", tag.id, tag.name);
     scheduleGalleryRebuild();
     json(res, 201, { tag });
