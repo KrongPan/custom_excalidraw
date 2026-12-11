@@ -500,7 +500,6 @@ a{display:inline-block;background:#4a5bd6;color:#fff;text-decoration:none;paddin
 const boardDir = (id) => join(DATA_DIR, id);
 const scenePath = (id) => join(boardDir(id), "scene.excalidraw");
 const metaPath = (id) => join(boardDir(id), "meta.json");
-const themePath = (id) => join(boardDir(id), "theme");
 const historyDir = (id) => join(boardDir(id), "history");
 
 const legacyScenePath = (id) => join(DATA_DIR, `${id}.excalidraw`);
@@ -546,38 +545,6 @@ async function currentTheme(id) {
   } catch {
     return null;
   }
-}
-
-/**
- * The theme the board was last saved in, mirrored next to the scene. A board
- * written before the mirror existed teaches it once, on its first page view,
- * so no migration pass is needed and no request parses a scene twice.
- */
-async function readThemeMirror(id) {
-  try {
-    const theme = (await readFile(themePath(id), "utf8")).trim();
-    if (theme === "dark" || theme === "light") return theme;
-  } catch {
-    /* not written yet: fall through to the scene itself */
-  }
-  const theme = await currentTheme(id);
-  if (!theme) return null;
-  await writeAtomic(themePath(id), `${theme}\n`).catch(() => {});
-  return theme;
-}
-
-/**
- * The shell, painted in the board's own theme before the first frame. The
- * attribute lands on <html> so the CSS variables are already dark when the
- * page is first visible; without it a dark board paints light and switches.
- */
-async function themedShell(theme) {
-  const html = await readFile(join(APP_DIR, "index.html"), "utf8");
-  if (theme !== "dark" && theme !== "light") return html;
-  return html.replace(
-    /<html([^>]*)>/,
-    `<html$1 data-theme="${theme}" style="color-scheme:${theme}">`,
-  );
 }
 
 /** Move one flat file into place; rename keeps mtime, copy+unlink is the fallback. */
@@ -1100,12 +1067,6 @@ async function saveScene(id, scene, actor = null) {
   await mkdir(boardDir(id), { recursive: true });
   await sweepSceneTemps(boardDir(id)); // leftovers of a crashed writer, before adding another
   await writeAtomic(scenePath(id), `${JSON.stringify(scene, null, 2)}\n`);
-  // the theme is mirrored next to the scene, one line, written by this same
-  // function and nobody else: the shell reads it to paint the right colours
-  // before the scene has been fetched, instead of painting light and switching
-  const theme = themeOf(scene);
-  if (theme) await writeAtomic(themePath(id), `${theme}\n`);
-  else await rm(themePath(id), { force: true });
   await stampMetaActor(id, actor); // who last wrote the board rides with the board
 }
 
@@ -1847,7 +1808,12 @@ async function apiTagCreate(res, req, roomId) {
   const body = await readJsonBody(req, res);
   if (!body) return;
   try {
-    const tag = await dbStore.createTag(room.id, { name: body.name, color: body.color, order: body.order });
+    const tag = await dbStore.createTag(room.id, {
+      name: body.name,
+      color: body.color,
+      order: body.order,
+      kanban: body.kanban,
+    });
     log("tag created", tag.id, tag.name);
     scheduleGalleryRebuild();
     json(res, 201, { tag });
@@ -4478,9 +4444,8 @@ async function handleRequest(req, res) {
         return redirect(res, `/d/${encodeURIComponent(id)}`);
       }
       // the shell always renders; 404 tells the browser the board is missing.
-      // It is painted in the board's own theme so a dark board does not open
-      // light and switch itself a moment later.
-      const html = await themedShell(known ? await readThemeMirror(id) : null);
+      // The theme is chosen by the browser, so the shell is theme-neutral.
+      const html = await readFile(join(APP_DIR, "index.html"), "utf8");
       return send(res, known ? 200 : 404, html, {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-cache",

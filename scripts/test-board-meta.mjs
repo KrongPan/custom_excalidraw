@@ -316,7 +316,7 @@ try {
     const meta = await api(`/api/boards/${id}/meta`);
     assert.equal(meta.status, 200);
     assert.deepEqual(meta.body.tagDetails, [
-      { id: tag.id, roomId: defaultRoom, name: "ToDo", color: "slate", order: 0, source: "board", sourceId: id, createdAt: meta.body.tagDetails[0].createdAt, updatedAt: meta.body.tagDetails[0].updatedAt },
+      { id: tag.id, roomId: defaultRoom, name: "ToDo", color: "slate", order: 0, kanban: true, source: "board", sourceId: id, createdAt: meta.body.tagDetails[0].createdAt, updatedAt: meta.body.tagDetails[0].updatedAt },
     ]);
     const list = await api("/api/boards");
     assert.equal(list.status, 200);

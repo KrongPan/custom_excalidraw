@@ -158,8 +158,13 @@ export function boardCard(page, title) {
   return page.locator(".card").filter({ has: page.locator(".title-link", { hasText: title }) }).first();
 }
 
-export async function openCardMenu(page, title, kind = "group") {
-  const card = await boardCard(page, title);
-  await card.locator(`button.card-${kind}`).click();
-  return card.locator(kind === "group" ? ".group-menu" : ".room-pick-menu");
+export async function openMenuForCard(card) {
+  await card.locator("button.card-menu-btn").click();
+  const menu = card.page().locator("#card-menu");
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+export async function openBoardMenu(page, title) {
+  return openMenuForCard(boardCard(page, title));
 }

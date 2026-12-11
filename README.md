@@ -650,7 +650,7 @@ node scripts/test-server-http.mjs      # ส่งไฟล์: brotli/gzip, ETa
 node scripts/test-dockerfile.mjs       # image มีทุกโมดูลที่โค้ด import: อ่าน app/Dockerfile แล้วเทียบ import graph ของ server.mjs/build.mjs กับ COPY ของทุก stage, GALLERY_BUILD→page.mjs, CMD/ENTRYPOINT ต้องมีไฟล์จริง
 node scripts/test-drawdb.mjs           # drawDB: สร้างกระดานชนิด drawdb (type/version ใน DB), round-trip + optimistic version, พรีวิว PNG, shell/redirect ข้ามชนิด, export/history/restore, ลบครบ, การ์ด catalog, SPA ใต้ /drawdb/
 node scripts/e2e-drawdb.mjs            # drawDB ในเบราว์เซอร์: สร้าง/แก้/พรีวิว/version 409/ซ่อน Share/ไม่มี request ออกนอก origin
-node scripts/test-catalog-groups.mjs   # catalog + กลุ่ม: rename/delete/ย้ายกลุ่ม, mobile 393px, ธีม, 131 checks
+node scripts/test-catalog-groups.mjs   # catalog + กลุ่ม: rename/delete/ย้ายกลุ่ม, mobile 393px, ธีม, 133 checks
 node scripts/test-merge.mjs        # รวม/แยกช่อง (pure, ไม่ต้องมีเบราว์เซอร์)
 node scripts/soak-table.mjs --seed 1   # property test ของตาราง (สุ่มแก้แล้วตรวจ invariant ทุกก้าว)
 ```

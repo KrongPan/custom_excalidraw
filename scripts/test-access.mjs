@@ -270,11 +270,14 @@ const EVIL = { origin: "http://evil.example" };
 const localOrigin = (server) => ({ origin: `http://127.0.0.1:${server.port}` });
 
 /**
- * Whether the rendered page's card for `id` has a delete button. The inline
- * script names the same class, so match the markup's attribute order instead.
+ * Whether the rendered page's card for `id` offers delete in its ⋯ menu.
+ * The menu is client-rendered; the card carries the same server-side
+ * permission flag the menu reads, so this checks the offer without a browser.
  */
-const offersDelete = (page, id) =>
-  new RegExp(`class="iconbtn danger del" type="button" data-id="${id}"`).test(page);
+const offersDelete = (page, id) => {
+  const tag = page.match(new RegExp(`<article[^>]*data-slug="${id}"[^>]*>`));
+  return Boolean(tag && /data-can-delete="1"/.test(tag[0]));
+};
 
 /* --------------------------------------------------------------------- main */
 

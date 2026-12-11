@@ -8,33 +8,24 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/logo-32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/logo-180.png" />
     <meta name="theme-color" content="#f7f7f8" />
-    <!-- Pick the theme before the first byte is painted. The server already
-         stamped the board's saved theme onto <html>; a board that never stored
-         one follows this browser's last choice, and both fall back to light
-         (never to the OS setting). The saved scene stays the authority and
-         corrects a stale memory a moment later; this only stops a board from
-         painting one theme and switching itself to the other. -->
+    <!-- Pick the theme before the first byte is painted. It is one setting
+         for this browser, never a board's scene: a per-board or server-stamped
+         theme is ignored here, and no stored value means light (never the OS
+         setting). React reads this same key, so the first frame and every
+         later one agree. -->
     <script>
       try {
         var root = document.documentElement;
-        var theme = root.dataset.theme;
-        if (theme !== "dark" && theme !== "light") {
-          var m = location.pathname.match(/^\/b\/([^/?#]+)/);
-          var board = m && decodeURIComponent(m[1]);
-          theme =
-            (board && localStorage.getItem("boards-theme:" + board)) ||
-            localStorage.getItem("boards-theme");
-        }
-        if (theme === "dark" || theme === "light") {
-          root.dataset.theme = theme;
-          root.style.colorScheme = theme;
-          var scheme = document.querySelector('meta[name="color-scheme"]');
-          if (scheme) scheme.content = theme;
-          var color = document.querySelector('meta[name="theme-color"]');
-          if (color) color.content = theme === "dark" ? "#0f1011" : "#f7f7f8";
-        }
+        var theme = localStorage.getItem("boards-theme");
+        if (theme !== "dark" && theme !== "light") theme = "light";
+        root.dataset.theme = theme;
+        root.style.colorScheme = theme;
+        var scheme = document.querySelector('meta[name="color-scheme"]');
+        if (scheme) scheme.content = theme;
+        var color = document.querySelector('meta[name="theme-color"]');
+        if (color) color.content = theme === "dark" ? "#0f1011" : "#f7f7f8";
       } catch (e) {
-        /* private mode or a malformed key: the light default still paints */
+        /* private mode: the light default still paints */
       }
     </script>
     <!-- load Excalidraw's fonts from this server instead of a CDN -->

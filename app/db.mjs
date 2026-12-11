@@ -341,9 +341,9 @@ export async function putGroupStore(groups) {
 /* The three tags every room starts with. They are ordinary rows: rename,
  * recolour, reorder or delete them like any later tag. */
 const DEFAULT_TAGS = [
-  { key: "todo", name: "ToDo", color: "slate" },
-  { key: "in_progress", name: "InProgress", color: "amber" },
-  { key: "done", name: "Done", color: "teal" },
+  { key: "todo", name: "ToDo", color: "slate", kanban: true },
+  { key: "in_progress", name: "InProgress", color: "amber", kanban: true },
+  { key: "done", name: "Done", color: "teal", kanban: true },
 ];
 
 const tagView = (row) => ({
@@ -352,6 +352,7 @@ const tagView = (row) => ({
   name: row.name,
   color: row.color,
   order: row.order,
+  kanban: Boolean(row.kanban),
   createdAt: row.createdAt.toISOString(),
   updatedAt: row.updatedAt.toISOString(),
 });
@@ -390,7 +391,9 @@ async function seedDefaultTags(roomId) {
     const spec = DEFAULT_TAGS[order];
     const id = defaultTagId(room, spec.key);
     if (await db.tag.findUnique({ where: { id }, select: { id: true } })) continue;
-    await db.tag.create({ data: { id, roomId: room, name: spec.name, color: spec.color, order } });
+    await db.tag.create({
+      data: { id, roomId: room, name: spec.name, color: spec.color, order, kanban: spec.kanban === true },
+    });
   }
 }
 
@@ -433,6 +436,9 @@ export async function createTag(roomId, input = {}) {
   const name = tagName(input?.name);
   if (!name) throw new Error("tag name is required");
   const color = tagColor(input?.color) || "slate";
+  if (input?.kanban !== undefined && typeof input.kanban !== "boolean") {
+    throw new Error("tag kanban must be true or false");
+  }
   const wantedOrder = input?.order;
   return transaction(async () => {
     const db = client();
@@ -449,7 +455,9 @@ export async function createTag(roomId, input = {}) {
     do {
       id = newTagId();
     } while (await db.tag.findUnique({ where: { id }, select: { id: true } }));
-    await db.tag.create({ data: { id, roomId: room, name, color, order: position } });
+    await db.tag.create({
+      data: { id, roomId: room, name, color, order: position, kanban: input?.kanban === true },
+    });
     const ordered = [...siblings, { id }];
     ordered.splice(position, 0, ordered.pop());
     for (let at = 0; at < ordered.length; at += 1) {
@@ -478,6 +486,10 @@ export async function updateTag(roomId, id, patch = {}) {
       const color = tagColor(patch.color);
       if (!color) throw new Error("tag color is required");
       data.color = color;
+    }
+    if (Object.hasOwn(patch, "kanban")) {
+      if (typeof patch.kanban !== "boolean") throw new Error("tag kanban must be true or false");
+      data.kanban = patch.kanban;
     }
     const moving = Object.hasOwn(patch, "order");
     if (moving) {

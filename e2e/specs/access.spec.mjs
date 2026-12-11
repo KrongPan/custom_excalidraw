@@ -1,12 +1,13 @@
 import { test, expect } from "../helpers/fixtures.mjs";
-import { boardCard, openCatalog } from "../helpers/ui.mjs";
+import { boardCard, openBoardMenu, openCatalog } from "../helpers/ui.mjs";
 
 test.describe("access and security", () => {
   test("does not offer delete controls to a plain member", async ({ bobPage: page, bobApi, runtime }) => {
     await openCatalog(page, { room: runtime.room.id });
     const card = boardCard(page, "Sprint 42");
     await expect(card).toBeVisible();
-    await expect(card.locator("button.danger.del")).toHaveCount(0);
+    const menu = await openBoardMenu(page, "Sprint 42");
+    await expect(menu.locator('[data-action="delete"]')).toHaveCount(0);
     const response = await bobApi.call(`/api/boards/${runtime.boards[0].id}`, { method: "DELETE" });
     expect(response.status).toBe(404);
   });
