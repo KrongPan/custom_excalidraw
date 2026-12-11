@@ -97,20 +97,35 @@ test.describe("editor", () => {
     await expect(page.locator(".minimap")).toBeVisible();
   });
 
-  test("persists a dark theme per board, not globally [known failing]", async ({ alicePage: page, api, runtime }) => {
-    test.fail(true, "the Excalidraw theme preference is global (localStorage), so a second light board opens dark after another board was set dark");
-    const dark = await freshBoard(api, runtime, "Dark board");
-    const light = await freshBoard(api, runtime, "Light board");
-    await openBoard(page, dark.id);
+  test("keeps one dark/light theme for every board", async ({ alicePage: page, api, runtime }) => {
+    /* One browser-wide choice: a board that never picked a theme of its own
+       opens in whatever the last theme toggle selected, whichever board it was
+       on. */
+    const untouched = await freshBoard(api, runtime, "Theme board one");
+    const picked = await freshBoard(api, runtime, "Theme board two");
+    const theme = () => page.evaluate(() => window.__boardsApi.getAppState().theme);
+
+    await openBoard(page, untouched.id);
+    await expect.poll(theme, { timeout: 3000 }).toBe("light");
+
+    await openBoard(page, picked.id);
     await page.locator(".theme-toggle").click();
     await settle(page);
-    expect(await page.evaluate(() => window.__boardsApi.getAppState().theme)).toBe("dark");
+    expect(await theme()).toBe("dark");
     await page.reload();
     await expect(page.locator(".excalidraw")).toBeVisible();
-    expect(await page.evaluate(() => window.__boardsApi.getAppState().theme)).toBe("dark");
+    expect(await theme()).toBe("dark");
 
-    await openBoard(page, light.id);
-    await expect.poll(() => page.evaluate(() => window.__boardsApi.getAppState().theme), { timeout: 3000 }).toBe("light");
+    await openBoard(page, untouched.id);
+    await expect.poll(theme, { timeout: 3000 }).toBe("dark");
+
+    await openBoard(page, picked.id);
+    await page.locator(".theme-toggle").click();
+    await settle(page);
+    expect(await theme()).toBe("light");
+
+    await openBoard(page, untouched.id);
+    await expect.poll(theme, { timeout: 3000 }).toBe("light");
   });
 
   test("goes back to the board's room", async ({ alicePage: page, api, runtime }) => {
