@@ -455,7 +455,7 @@ async function main() {
   pass("hosted editor hides Share");
 
   // 3. Source link in the shell drawer.
-  await cdp.click("#history-open");
+  await frameEval(`(d) => d.querySelector('[data-hosted-action="history"]').click()`);
   await cdp.waitFor('document.querySelector("#history").classList.contains("open")', { label: "history drawer" });
   const source = await cdp.evaluate(`(() => {
     const a = document.querySelector(".drawer-foot a");
