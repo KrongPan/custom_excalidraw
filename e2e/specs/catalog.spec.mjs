@@ -1,5 +1,5 @@
 import { test, expect } from "../helpers/fixtures.mjs";
-import { boardCard, openCatalog } from "../helpers/ui.mjs";
+import { boardCard, openBoardMenu, openCatalog, openMenuForCard } from "../helpers/ui.mjs";
 
 const unique = (prefix) => `${prefix} ${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -10,12 +10,6 @@ function roomRow(page, name) {
 async function gotoRoom(page, name, id) {
   await roomRow(page, name).click();
   await expect(page).toHaveURL(new RegExp(`room=${id}`));
-}
-
-async function hoverCard(page, title) {
-  const card = boardCard(page, title);
-  await card.hover();
-  return card;
 }
 
 test.describe("catalogue and rooms", () => {
@@ -79,6 +73,50 @@ test.describe("catalogue and rooms", () => {
     await expect(boardCard(page, "Studio board")).toHaveCount(0);
   });
 
+  test("collapses the desktop room rail to an initial-only strip and remembers it", async ({ alicePage: page, runtime }) => {
+    await openCatalog(page, { room: runtime.room.id });
+    await expect(page.locator(".side")).toHaveCSS("width", "240px");
+    await page.locator("#side-collapse").click();
+    await expect(page.locator("html")).toHaveAttribute("data-side", "collapsed");
+    await expect(page.locator(".side")).toHaveCSS("width", "56px");
+    await expect(page.locator(".room-row-name").first()).toBeHidden();
+    await expect(page.locator(".room-initial").first()).toBeVisible();
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-side", "collapsed");
+    await expect(page.locator(".side")).toHaveCSS("width", "56px");
+    await page.locator("#side-collapse").click();
+    await expect(page.locator("html")).not.toHaveAttribute("data-side", "collapsed");
+    await expect(page.locator(".side")).toHaveCSS("width", "240px");
+  });
+
+  test("switches rooms from the collapsed rail and renders when storage is unavailable", async ({ alicePage: page, runtime }) => {
+    await openCatalog(page, { room: runtime.room.id });
+    await page.locator("#side-collapse").click();
+    await expect(page.locator("html")).toHaveAttribute("data-side", "collapsed");
+    await page.locator(`a.room-row[data-room="${runtime.studio.id}"]`).click();
+    await expect(page).toHaveURL(new RegExp(`room=${runtime.studio.id}`));
+    await expect(page.getByTestId("room-title")).toHaveText(runtime.studio.name);
+    await expect(page.locator("html")).toHaveAttribute("data-side", "collapsed");
+    await expect(page.locator(".side")).toHaveCSS("width", "56px");
+
+    await page.addInitScript(() => {
+      Object.defineProperty(Storage.prototype, "getItem", {
+        configurable: true,
+        value() { throw new DOMException("storage unavailable", "SecurityError"); },
+      });
+      Object.defineProperty(Storage.prototype, "setItem", {
+        configurable: true,
+        value() { throw new DOMException("storage unavailable", "SecurityError"); },
+      });
+    });
+    await page.reload();
+    await expect(page.getByTestId("room-title")).toHaveText(runtime.studio.name);
+    await expect(page.locator("html")).not.toHaveAttribute("data-side", "collapsed");
+    await expect(page.locator(".side")).toHaveCSS("width", "240px");
+    await expect(page.locator("#side-collapse")).toBeVisible();
+    await expect(page.locator("#boards")).toBeVisible();
+  });
+
   test("remembers the last room on a plain reload and applies per-board themes", async ({ alicePage: page, runtime }) => {
     await openCatalog(page, { room: runtime.studio.id });
     await expect(page.getByTestId("room-title")).toHaveText(runtime.studio.name);
@@ -108,9 +146,9 @@ test.describe("catalogue and rooms", () => {
     await expect(page.locator("#boards")).toBeVisible();
 
     const fresh = boardCard(page, "Untitled");
-    const target = (await fresh.count()) ? fresh : page.locator(`article.card[data-slug="${id}"]`);
-    const card = await hoverCard(page, (await fresh.count()) ? "Untitled" : id);
-    await card.locator("button.rename").click();
+    const targetCard = (await fresh.count()) ? fresh : page.locator(`article.card[data-slug="${id}"]`);
+    const menu = await openMenuForCard(targetCard);
+    await menu.locator('[data-action="rename"]').click();
     await expect(page.locator("#rename-modal")).toBeVisible();
     await page.locator("#rename-input").fill(title);
     await page.locator("#rename-save").click();
@@ -123,8 +161,8 @@ test.describe("catalogue and rooms", () => {
     expect((await api.call(`/api/boards/${id}`)).status).toBe(200);
     expect((await api.call(`/api/boards/${id}/meta`)).data.roomId).toBe(runtime.room.id);
 
-    const cardToDelete = await hoverCard(page, title);
-    await cardToDelete.locator("button.danger.del").click();
+    const deleteMenu = await openBoardMenu(page, title);
+    await deleteMenu.locator('[data-action="delete"]').click();
     await expect(page.locator("#del-modal")).toBeVisible();
     const hold = page.locator("#del-hold");
     const box = await hold.boundingBox();
@@ -142,9 +180,9 @@ test.describe("catalogue and rooms", () => {
     const board = await api.createBoard({ name: unique("Move me"), roomId: runtime.room.id });
     await api.renameBoard(board.id, "Move me");
     await openCatalog(page, { room: runtime.room.id });
-    const card = await hoverCard(page, "Move me");
-    await card.locator("button.card-room").click();
-    await card.locator(`.room-pick-menu button[data-room="${room.id}"]`).click();
+    const menu = await openBoardMenu(page, "Move me");
+    await menu.locator('[data-action="open-room"]').click();
+    await menu.locator(`[data-action="move-room"][data-value="${room.id}"]`).click();
     await expect(page.locator("#move-modal")).toBeVisible();
     await page.locator("#move-confirm").click();
     await expect(page.locator("#move-modal")).toBeHidden();
@@ -202,14 +240,15 @@ test.describe("catalogue and rooms", () => {
     await openCatalog(page, { room: runtime.room.id });
     await expect(page.locator("#room-edit")).toBeVisible();
     await expect(page.locator("#room-delete")).toBeHidden(); // hidden until the edit dialog opens
-    const aliceCard = await hoverCard(page, "Release notes");
-    await expect(aliceCard.locator("button.danger.del")).toBeVisible();
+    const aliceMenu = await openBoardMenu(page, "Release notes");
+    await expect(aliceMenu.locator('[data-action="delete"]')).toBeVisible();
+    await page.keyboard.press("Escape");
 
     await openCatalog(bobPage, { room: runtime.room.id });
     await expect(bobPage.getByTestId("room-title")).toHaveText(runtime.room.name);
-    const bobCard = boardCard(bobPage, "Release notes");
-    await bobCard.hover();
-    await expect(bobCard.locator("button.danger.del")).toHaveCount(0);
+    const bobMenu = await openBoardMenu(bobPage, "Release notes");
+    await expect(bobMenu.locator('[data-action="delete"]')).toHaveCount(0);
+    await bobPage.keyboard.press("Escape");
     await bobPage.locator("#room-edit").click();
     await expect(bobPage.locator("#room-name")).toHaveAttribute("readonly", "");
     await expect(bobPage.locator("#room-delete")).toBeHidden();

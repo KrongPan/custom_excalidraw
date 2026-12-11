@@ -8,7 +8,7 @@
  *   - app/server.mjs on an OS-assigned port,
  *   - headless Chrome (CDP over the WebSocket built into Node 22+).
  *
- * It then checks the catalogue's view modes (card / list / bento), the
+ * It then checks the catalogue's view modes (card / list / bento / kanban), the
  * collapsible group bar, and the behaviour that predates them (search, group
  * sections, section folding, console errors).  Everything is reported as
  * `PASS <name> — <evidence>` / `FAIL <name> — <reason>` and the process exits
@@ -1023,15 +1023,15 @@ async function main() {
     };
   });
 
-  await runCheck("view switch exposes three modes in a radiogroup", async () => {
+  await runCheck("view switch exposes four modes in a radiogroup", async () => {
     const state = await viewState();
-    const expected = ["bento", "card", "list"];
+    const expected = ["bento", "card", "kanban", "list"];
     const modes = [...state.modes].sort();
     return {
       ok:
         state.switchExists &&
         state.role === "radiogroup" &&
-        state.total === 3 &&
+        state.total === 4 &&
         JSON.stringify(modes) === JSON.stringify(expected) &&
         state.checked.length === 1,
       detail: state.switchExists

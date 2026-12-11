@@ -110,6 +110,9 @@ model Tag {
   name      String
   color     String
   order     Int
+  /// Show this tag as a Kanban column in the room's catalogue. Shared by
+  /// everyone in the room; the three starter tags default to true.
+  kanban    Boolean  @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

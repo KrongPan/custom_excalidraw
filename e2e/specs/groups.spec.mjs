@@ -1,5 +1,5 @@
 import { test, expect } from "../helpers/fixtures.mjs";
-import { boardCard, openCatalog } from "../helpers/ui.mjs";
+import { boardCard, openBoardMenu, openCatalog } from "../helpers/ui.mjs";
 
 const unique = (prefix) => `${prefix} ${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -14,10 +14,9 @@ async function createGroup(page, name, color = "violet") {
 }
 
 async function assignBoard(page, title, groupId) {
-  const card = boardCard(page, title);
-  await card.hover();
-  await card.locator("button.card-group").click();
-  await card.locator(`.group-menu input[type="radio"][value="${groupId}"]`).check({ force: true });
+  const menu = await openBoardMenu(page, title);
+  await menu.locator('[data-action="open-group"]').click();
+  await menu.locator(`[data-action="commit-group"][data-value="${groupId}"]`).click();
   const section = page.locator(`section.board-section[data-group="${groupId}"]`);
   await expect(section).toBeVisible();
   return section;

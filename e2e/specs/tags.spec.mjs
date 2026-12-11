@@ -40,10 +40,22 @@ async function openTagView(page) {
   await expect(page.locator("#tagbar")).toBeVisible();
 }
 
+// Playwright scrolls a drag target into view before pressing the source; with a
+// long catalogue that moves the source under the pointer. Give both frames one
+// viewport so the native drag starts on the card the locator names.
+async function fitWholeCatalogue(page) {
+  const height = await page.evaluate(() =>
+    Math.ceil(Math.max(document.documentElement.scrollHeight, document.body.scrollHeight)),
+  );
+  await page.setViewportSize({ width: 1440, height: Math.min(8000, Math.max(900, height)) });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.waitForTimeout(50);
+}
+
 async function openCardTagPicker(page, title) {
   const card = boardCard(page, title);
   await card.locator("button.card-tags").click();
-  await expect(card.locator(".tag-menu")).toBeVisible();
+  await expect(page.locator("#tag-popover")).toBeVisible();
   return card;
 }
 
@@ -82,7 +94,7 @@ test.describe("tags", () => {
     await openCatalog(page, { room: runtime.room.id });
 
     const card = await openCardTagPicker(page, "Tagged board");
-    await card.locator(`.tag-menu input[data-tag-id="${tag.id}"]`).check({ force: true });
+    await page.locator(`#tag-popover input[data-tag-id="${tag.id}"]`).check({ force: true });
     await expect(card.locator(`.tag-chip[data-tag-id="${tag.id}"]`)).toBeVisible();
     await expect.poll(async () => (await api.boardTags(board.id)).map((one) => one.id)).toContain(tag.id);
 
@@ -95,7 +107,7 @@ test.describe("tags", () => {
     const section = page.locator(`section.board-section[data-group="${group.id}"]`);
     await expect(section).toBeVisible();
     await section.locator(`.sect-tag-btn[data-group="${group.id}"]`).click();
-    const groupMenu = section.locator(".sect-tag-menu");
+    const groupMenu = page.locator("#tag-popover");
     await expect(groupMenu).toBeVisible();
     await groupMenu.locator(`input[data-tag-id="${tag.id}"]`).check({ force: true });
     await expect(section.locator(`.sect-tags .tag-chip[data-tag-id="${tag.id}"]`)).toBeVisible();
@@ -123,7 +135,7 @@ test.describe("tags", () => {
   test("drag between group frames moves the board", async ({ alicePage: page, api, runtime }) => {
     // both frames must be on screen at once: a native HTML5 drag does not
     // auto-scroll the catalogue while the pointer is held down
-    await page.setViewportSize({ width: 1440, height: 1600 });
+    await page.setViewportSize({ width: 1440, height: 2400 });
     await newBoard(api, runtime.room.id, "Drag source");
     await openCatalog(page, { room: runtime.room.id });
     const sourceName = unique("Drag A");
@@ -142,6 +154,7 @@ test.describe("tags", () => {
     await api.setGroup(dragged.id, source.id);
     await page.reload();
     await expect(page.locator("#boards")).toBeVisible();
+    await fitWholeCatalogue(page);
 
     const from = page.locator(`section.board-section[data-group="${source.id}"] .card[data-slug="${dragged.id}"]`);
     const to = page.locator(`section.board-section[data-group="${target.id}"] .sect-head`);
@@ -161,6 +174,7 @@ test.describe("tags", () => {
     await api.addBoardTag(anchor.id, toTag.id);
     await openCatalog(page, { room: runtime.room.id });
     await openTagView(page);
+    await fitWholeCatalogue(page);
 
     const from = tagSection(page, fromTag.id).locator(`.card[data-slug="${board.id}"]`);
     const to = tagSection(page, toTag.id);
@@ -172,7 +186,7 @@ test.describe("tags", () => {
   });
 
   test("an inherited group tag is shown but cannot be removed or dragged off", async ({ alicePage: page, api, runtime }) => {
-    await page.setViewportSize({ width: 1440, height: 1600 });
+    await page.setViewportSize({ width: 1440, height: 2400 });
     const groupName = unique("Inherit group");
     await newBoard(api, runtime.room.id, "Inherited board");
     await newBoard(api, runtime.room.id, "Inherited anchor");
@@ -194,12 +208,13 @@ test.describe("tags", () => {
     const card = boardCard(page, "Inherited board");
     await expect(card.locator(`.tag-chip[data-tag-id="${inherited.id}"].inherited`)).toBeVisible();
     await openCardTagPicker(page, "Inherited board");
-    const box = card.locator(`.tag-menu input[data-tag-id="${inherited.id}"]`);
+    const box = page.locator(`#tag-popover input[data-tag-id="${inherited.id}"]`);
     await expect(box).toBeDisabled();
-    await expect(card.locator(".tag-menu .tag-note")).toContainText("มาจากกลุ่ม");
+    await expect(page.locator("#tag-popover .tag-note")).toContainText("มาจากกลุ่ม");
     await page.keyboard.press("Escape");
 
     await openTagView(page);
+    await fitWholeCatalogue(page);
     const from = tagSection(page, inherited.id).locator(`.card[data-slug="${board.id}"]`);
     const to = tagSection(page, other.id).locator(".sect-head");
     await expect(from).toBeVisible();

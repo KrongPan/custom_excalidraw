@@ -18,7 +18,8 @@ import { createServer } from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { renderPage } from "../gallery/page.mjs";
+
+const { renderPage } = await import(new URL("../gallery/page.mjs", import.meta.url).href);
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -674,11 +675,11 @@ async function main() {
 
     /* --------------------------------------------------------- board picker */
     await cdp.click(`.card[data-slug="${slugOf.alpha}"] button.card-tags`);
-    await cdp.waitFor(`!document.querySelector('.card[data-slug="${slugOf.alpha}"] .tag-menu').hidden`, {
+    await cdp.waitFor(`!document.querySelector('#tag-popover').hidden`, {
       label: "board picker open",
     });
     const picker = await cdp.evaluate(`(() => {
-      const menu = document.querySelector('.card[data-slug="${slugOf.alpha}"] .tag-menu');
+      const menu = document.querySelector('#tag-popover');
       return {
         options: [...menu.querySelectorAll(".tag-option")].map((row) => ({
           name: row.querySelector(".opt-name").textContent,
@@ -698,12 +699,15 @@ async function main() {
     await cdp.screenshot(path.join(OUT, "02-tag-picker-board-inherited.png"));
 
     await cdp.evaluate(`(() => {
-      const menu = document.querySelector('.card[data-slug="${slugOf.alpha}"] .tag-menu');
+      const menu = document.querySelector('#tag-popover');
       const input = [...menu.querySelectorAll(".tag-option")].find((row) => row.querySelector(".opt-name").textContent === "ด่วน").querySelector("input");
       input.click();
     })()`);
     await cdp.waitFor(`__t.cardIn('.board-section[data-group="${G1}"]', "${slugOf.alpha}").querySelectorAll('.tag-chips .tag-chip').length >= 3`, {
       label: "own tag added",
+    });
+    await cdp.waitFor(`!document.querySelector('#tag-popover')?.hasAttribute('aria-busy')`, {
+      label: "tag picker settled after add",
     });
     check(
       "picker: checking a tag adds it to the board",
@@ -713,7 +717,7 @@ async function main() {
     );
 
     await cdp.evaluate(`(() => {
-      const menu = document.querySelector('.card[data-slug="${slugOf.alpha}"] .tag-menu');
+      const menu = document.querySelector('#tag-popover');
       const input = [...menu.querySelectorAll(".tag-option")].find((row) => row.querySelector(".opt-name").textContent === "ด่วน").querySelector("input");
       input.click();
     })()`);
@@ -734,11 +738,11 @@ async function main() {
     })()`);
     check("groups: the header shows the group's own tags", groupHead.includes("Done"), JSON.stringify(groupHead));
     await cdp.click(`.board-section[data-group="${G1}"] .sect-tag-btn`);
-    await cdp.waitFor(`!document.querySelector('.board-section[data-group="${G1}"] .sect-tag-menu').hidden`, {
+    await cdp.waitFor(`!document.querySelector('#tag-popover').hidden`, {
       label: "group picker open",
     });
     await cdp.evaluate(`(() => {
-      const menu = document.querySelector('.board-section[data-group="${G1}"] .sect-tag-menu');
+      const menu = document.querySelector('#tag-popover');
       const input = [...menu.querySelectorAll(".tag-option")].find((row) => row.querySelector(".opt-name").textContent === "InProgress").querySelector("input");
       input.click();
     })()`);
@@ -750,14 +754,14 @@ async function main() {
 
     // add and remove one more group tag, so removal is covered without
     // disturbing the Done/InProgress inheritance the later checks rely on
-    if (await cdp.evaluate(`document.querySelector('.board-section[data-group="${G1}"] .sect-tag-menu').hidden`)) {
+    if (await cdp.evaluate(`document.querySelector('#tag-popover').hidden`)) {
       await cdp.click(`.board-section[data-group="${G1}"] .sect-tag-btn`);
-      await cdp.waitFor(`!document.querySelector('.board-section[data-group="${G1}"] .sect-tag-menu').hidden`, {
+      await cdp.waitFor(`!document.querySelector('#tag-popover').hidden`, {
         label: "group picker reopened for add",
       });
     }
     await cdp.evaluate(`(() => {
-      const menu = document.querySelector('.board-section[data-group="${G1}"] .sect-tag-menu');
+      const menu = document.querySelector('#tag-popover');
       const input = [...menu.querySelectorAll(".tag-option")].find((row) => row.querySelector(".opt-name").textContent === "ด่วน").querySelector("input");
       input.click();
     })()`);
@@ -765,15 +769,15 @@ async function main() {
       label: "temporary group tag added",
     });
     await sleep(300);
-    const groupMenuOpen = !(await cdp.evaluate(`document.querySelector('.board-section[data-group="${G1}"] .sect-tag-menu').hidden`));
+    const groupMenuOpen = !(await cdp.evaluate(`document.querySelector('#tag-popover').hidden`));
     if (!groupMenuOpen) {
       await cdp.click(`.board-section[data-group="${G1}"] .sect-tag-btn`);
-      await cdp.waitFor(`!document.querySelector('.board-section[data-group="${G1}"] .sect-tag-menu').hidden`, {
+      await cdp.waitFor(`!document.querySelector('#tag-popover').hidden`, {
         label: "group picker reopened",
       });
     }
     await cdp.evaluate(`(() => {
-      const menu = document.querySelector('.board-section[data-group="${G1}"] .sect-tag-menu');
+      const menu = document.querySelector('#tag-popover');
       const input = [...menu.querySelectorAll(".tag-option")].find((row) => row.querySelector(".opt-name").textContent === "ด่วน").querySelector("input");
       input.click();
     })()`);
@@ -783,11 +787,11 @@ async function main() {
     check("groups: unchecking a tag removes it from the group", wrote("DELETE", `/api/groups/${G1}/tags/${T.urgent}`));
 
     await cdp.click(`.card[data-slug="${slugOf.alpha}"] button.card-tags`);
-    await cdp.waitFor(`!document.querySelector('.card[data-slug="${slugOf.alpha}"] .tag-menu').hidden`, {
+    await cdp.waitFor(`!document.querySelector('#tag-popover').hidden`, {
       label: "board picker reopened",
     });
     const nowInherited = await cdp.evaluate(`(() => {
-      const menu = document.querySelector('.card[data-slug="${slugOf.alpha}"] .tag-menu');
+      const menu = document.querySelector('#tag-popover');
       const row = [...menu.querySelectorAll(".tag-option")].find((entry) => entry.querySelector(".opt-name").textContent === "InProgress");
       return row ? { checked: row.querySelector("input").checked, disabled: row.querySelector("input").disabled } : null;
     })()`);
@@ -796,8 +800,95 @@ async function main() {
       Boolean(nowInherited && nowInherited.checked && nowInherited.disabled),
       JSON.stringify(nowInherited),
     );
-    await cdp.evaluate(`document.body.click()`);
+    await cdp.evaluate(`document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`);
     await sleep(100);
+
+    /* ------------------------------------------- floating picker behaviour */
+    const heightsBefore = await cdp.evaluate(`[...document.querySelectorAll("#boards .card:not([hidden])")].map((card) => Math.round(card.getBoundingClientRect().height))`);
+    await cdp.click(`.card[data-slug="${slugOf.alpha}"] button.card-tags`);
+    await cdp.waitFor(`!document.querySelector('#tag-popover').hidden`, { label: "floating picker open" });
+    await sleep(120);
+    const floating = await cdp.evaluate(`(() => {
+      const menu = document.querySelector('#tag-popover');
+      const trigger = document.querySelector('.card[data-slug="${slugOf.alpha}"] button.card-tags');
+      const box = menu.getBoundingClientRect();
+      const anchor = trigger.getBoundingClientRect();
+      return {
+        position: getComputedStyle(menu).position,
+        z: Number(getComputedStyle(menu).zIndex),
+        left: Math.round(box.left),
+        right: Math.round(box.right),
+        top: Math.round(box.top),
+        bottom: Math.round(box.bottom),
+        viewport: window.innerWidth,
+        viewportH: window.innerHeight,
+        anchorBottom: Math.round(anchor.bottom),
+        heights: [...document.querySelectorAll("#boards .card:not([hidden])")].map((card) => Math.round(card.getBoundingClientRect().height)),
+        focus: document.activeElement && document.activeElement.className,
+      };
+    })()`);
+    check(
+      "picker: floats above the cards without changing any card height",
+      floating.position === "fixed" &&
+        floating.z >= 80 &&
+        JSON.stringify(floating.heights) === JSON.stringify(heightsBefore),
+      JSON.stringify({ before: heightsBefore, after: floating.heights, position: floating.position, z: floating.z }),
+    );
+    check(
+      "picker: opens inside the viewport with its search focused",
+      floating.left >= 8 && floating.right <= floating.viewport - 8 &&
+        floating.top >= 8 && floating.bottom <= floating.viewportH - 8 &&
+        /tag-search/.test(floating.focus || ""),
+      JSON.stringify(floating),
+    );
+    const keyboard = await cdp.evaluate(`(() => {
+      const menu = document.querySelector('#tag-popover');
+      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      const afterDown = document.activeElement && document.activeElement.dataset.tagId;
+      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      return {
+        afterDown,
+        hidden: menu.hidden,
+        focusBack: document.activeElement === document.querySelector('.card[data-slug="${slugOf.alpha}"] button.card-tags'),
+      };
+    })()`);
+    check(
+      "picker: arrow keys walk the options and Escape returns focus to the trigger",
+      Boolean(keyboard.afterDown) && keyboard.hidden && keyboard.focusBack,
+      JSON.stringify(keyboard),
+    );
+
+    // near the bottom edge it flips above the trigger instead of leaving the viewport
+    await cdp.evaluate(`(() => {
+      const spacer = document.createElement("div");
+      spacer.id = "flip-spacer";
+      spacer.style.height = "600px";
+      document.body.prepend(spacer);
+      const trigger = document.querySelector('.card[data-slug="${slugOf.alpha}"] button.card-tags');
+      const y = trigger.getBoundingClientRect().top + window.scrollY - window.innerHeight + trigger.offsetHeight + 24;
+      window.scrollTo(0, Math.max(0, y));
+    })()`);
+    await sleep(250);
+    await cdp.evaluate(`document.querySelector('.card[data-slug="${slugOf.alpha}"] button.card-tags').click()`);
+    await cdp.waitFor(`!document.querySelector('#tag-popover').hidden`, { label: "flipped picker open" });
+    await sleep(120);
+    const flipped = await cdp.evaluate(`(() => {
+      const menu = document.querySelector('#tag-popover');
+      const trigger = document.querySelector('.card[data-slug="${slugOf.alpha}"] button.card-tags');
+      const box = menu.getBoundingClientRect();
+      const anchor = trigger.getBoundingClientRect();
+      return { top: Math.round(box.top), bottom: Math.round(box.bottom), anchorTop: Math.round(anchor.top), viewportH: window.innerHeight };
+    })()`);
+    check(
+      "picker: flips above a trigger near the bottom edge",
+      flipped.top >= 8 && flipped.bottom <= flipped.viewportH - 8 && flipped.bottom <= flipped.anchorTop,
+      JSON.stringify(flipped),
+    );
+    await cdp.evaluate(`document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`);
+    await cdp.evaluate(`document.getElementById("flip-spacer")?.remove()`);
+    await sleep(100);
+    const closedOutside = await cdp.evaluate(`document.querySelector('#tag-popover').hidden`);
+    check("picker: a click outside closes it", closedOutside === true, String(closedOutside));
 
     /* -------------------------------------------------------------- filter */
     await cdp.click(`#tag-chips .tag-filter-chip[data-tag="${T.todo}"]`);
@@ -966,11 +1057,11 @@ async function main() {
     state.failNext = { method: "POST", prefix: `/api/boards/${slugOf.beta}/tags` };
     await cdp.evaluate(`(() => { const t = document.getElementById("toast"); t.hidden = true; t.textContent = ""; })()`);
     await cdp.click(`.card[data-slug="${slugOf.beta}"] button.card-tags`);
-    await cdp.waitFor(`!document.querySelector('.card[data-slug="${slugOf.beta}"] .tag-menu').hidden`, {
+    await cdp.waitFor(`!document.querySelector('#tag-popover').hidden`, {
       label: "beta picker open",
     });
     await cdp.evaluate(`(() => {
-      const menu = document.querySelector('.card[data-slug="${slugOf.beta}"] .tag-menu');
+      const menu = document.querySelector('#tag-popover');
       const input = [...menu.querySelectorAll(".tag-option")].find((row) => row.querySelector(".opt-name").textContent === "ToDo").querySelector("input");
       input.click();
     })()`);
@@ -1074,8 +1165,12 @@ async function main() {
       JSON.stringify(darkToastContrast),
     );
     await cdp.evaluate(`(() => { const t = document.getElementById("toast"); t.classList.remove("on"); t.hidden = true; })()`);
+    await cdp.evaluate(`document.querySelector('.card:not([hidden]) button.card-tags').click()`);
+    await cdp.waitFor(`!document.querySelector('#tag-popover').hidden`, { label: "dark picker open" });
+    await sleep(120);
     await cdp.quiet();
     await cdp.screenshot(path.join(OUT, "08-dark.png"));
+    await cdp.evaluate(`document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`);
 
     await cdp.click("#theme-toggle");
     await cdp.waitFor(`document.documentElement.dataset.theme === "light"`, { label: "light theme" });
@@ -1095,8 +1190,22 @@ async function main() {
       mobile.scrollWidth <= mobile.innerWidth + 1 && mobile.bodyWidth <= mobile.innerWidth + 1,
       JSON.stringify(mobile),
     );
+    await cdp.evaluate(`document.querySelector('.card:not([hidden]) button.card-tags').click()`);
+    await cdp.waitFor(`!document.querySelector('#tag-popover').hidden`, { label: "mobile picker open" });
+    await sleep(120);
+    const mobilePicker = await cdp.evaluate(`(() => {
+      const box = document.querySelector('#tag-popover').getBoundingClientRect();
+      return { left: Math.round(box.left), right: Math.round(box.right), width: Math.round(box.width), viewport: window.innerWidth, overflow: document.documentElement.scrollWidth - window.innerWidth };
+    })()`);
+    check(
+      "mobile 375px: the picker keeps 8px gutters and never widens the page",
+      mobilePicker.left >= 8 && mobilePicker.right <= mobilePicker.viewport - 8 &&
+        mobilePicker.width <= mobilePicker.viewport - 16 && mobilePicker.overflow <= 1,
+      JSON.stringify(mobilePicker),
+    );
     await cdp.quiet();
     await cdp.screenshot(path.join(OUT, "09-mobile.png"));
+    await cdp.evaluate(`document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`);
 
     // the rollback check deliberately makes one request answer 500, so only
     // real script errors count here

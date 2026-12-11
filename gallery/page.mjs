@@ -131,6 +131,8 @@ export function renderPage(entries, generatedAt, catalogue = null) {
     '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"/></svg>';
   const ICON_CHECK =
     '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
+  const ICON_MORE =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>';
   // three layouts for the board list: two tall cards, rows, and a bento tile set
   const ICON_VIEW_CARD =
     '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="3.5" width="7" height="17" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="17" rx="1.8"/></svg>';
@@ -138,6 +140,9 @@ export function renderPage(entries, generatedAt, catalogue = null) {
     '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="4.5" height="4.5" rx="1.2"/><path d="M10.5 6.2h10.5"/><rect x="3" y="9.8" width="4.5" height="4.5" rx="1.2"/><path d="M10.5 12h10.5"/><rect x="3" y="15.5" width="4.5" height="4.5" rx="1.2"/><path d="M10.5 17.8h10.5"/></svg>';
   const ICON_VIEW_BENTO =
     '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="9.5" height="9.5" rx="1.8"/><rect x="15" y="3" width="6" height="4.5" rx="1.4"/><rect x="15" y="10" width="6" height="11" rx="1.8"/><rect x="3" y="15" width="9.5" height="6" rx="1.4"/></svg>';
+  // four layouts: cards, rows, bento tiles, and columns with a header each
+  const ICON_VIEW_KANBAN =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3.5" width="5" height="17" rx="1.4"/><rect x="9.5" y="3.5" width="5" height="17" rx="1.4"/><rect x="16" y="3.5" width="5" height="17" rx="1.4"/><path d="M3.8 7.5h3.4M10.3 7.5h3.4M16.8 7.5h3.4"/></svg>';
 
   /* ---- rooms ---------------------------------------------------------------
      One request renders one room. `entries` is already filtered by the caller
@@ -236,6 +241,7 @@ export function renderPage(entries, generatedAt, catalogue = null) {
         on ? ' aria-current="page"' : ""
       } title="${escapeHtml(room.name)} — ${room.boardCount} กระดาน">
           <span class="dot ${room.color}"></span>
+          <span class="room-initial" aria-hidden="true">${escapeHtml(Array.from(room.name)[0] || "")}</span>
           <span class="room-row-name">${escapeHtml(room.name)}</span>
           <span class="room-row-count" title="จำนวนกระดาน">${room.boardCount}</span>
         </a>`;
@@ -245,14 +251,14 @@ export function renderPage(entries, generatedAt, catalogue = null) {
   const roomTitle = currentRoom ? currentRoom.name : "Boards";
   const roomSidebar = showRooms
     ? `  <aside class="side" id="sidebar" aria-label="ห้อง">
-    <div class="side-brand"><img src="/gallery/logo-64.png" alt="" width="24" height="24" decoding="async"><b>Boards</b><span class="grow"></span><button type="button" class="side-close" id="side-close" aria-label="ปิดรายการห้อง"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" /></svg></button></div>
+    <div class="side-brand"><img src="/gallery/logo-64.png" alt="" width="24" height="24" decoding="async"><b>Boards</b><span class="grow"></span><button type="button" class="side-collapse" id="side-collapse" aria-controls="sidebar" aria-expanded="true" aria-label="ย่อแถบห้อง" title="ย่อแถบห้อง"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5L4 6l3.5 3.5" /></svg></button><button type="button" class="side-close" id="side-close" aria-label="ปิดรายการห้อง"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" /></svg></button></div>
     <div class="side-head"><span>ห้องของฉัน</span><span class="side-head-meta"><span class="side-count" id="side-count" title="จำนวนห้อง">${roomList.length} ห้อง</span></span></div>
     <nav class="side-rooms" id="side-rooms" aria-label="รายชื่อห้อง">
 ${roomRows}
     </nav>
     <div class="side-foot">
-      <button type="button" class="room-act" id="room-new"${canCreateRoom ? "" : " hidden"}>+ ห้องใหม่</button>
-      <button type="button" class="room-act" id="room-edit">จัดการห้องนี้</button>${
+      <button type="button" class="room-act" id="room-new" title="ห้องใหม่" aria-label="ห้องใหม่"${canCreateRoom ? "" : " hidden"}><span class="room-act-icon" aria-hidden="true">+</span><span class="room-act-label">ห้องใหม่</span></button>
+      <button type="button" class="room-act" id="room-edit" title="จัดการห้องนี้" aria-label="จัดการห้องนี้"><span class="room-act-icon" aria-hidden="true">⚙</span><span class="room-act-label">จัดการห้องนี้</span></button>${
         noneMode ? `\n      <p class="room-note">ยังไม่ได้เชื่อมระบบผู้ใช้ — ทุกคนเห็นทุกห้อง</p>` : ""
       }
     </div>
@@ -358,11 +364,13 @@ ${roomRows}
       // data-elements is what the packer ranks a section's tiles by, so the big
       // tile goes to the busiest board in that section rather than to a board
       // that happens to clear a fixed threshold.
-      return `      <article class="card" data-testid="board-card" data-slug="${escapeHtml(entry.slug)}" data-type="${type}" data-weight="${escapeHtml(
+      return `      <article class="card" data-testid="board-card" data-slug="${escapeHtml(entry.slug)}" data-can-delete="${mayDeleteBoards ? "1" : ""}" data-type="${type}" data-weight="${escapeHtml(
         entry.weight || "small",
-      )}" data-elements="${escapeHtml(String(entry.elements ?? 0))}" data-group="${escapeHtml(
+      )}" data-elements="${escapeHtml(String(entry.elements ?? 0))}" data-updated="${escapeHtml(
+        String(Date.parse(entry.updated) || Number(entry.updated) || 0),
+      )}" data-group="${escapeHtml(
         entry.groupId || "",
-      )}" data-groups="${escapeHtml(groupHints.join(" "))}" data-search="${escapeHtml(
+      )}" data-group-name="${escapeHtml(groupNames[entry.groupId] || "")}" data-groups="${escapeHtml(groupHints.join(" "))}" data-search="${escapeHtml(
         `${entry.title} ${entry.subtitle} ${entry.slug} ${type === "drawdb" ? "drawdb" : "excalidraw"}`.toLowerCase(),
       )}">
         <a class="shot" href="${href}" aria-label="เปิด ${escapeHtml(entry.title)}">${preview}</a>
@@ -378,41 +386,19 @@ ${roomRows}
               )}" aria-haspopup="true" aria-expanded="false" aria-label="tag ของ ${escapeHtml(
                 entry.title,
               )}"><span class="lbl">tag</span><span class="chev">${ICON_CHEVRON}</span></button>
-              <div class="tag-menu" hidden></div>
-            </div>
-            <div class="group-pick" hidden>
-              <button type="button" class="card-group" data-slug="${escapeHtml(
-                entry.slug,
-              )}" aria-haspopup="true" aria-expanded="false" aria-label="กลุ่มของ ${escapeHtml(
-                entry.title,
-              )}"><span class="lbl">ไม่มีกลุ่ม</span><span class="chev">${ICON_CHEVRON}</span></button>
-              <div class="group-menu" hidden></div>
-            </div>
-            <div class="room-pick"${showRooms && roomList.length > 1 && canWriteHere ? "" : " hidden"}>
-              <button type="button" class="card-room" data-slug="${escapeHtml(
-                entry.slug,
-              )}" aria-haspopup="true" aria-expanded="false" aria-label="ย้าย ${escapeHtml(
-                entry.title,
-              )} ไปห้องอื่น"><span class="lbl">ย้ายห้อง</span><span class="chev">${ICON_CHEVRON}</span></button>
-              <div class="room-pick-menu" hidden></div>
             </div>
           </div>
           <div class="actions">
             <a class="primary" href="${href}">เปิด</a>
             <span class="grow"></span>
-            ${canWriteHere ? `<button class="iconbtn rename" type="button" data-id="${escapeHtml(
-              entry.slug,
-            )}" aria-label="แก้ชื่อ ${escapeHtml(entry.title)}" title="แก้ชื่อกระดาน">${ICON_PENCIL}<span>แก้ชื่อ</span></button>` : ""}
             <a class="iconbtn" href="${download}" download aria-label="ดาวน์โหลด ${escapeHtml(
               entry.title,
             )}" title="ดาวน์โหลด">${ICON_DOWNLOAD}</a>
-            ${
-              mayDeleteBoards
-                ? `<button class="iconbtn danger del" type="button" data-id="${escapeHtml(
-                    entry.slug,
-                  )}" aria-label="ลบ ${escapeHtml(entry.title)}" title="ลบ">${ICON_TRASH}<span>ลบ</span></button>`
-                : ""
-            }
+            <button class="iconbtn card-menu-btn" type="button" data-id="${escapeHtml(
+              entry.slug,
+            )}" aria-haspopup="menu" aria-expanded="false" aria-label="ตัวเลือกอื่นสำหรับ ${escapeHtml(
+              entry.title,
+            )}" title="ตัวเลือกอื่น">${ICON_MORE}</button>
           </div>
         </div>
       </article>`;
@@ -618,77 +604,101 @@ try {
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   }
   /* --- groups: second header row, filter chips, section headings --------- */
+  /* One aligned grid: a fixed label column and a content column, so มุมมอง,
+     กลุ่ม and Tag all start on the same x. Rows are 8px apart; the chips are one
+     scrolling line instead of a wrapping block. */
   #groupbar {
-    display: flex; align-items: center; flex-wrap: wrap; gap: 7px;
-    margin: 8px 0 0; padding: 8px 22px 0; border-top: 1px solid var(--line);
+    display: grid; grid-template-columns: 64px minmax(0, 1fr);
+    align-items: center; gap: 8px 10px;
+    margin: 0; padding: 10px 22px 2px; border-top: 1px solid var(--line);
   }
   #groupbar[hidden] { display: none; }
-  #group-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-  #group-chips[hidden] { display: none; }
-  .chip {
-    display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px;
-    border-radius: var(--radius); cursor: pointer; white-space: nowrap;
-    border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
-    font: inherit; font-size: 11.5px;
-    transition: background .12s ease, border-color .12s ease;
+  .bar-row { display: contents; }
+  .bar-row[hidden] { display: none; }
+  .bar-label {
+    grid-column: 1; align-self: center; font-size: 11px; font-weight: 500;
+    color: var(--muted); white-space: nowrap; letter-spacing: .01em;
   }
-  .chip:hover { background: var(--surface-hover); border-color: var(--line-strong); }
-  .chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .chip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
-  .chip .n { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 400; }
-  .chip[aria-pressed="true"] .n { color: var(--accent-text); }
-  #group-new {
-    display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px;
-    border-radius: var(--radius); cursor: pointer; font: inherit; font-size: 11.5px;
-    border: 1px dashed var(--line-strong); background: transparent; color: var(--muted);
+  .bar-content {
+    grid-column: 2; display: flex; align-items: center; gap: 8px;
+    min-width: 0; max-width: 100%;
   }
-  #group-new:hover { color: var(--ink); border-color: var(--line-strong); background: var(--surface-2); }
-  #group-new:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  /* --- ดูตาม: group / tag / flat, then the two filter rows ---------------- */
-  #groupbar { flex-direction: column; align-items: stretch; gap: 7px; }
-  .bar-row { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
-  .bar-label { font-size: 11px; color: var(--muted); white-space: nowrap; }
-  .bar-row .grow { flex: 1 1 0; min-width: 0; }
+  .bar-content .grow { flex: 1 1 0; min-width: 0; }
+  #groupbar .spacer { flex: 1 1 auto; min-width: 0; }
+  /* the segmented ดูตาม control: 28px high, flat, one subtle selected fill */
   .groupby {
-    display: inline-flex; align-items: center; gap: 2px; padding: 2px;
-    border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2);
+    display: inline-flex; align-items: center; gap: 1px; padding: 1px; flex: none;
+    border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2);
   }
   .groupby-btn {
-    font: inherit; font-size: 11.5px; height: 23px; padding: 0 9px; cursor: pointer;
-    border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--muted);
+    font: inherit; font-size: 11.5px; height: 26px; padding: 0 10px; cursor: pointer;
+    border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted);
     white-space: nowrap;
   }
   .groupby-btn:hover { color: var(--ink); background: var(--surface-hover); }
   .groupby-btn[aria-checked="true"] {
-    background: var(--surface); color: var(--ink); font-weight: 600;
-    border-color: var(--line-strong);
+    background: var(--surface); color: var(--accent-text); font-weight: 600;
+    border-color: var(--line); box-shadow: 0 1px 1px rgb(0 0 0 / 4%);
   }
   .groupby-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .tag-manage {
-    font: inherit; font-size: 11.5px; height: 26px; padding: 0 9px; cursor: pointer;
-    border: 1px dashed var(--line-strong); border-radius: var(--radius);
-    background: transparent; color: var(--muted); white-space: nowrap;
+  /* a ghost action: no dashed outline, no border until hover */
+  .bar-ghost, .tag-manage {
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    height: 28px; padding: 0 8px; flex: none; font: inherit; font-size: 11.5px;
+    border: 1px solid transparent; border-radius: 6px; background: transparent;
+    color: var(--muted); white-space: nowrap; cursor: pointer;
   }
-  .tag-manage:hover { color: var(--ink); background: var(--surface-2); }
-  .tag-manage:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .bar-ghost:hover, .tag-manage:hover { color: var(--ink); background: var(--surface-hover); }
+  .bar-ghost:focus-visible, .tag-manage:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .bar-ghost svg { width: 13px; height: 13px; flex: none; }
+  .bar-icon { width: 28px; padding: 0; font-size: 17px; line-height: 1; }
   .tag-manage[hidden] { display: none; }
+  .kanban-cols { display: inline-flex; }
+  .kanban-cols[hidden] { display: none; }
   #tagbar[hidden] { display: none; }
-  #tag-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
-  #tag-chips[hidden] { display: none; }
-  .tag-filter-chip {
-    display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px;
-    border-radius: var(--radius); cursor: pointer; white-space: nowrap; font: inherit; font-size: 11.5px;
-    border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
+  /* one line that scrolls; the fade only appears when the row really overflows */
+  .chip-scroll {
+    display: flex; align-items: center; min-width: 0; flex: 1 1 auto;
+    overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+    padding: 1px 2px; margin: -1px -2px;
   }
-  .tag-filter-chip:hover { background: var(--surface-hover); border-color: var(--line-strong); }
-  .tag-filter-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .tag-filter-chip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
+  .chip-scroll::-webkit-scrollbar { display: none; }
+  .chip-scroll[data-overflow="1"] {
+    mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+  }
+  #group-chips, #tag-chips {
+    display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; min-width: 0;
+  }
+  #group-chips[hidden], #tag-chips[hidden] { display: none; }
+  .chip, .tag-filter-chip {
+    display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px;
+    border-radius: 7px; cursor: pointer; white-space: nowrap; flex: none;
+    max-width: 200px; min-width: 0;
+    border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
+    font: inherit; font-size: 11.5px;
+    transition: background .12s ease, border-color .12s ease, color .12s ease;
+  }
+  .chip:hover, .tag-filter-chip:hover { background: var(--surface-hover); border-color: var(--line-strong); }
+  .chip:focus-visible, .tag-filter-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .chip[aria-pressed="true"], .tag-filter-chip[aria-pressed="true"] {
+    background: var(--accent-soft); border-color: transparent;
+    color: var(--accent-text); font-weight: 600;
+  }
+  .chip-name {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+  }
+  .chip .n, .tag-filter-chip .n {
+    color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 400; flex: none;
+  }
+  .chip[aria-pressed="true"] .n, .tag-filter-chip[aria-pressed="true"] .n { color: var(--accent-text); }
+  .chip .n.zero, .tag-filter-chip .n.zero { opacity: .55; }
   .tag-filter-chip .tag-dot {
     width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--tag, var(--g-slate));
     box-shadow: 0 0 0 1px var(--line);
   }
-  .tag-filter-chip .n { color: var(--muted); font-size: 11px; font-weight: 400; }
-  .tag-filter-chip[aria-pressed="true"] .n { color: var(--accent-text); }
+  /* the group row's add action stays at the end while the chips scroll */
+  #group-new { color: var(--muted); }
   /* --- tag chips on cards, list rows and bento tiles --------------------- */
   .tag-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 7px 0 0; min-width: 0; }
   .tag-chips:empty { display: none; }
@@ -734,6 +744,59 @@ try {
     background: var(--surface); min-width: 0;
   }
   .tag-menu[hidden] { display: none; }
+  /* One popover for every tag trigger, rendered on <body>: no card overflow or
+     hover transform can clip it, and it never changes a card's height. */
+  #tag-popover {
+    position: fixed; z-index: 90; margin: 0; padding: 6px;
+    width: min(280px, calc(100vw - 16px)); max-width: calc(100vw - 16px);
+    max-height: min(70vh, 380px); overflow: hidden;
+    border: 1px solid var(--line-strong); border-radius: 9px;
+    background: var(--surface); box-shadow: var(--shadow-pop);
+    text-align: left;
+  }
+  #tag-popover[hidden] { display: none; }
+  /* One overflow menu for every card action. Like the tag popover it lives on
+     <body>, so a card's clipping or a hover lift can never cut it off. */
+  #card-menu {
+    position: fixed; z-index: 92; margin: 0; padding: 5px;
+    width: 208px; max-width: calc(100vw - 16px);
+    max-height: min(70vh, 340px); overflow-y: auto; overscroll-behavior: contain;
+    border: 1px solid var(--line-strong); border-radius: 9px;
+    background: var(--surface); box-shadow: var(--shadow-pop);
+    text-align: left;
+  }
+  #card-menu[hidden] { display: none; }
+  .card-menu-head {
+    display: flex; align-items: center; gap: 6px; min-height: 26px;
+    padding: 0 4px 4px 6px; color: var(--muted); font-size: 11px; font-weight: 600;
+  }
+  .card-menu-back {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px;
+    color: var(--muted); background: transparent; cursor: pointer;
+  }
+  .card-menu-back:hover, .card-menu-back:focus-visible { background: var(--surface-2); color: var(--ink); outline: none; }
+  .card-menu-back svg { transform: rotate(90deg); }
+  .card-menu-item {
+    display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px;
+    padding: 5px 8px; border: 0; border-radius: 6px;
+    color: var(--ink); background: transparent;
+    font: inherit; font-size: 12.5px; text-align: left; cursor: pointer;
+  }
+  .card-menu-item:hover, .card-menu-item:focus-visible { background: var(--surface-2); outline: none; }
+  .card-menu-item .mi-icon { flex: none; display: inline-flex; width: 16px; justify-content: center; color: var(--muted); }
+  .card-menu-item .mi-label { flex: none; }
+  .card-menu-item .mi-hint {
+    margin-left: auto; max-width: 94px; overflow: hidden; white-space: nowrap;
+    text-overflow: ellipsis; color: var(--muted); font-size: 11px;
+  }
+  .card-menu-item .mi-check { flex: none; margin-left: auto; color: var(--accent); }
+  .card-menu-item.danger { color: var(--danger); }
+  .card-menu-item.danger .mi-icon { color: var(--danger); }
+  .card-menu-item.danger:hover, .card-menu-item.danger:focus-visible { background: var(--danger-bg); }
+  .card-menu-sep { height: 1px; margin: 4px 6px; background: var(--line); }
+  #tag-popover .tag-options { max-height: none; flex: 1 1 auto; min-height: 0; }
+  #tag-popover .tag-search { flex: none; }
   .tag-search {
     width: 100%; height: 28px; padding: 0 8px; font: inherit; font-size: 12px;
     color: var(--ink); background: var(--surface-2);
@@ -772,12 +835,6 @@ try {
   }
   .sect-tag-btn:hover { color: var(--ink); background: var(--surface-2); }
   .sect-tag-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .sect-tag-menu {
-    position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; width: min(270px, calc(100vw - 40px));
-    padding: 5px; border: 1px solid var(--line-strong); border-radius: var(--radius);
-    background: var(--surface); box-shadow: var(--shadow-pop); text-align: left;
-  }
-  .sect-tag-menu[hidden] { display: none; }
   /* tag-mode frames reuse the group section shell; their heading is a tag */
   .tag-sect-swatch { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--tag, var(--g-slate)); }
   .board-section.drop-target {
@@ -847,11 +904,14 @@ try {
   .card-group .chev { display: inline-flex; flex: none; transition: transform .14s ease; }
   .card-group[aria-expanded="true"] .chev { transform: rotate(180deg); }
   .group-menu {
-    display: flex; flex-direction: column; gap: 1px; margin-top: 5px; padding: 4px;
+    position: fixed; z-index: 88; display: flex; flex-direction: column; gap: 1px;
+    margin: 0; padding: 4px;
     border: 1px solid var(--line-strong); border-radius: var(--radius);
-    background: var(--surface); box-shadow: none;
+    background: var(--surface); box-shadow: var(--shadow-pop);
     max-height: 190px; overflow: auto; overscroll-behavior: contain;
   }
+  /* a transformed ancestor would make position:fixed local to the card */
+  .card.menu-open, .card.kanban-move-open { transform: none; }
   .group-menu[hidden] { display: none; }
   .group-menu label {
     display: flex; align-items: center; gap: 7px; padding: 4px 6px; border-radius: 6px;
@@ -883,6 +943,7 @@ try {
   .main { flex: 1; min-width: 0; display: flex; flex-direction: column; --gutter: 22px; }
   .side {
     flex: none; width: 240px; padding: 14px 12px 18px;
+    transition: width .18s ease, padding .18s ease;
     position: sticky; top: 0; align-self: flex-start;
     height: 100vh; max-height: 100vh; overflow: auto; overscroll-behavior: contain;
     background: var(--surface); border-right: 1px solid var(--line);
@@ -893,6 +954,40 @@ try {
   }
   .side-brand img { width: 24px; height: 24px; flex: none; }
   .side-brand b { font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
+  /* desktop-only collapse; the mobile drawer keeps its own close button */
+  .side-collapse { display: none; }
+  @media (min-width: 901px) {
+    .side-collapse {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 24px; height: 24px; flex: none; padding: 0; cursor: pointer;
+      border: 1px solid var(--line); border-radius: 6px;
+      background: var(--surface-2); color: var(--muted);
+    }
+    .side-collapse:hover { background: var(--surface-hover); color: var(--ink); }
+    .side-collapse:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .side-collapse svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; transition: transform .18s ease; }
+    html[data-side="collapsed"] .side { width: 56px; padding: 14px 6px 18px; overflow-x: hidden; }
+    html[data-side="collapsed"] .side-brand { justify-content: center; padding: 0; margin-bottom: 10px; }
+    html[data-side="collapsed"] .side-brand img,
+    html[data-side="collapsed"] .side-brand b,
+    html[data-side="collapsed"] .side-head,
+    html[data-side="collapsed"] .room-row-name,
+    html[data-side="collapsed"] .room-row-count,
+    html[data-side="collapsed"] .room-act-label,
+    html[data-side="collapsed"] .room-note { display: none; }
+    html[data-side="collapsed"] .side-collapse svg { transform: rotate(180deg); }
+    html[data-side="collapsed"] .room-row { justify-content: center; padding: 7px 0; }
+    html[data-side="collapsed"] .room-row .dot { width: 10px; height: 10px; }
+    html[data-side="collapsed"] .room-initial {
+      display: block; font-size: 12px; font-weight: 600; line-height: 1;
+      color: var(--muted); letter-spacing: 0;
+    }
+    html[data-side="collapsed"] .room-row[aria-current="page"] .room-initial { color: var(--accent-text); }
+    html[data-side="collapsed"] .side-foot { margin-top: 10px; padding-top: 8px; align-items: center; }
+    html[data-side="collapsed"] .room-act { justify-content: center; width: 100%; padding: 7px 0; color: var(--muted); }
+    html[data-side="collapsed"] .room-act:hover { color: var(--accent-text); }
+    html[data-side="collapsed"] .room-act-icon { font-size: 15px; line-height: 1; }
+  }
   .side-head {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     margin: 0 0 6px; padding: 0 8px; font-size: 10.5px; font-weight: 600;
@@ -913,6 +1008,7 @@ try {
   .room-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
   .room-row[aria-current="page"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
   .room-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .room-initial { display: none; }
   .room-row-count { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 400; }
   .room-row[aria-current="page"] .room-row-count { color: var(--accent-text); }
   .side-foot {
@@ -951,9 +1047,10 @@ try {
   .card-room .chev { display: inline-flex; flex: none; transition: transform .14s ease; }
   .card-room[aria-expanded="true"] .chev { transform: rotate(180deg); }
   .room-pick-menu {
-    display: flex; flex-direction: column; gap: 1px; margin-top: 5px; padding: 4px;
+    position: fixed; z-index: 88; display: flex; flex-direction: column; gap: 1px;
+    margin: 0; padding: 4px;
     border: 1px solid var(--line-strong); border-radius: var(--radius);
-    background: var(--surface); box-shadow: none;
+    background: var(--surface); box-shadow: var(--shadow-pop);
     max-height: 190px; overflow: auto; overscroll-behavior: contain;
   }
   .room-pick-menu[hidden] { display: none; }
@@ -1250,6 +1347,7 @@ try {
     transition: opacity .24s ease-in, visibility 0s linear .24s;
   }
   @media (prefers-reduced-motion: reduce) {
+    .side, html[data-side="collapsed"] .side { transition: none; }
     html[data-bar-anim="1"] .group-wrap,
     html[data-bar-anim="1"] #groupbar,
     html[data-bar-anim="1"][data-bar="folded"] .group-wrap,
@@ -1407,6 +1505,118 @@ try {
   body[data-view="bento"] .board-section[data-collapsed="1"] .grid { display: none; }
   body[data-view="list"] #sections.searching .board-section[data-collapsed="1"] .grid { display: flex; }
   body[data-view="bento"] #sections.searching .board-section[data-collapsed="1"] .grid { display: grid; }
+  /* ------------------------------------------------------ kanban view ----- */
+  /* The strip of columns is its own horizontal scroller: the page still
+     scrolls vertically, and each column body scrolls on its own under a
+     header that never leaves the column. */
+  body[data-view="kanban"] #boards { padding-bottom: 16px; }
+  body[data-view="kanban"] #sections {
+    flex-direction: row; align-items: flex-start; gap: 12px;
+    overflow-x: auto; overflow-y: hidden;
+    padding: 2px 2px 12px;
+    scrollbar-width: thin;
+    overscroll-behavior-x: contain;
+  }
+  /* A Kanban header is dot + name + count; group tags and rename/delete
+     chrome belong to the group layout, where there is room for them. */
+  body[data-view="kanban"] .board-section .sect-tags,
+  body[data-view="kanban"] .board-section .sect-btn { display: none; }
+  body[data-view="kanban"] .board-section {
+    flex: 0 0 280px; width: 280px;
+    max-height: calc(100dvh - 190px);
+    display: flex; flex-direction: column;
+    border: 1px solid var(--line); border-radius: var(--radius-card);
+    background: var(--surface-2);
+    overflow: hidden;
+  }
+  body[data-view="kanban"] .board-section > .sect-head {
+    position: sticky; top: 0; z-index: 2; flex: none;
+    margin: 0; padding: 9px 10px; min-height: 38px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--line);
+  }
+  body[data-view="kanban"] .sect-head h2 {
+    flex: 1 1 auto; min-width: 0; font-size: 12.5px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  body[data-view="kanban"] .sect-head .sect-btn,
+  body[data-view="kanban"] .sect-head .sect-toggle { flex: none; white-space: nowrap; }
+  body[data-view="kanban"] .sect-count {
+    flex: none; padding: 1px 7px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--line); font-size: 10.5px;
+  }
+  /* a column is always open: collapsing belongs to the stacked views */
+  body[data-view="kanban"] .sect-toggle { display: none; }
+  body[data-view="kanban"] .board-section .grid {
+    flex: 1 1 auto; min-height: 0;
+    display: flex; flex-direction: column; gap: 8px;
+    padding: 8px; overflow-y: auto; overscroll-behavior-y: contain;
+  }
+  body[data-view="kanban"] .board-section[data-collapsed="1"] .grid { display: flex; }
+  body[data-view="kanban"] .card {
+    display: grid; grid-template-columns: 76px minmax(0, 1fr);
+    grid-template-areas: "shot body" "move move";
+    align-items: start; overflow: hidden; border-radius: 8px;
+  }
+  body[data-view="kanban"] .card:hover { transform: none; }
+  body[data-view="kanban"] .card .shot {
+    grid-area: shot; width: 76px; height: 58px; aspect-ratio: auto;
+    border-bottom: 0; border-right: 1px solid var(--line); border-radius: 0;
+  }
+  /* a compact thumbnail is too narrow for the full empty-state sentence */
+  body[data-view="kanban"] .card .shot .placeholder { font-size: 0; padding: 0; }
+  body[data-view="kanban"] .card .shot .placeholder::after { content: "ไม่มีภาพ"; font-size: 8.5px; }
+  body[data-view="kanban"] .card .body {
+    grid-area: body; min-width: 0; padding: 7px 8px; gap: 3px;
+  }
+  body[data-view="kanban"] .card .sub,
+  body[data-view="kanban"] .card .meta,
+  body[data-view="kanban"] .card .picks { display: none; }
+  body[data-view="kanban"] .card .card-head { gap: 5px; }
+  body[data-view="kanban"] .card-head h2 { font-size: 12.5px; line-height: 1.3; }
+  body[data-view="kanban"] .card .type-badge { font-size: 8.5px; padding: 0 4px; }
+  body[data-view="kanban"] .card .tag-chips { margin: 0; gap: 3px; }
+  body[data-view="kanban"] .card .tag-chip { font-size: 9.5px; padding: 1px 5px; }
+  body[data-view="kanban"] .card .actions { margin-top: 2px; }
+  body[data-view="kanban"] .card .actions .grow { display: none; }
+  body[data-view="kanban"] .card .actions .iconbtn { display: inline-flex; width: 22px; height: 22px; padding: 0; }
+  body[data-view="kanban"] .card .actions .primary { height: 22px; padding: 0 8px; font-size: 10.5px; }
+  body[data-view="kanban"] .board-section.drop-target { outline-offset: -3px; }
+  /* touch/keyboard move: an inline disclosure, never clipped by the column */
+  .kanban-move { border-top: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 60%, var(--surface)); }
+  .kanban-move summary {
+    list-style: none; cursor: pointer; padding: 5px 8px 6px;
+    color: var(--muted); font-size: 10.5px; line-height: 1.35; white-space: nowrap;
+  }
+  .kanban-move summary::-webkit-details-marker { display: none; }
+  .kanban-move summary::after { content: " ▾"; }
+  .kanban-move[open] summary::after { content: " ▴"; }
+  .kanban-move summary:hover { color: var(--ink); }
+  .kanban-move summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .kanban-move-list {
+    position: fixed; z-index: 88; display: flex; flex-wrap: wrap; gap: 4px;
+    padding: 6px; max-height: 220px; overflow: auto; overscroll-behavior: contain;
+    border: 1px solid var(--line-strong); border-radius: var(--radius);
+    background: var(--surface); box-shadow: var(--shadow-pop);
+  }
+  .kanban-move-list[hidden] { display: none; }
+  .kanban-move-list button {
+    display: inline-flex; align-items: center; gap: 4px;
+    max-width: 100%; padding: 2px 6px; cursor: pointer;
+    border: 1px solid var(--line); border-radius: var(--radius);
+    background: var(--surface); color: var(--ink);
+    font: inherit; font-size: 10.5px;
+  }
+  .kanban-move-list button:hover { border-color: var(--accent); background: var(--surface-hover); }
+  .kanban-move-list button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .kanban-move-list .dot { width: 7px; height: 7px; }
+  @media (max-width: 640px) {
+    body[data-view="kanban"] #sections { scroll-snap-type: x mandatory; gap: 10px; }
+    body[data-view="kanban"] .board-section {
+      flex-basis: 85vw; width: 85vw; max-height: calc(100dvh - 235px);
+      scroll-snap-align: start;
+    }
+  }
   /* On a phone only the bars that change what you see stay pinned: title,
      layout controls and search. The group chips scroll away with the page, so
      the header can never eat the viewport. display:contents lets each bar be
@@ -1482,7 +1692,7 @@ try {
     .bar-actions #theme-toggle { order: 1; margin-left: auto; }
     .bar-actions .app-link { order: 2; }
     .bar-actions .auth-user, .bar-actions a.auth-link { order: 3; }
-    input[type="search"] { order: 4; flex: 1 1 100%; width: 100%; }
+    #q { order: 4; flex: 1 1 100%; width: 100%; }
   }
   /* list rows on a narrow screen: smaller thumbnail, text stacked next to the actions */
   @media (max-width: 640px) {
@@ -1517,13 +1727,10 @@ try {
       position: static; top: auto; right: auto; max-width: 100%; margin-top: 8px;
       flex-direction: column; gap: 5px;
     }
-    body[data-view="bento"] .room-pick-menu {
-      position: static; top: auto; left: auto; right: auto; width: auto; margin-top: 5px;
-      box-shadow: none;
-    }
+    body[data-view="bento"] .room-pick-menu,
     body[data-view="bento"] .group-menu {
-      position: static; top: auto; left: auto; right: auto; width: auto; margin-top: 5px;
-      box-shadow: none;
+      position: fixed; top: auto; left: auto; right: auto; width: auto; margin: 0;
+      box-shadow: var(--shadow-pop);
     }
     body[data-view="bento"] .card .body h2 { display: block; font-size: 14.5px; }
     body[data-view="bento"] .card .sub,
@@ -1598,6 +1805,12 @@ try {
   }
   .tag-row .tag-row-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
   .tag-row .tag-row-count { flex: none; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+  .tag-row .tag-row-kanban {
+    display: inline-flex; align-items: center; gap: 4px; flex: none;
+    font-size: 10.5px; color: var(--muted); cursor: pointer; white-space: nowrap;
+  }
+  .tag-row .tag-row-kanban input { accent-color: var(--accent); width: 13px; height: 13px; margin: 0; cursor: pointer; }
+  .tag-row .tag-row-kanban:hover { color: var(--ink); }
   .tag-row button.tag-row-btn {
     flex: none; width: 26px; height: 26px; padding: 0; font: inherit; font-size: 13px; line-height: 1;
     cursor: pointer; border: 1px solid var(--line-strong); border-radius: 6px;
@@ -1700,6 +1913,12 @@ try {
     .card .actions .primary::before,
     .card .actions .iconbtn::before { width: max(100%, 44px); height: max(100%, 44px); }
   }
+  @media (max-width: 640px) {
+    #groupbar { grid-template-columns: 56px minmax(0, 1fr); gap: 7px 8px; }
+    .groupby-btn { padding: 0 8px; }
+    #tag-manage { width: 28px; padding: 0; }
+    #tag-manage .ghost-label { display: none; }
+  }
   @media (max-width: 520px) {
     .chip, .chip .n, #group-new, .sect-count, .sect-btn, .bar-summary,
     .group-menu label, .group-menu .group-create, footer { font-size: 12px; }
@@ -1712,18 +1931,25 @@ try {
 </style>
 </head>
 <body data-view="card">
+<div id="tag-popover" class="tag-menu floating" role="dialog" aria-label="เลือก tag" hidden></div>
+<div id="card-menu" class="card-menu floating" role="menu" aria-label="ตัวเลือกกระดาน" hidden></div>
 <script>
 /* Runs before the first paint: the saved layout and a folded group bar are
    already right on the first frame, so nothing jumps once the page settles. */
 try {
   var savedView = localStorage.getItem("boards-view");
-  document.body.dataset.view = savedView === "list" || savedView === "bento" ? savedView : "card";
+  document.body.dataset.view = ["list", "bento", "kanban"].includes(savedView) ? savedView : "card";
 } catch (err) {
   document.body.dataset.view = "card";
 }
 try {
   if (localStorage.getItem("boards-bar") === "folded") {
     document.documentElement.setAttribute("data-bar", "folded");
+  }
+} catch (err) {}
+try {
+  if (localStorage.getItem("boards-sidebar") === "collapsed") {
+    document.documentElement.setAttribute("data-side", "collapsed");
   }
 } catch (err) {}
 </script>
@@ -1753,6 +1979,7 @@ ${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
         <button type="button" class="view-btn" data-view="card" role="radio" aria-checked="true" title="การ์ด" tabindex="0">${ICON_VIEW_CARD}</button>
         <button type="button" class="view-btn" data-view="list" role="radio" aria-checked="false" title="รายการ" tabindex="-1">${ICON_VIEW_LIST}</button>
         <button type="button" class="view-btn" data-view="bento" role="radio" aria-checked="false" title="เบนโต" tabindex="-1">${ICON_VIEW_BENTO}</button>
+        <button type="button" class="view-btn" data-view="kanban" role="radio" aria-checked="false" title="คันบัน" tabindex="-1">${ICON_VIEW_KANBAN}</button>
       </div>
       <button class="themebtn" type="button" id="theme-toggle" aria-label="สลับเป็นโหมดมืด" title="สลับธีม"><span class="theme-glyph" aria-hidden="true">☾</span></button>
       ${canWriteHere ? `<a class="app-link" id="new-board" href="${newBoardHref}">+ กระดานใหม่</a>` : ""}
@@ -1761,23 +1988,30 @@ ${authBlock}    </div>
   <div id="groupwrap" class="group-wrap">
     <div class="group-clip">
       <div id="groupbar" hidden>
-        <div class="bar-row">
-          <span class="bar-label" id="groupby-label">ดูตาม</span>
-          <div id="groupby" class="groupby" role="radiogroup" aria-labelledby="groupby-label">
-            <button type="button" class="groupby-btn" data-groupby="group" role="radio" aria-checked="true" tabindex="0">กลุ่ม</button>
-            <button type="button" class="groupby-btn" data-groupby="tag" role="radio" aria-checked="false" tabindex="-1">Tag</button>
-            <button type="button" class="groupby-btn" data-groupby="none" role="radio" aria-checked="false" tabindex="-1">ไม่จัดกลุ่ม</button>
+        <div class="bar-row bar-view">
+          <span class="bar-label" id="groupby-label">มุมมอง</span>
+          <div class="bar-content">
+            <div id="groupby" class="groupby" role="radiogroup" aria-labelledby="groupby-label">
+              <button type="button" class="groupby-btn" data-groupby="group" role="radio" aria-checked="true" tabindex="0">กลุ่ม</button>
+              <button type="button" class="groupby-btn" data-groupby="tag" role="radio" aria-checked="false" tabindex="-1">Tag</button>
+            </div>
+            <span class="spacer"></span>
+            <button id="kanban-cols" class="bar-ghost kanban-cols" type="button" hidden>คอลัมน์</button>
+            <button id="tag-manage" class="bar-ghost" type="button"${canEditTags ? "" : " hidden"}><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h7l4 4.5-4 4.5h-7z"/><circle cx="5.5" cy="8" r=".9" fill="currentColor" stroke="none"/></svg><span class="ghost-label">จัดการ tag</span></button>
           </div>
-          <span class="grow"></span>
-          <button id="tag-manage" class="tag-manage" type="button"${canEditTags ? "" : " hidden"}>จัดการ tag</button>
         </div>
-        <div class="bar-row">
-          <div id="group-chips" role="group" aria-label="กรองตามกลุ่ม"></div>
-          <button id="group-new" type="button"${canWriteHere ? "" : " hidden"}>+ กลุ่มใหม่</button>
+        <div class="bar-row bar-groups">
+          <span class="bar-label">กลุ่ม</span>
+          <div class="bar-content">
+            <div class="chip-scroll" data-chips="group"><div id="group-chips" role="group" aria-label="กรองตามกลุ่ม"></div></div>
+            <button id="group-new" class="bar-ghost bar-icon" type="button" aria-label="กลุ่มใหม่" title="กลุ่มใหม่"${canWriteHere ? "" : " hidden"}>+</button>
+          </div>
         </div>
         <div class="bar-row" id="tagbar" hidden>
-          <span class="bar-label">tag</span>
-          <div id="tag-chips" role="group" aria-label="กรองตาม tag"></div>
+          <span class="bar-label">Tag</span>
+          <div class="bar-content">
+            <div class="chip-scroll" data-chips="tag"><div id="tag-chips" role="group" aria-label="กรองตาม tag"></div></div>
+          </div>
         </div>
       </div>
     </div>
@@ -1951,6 +2185,8 @@ ${roomModals}
   const tagbar = document.getElementById("tagbar");
   const tagChipsEl = document.getElementById("tag-chips");
   const tagManage = document.getElementById("tag-manage");
+  const kanbanCols = document.getElementById("kanban-cols");
+  const tagPopover = document.getElementById("tag-popover");
   const groupby = document.getElementById("groupby");
   const toastEl = document.getElementById("toast");
   const banner = document.getElementById("server-banner");
@@ -2034,13 +2270,15 @@ ${roomModals}
   let tagsLoaded = Array.isArray(CATALOGUE.tags) && CATALOGUE.tags.length > 0;
   let tagsSettled = tagsLoaded;
   let activeTag = "all";
-  /* ดูตาม: "group" | "tag" | "none", remembered per room in localStorage. A
-     private-mode browser still switches; it just forgets on reload. */
+  /* ดูตาม: "group" | "tag", remembered per room in localStorage. A private-mode
+     browser still switches; it just forgets on reload. Older pages allowed
+     "none"; that value now falls back to กลุ่ม. */
   const GROUPBY_KEY = "boards-group-by";
   function readGroupBy(roomId) {
     try {
       const raw = window.localStorage.getItem(GROUPBY_KEY + ":" + roomId);
-      if (raw === "group" || raw === "tag" || raw === "none") return raw;
+      if (raw === "group" || raw === "tag") return raw;
+      if (raw === "none") window.localStorage.removeItem(GROUPBY_KEY + ":" + roomId);
     } catch (error) {
       /* private mode */
     }
@@ -2338,11 +2576,61 @@ ${roomModals}
     if (!proto) return null;
     const card = proto.cloneNode(true);
     card.dataset.section = sectionKey;
+    const memberOf = groupOf(slug);
+    card.dataset.group = memberOf || "";
+    card.dataset.groupName = memberOf ? groupNameOf(memberOf) : "ไม่มีกลุ่ม";
     card.hidden = false;
     // Native HTML5 drag: no library, and every drop has a picker equivalent
     // for touch and keyboard users, so drag stays an enhancement.
-    card.draggable = canEditTagsHere() && groupBy !== "none";
+    card.draggable = canEditTagsHere();
     return card;
+  }
+
+  /* The keyboard/touch twin of a drop: one button per other column. A group
+     move is the same PATCH as commitGroup; a tag move is the same swap/add/
+     remove as dropOnTagFrame, including the inherited-tag refusal. */
+  function kanbanMove(card, sectionKey) {
+    const current =
+      groupBy === "group"
+        ? sectionKey
+        : sectionKey === "__notag__"
+          ? ""
+          : sectionKey.startsWith("tag:")
+            ? sectionKey.slice(4)
+            : "";
+    const options =
+      groupBy === "group"
+        ? groups
+            .map((group) => ({ kind: "group", value: group.id, label: group.name, color: group.color }))
+            .concat([{ kind: "group", value: "", label: "ไม่มีกลุ่ม", color: "slate" }])
+        : tags
+            .filter((tag) => tag.kanban)
+            .map((tag) => ({ kind: "tag", value: tag.id, label: tag.name, color: tag.color }))
+            .concat([{ kind: "tag", value: "", label: "ไม่มี tag", color: "slate" }]);
+    const others = options.filter((option) => option.value !== current);
+    if (!others.length) return null;
+    const details = document.createElement("details");
+    details.className = "kanban-move";
+    const summary = document.createElement("summary");
+    summary.textContent = "ย้ายไป…";
+    summary.title = "ย้ายไปคอลัมน์อื่น";
+    summary.setAttribute("aria-label", "ย้าย " + cardTitle(card.dataset.slug) + " ไปคอลัมน์อื่น");
+    details.appendChild(summary);
+    const list = document.createElement("div");
+    list.className = "kanban-move-list";
+    list.hidden = true;
+    for (const option of others) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.moveKind = option.kind;
+      btn.dataset.moveTo = option.value;
+      if (option.kind === "tag") btn.dataset.fromTag = current;
+      btn.appendChild(dotFor(option.color));
+      btn.appendChild(document.createTextNode(option.label));
+      list.appendChild(btn);
+    }
+    details.appendChild(list);
+    return details;
   }
 
   /* ---------------------------------------------------------------- rooms */
@@ -2410,7 +2698,43 @@ ${roomModals}
   const sideToggle = document.getElementById("side-toggle");
   const sideScrim = document.getElementById("side-scrim");
   const sideClose = document.getElementById("side-close");
+  const sideCollapse = document.getElementById("side-collapse");
   const roomEditBtn = document.getElementById("room-edit");
+
+  /* On desktop the rail folds to a dot-only 56px strip. The flag lives on
+     <html> and the pre-paint script already read it, so a remembered state
+     never flashes the wide rail first. */
+  const SIDEBAR_KEY = "boards-sidebar";
+  function sidebarCollapsed() {
+    return document.documentElement.getAttribute("data-side") === "collapsed";
+  }
+  function syncSideCollapse() {
+    if (!sideCollapse) return;
+    const collapsed = sidebarCollapsed();
+    sideCollapse.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    sideCollapse.title = collapsed ? "ขยายแถบห้อง" : "ย่อแถบห้อง";
+    sideCollapse.setAttribute("aria-label", sideCollapse.title);
+  }
+  function setSidebarCollapsed(collapsed, remember) {
+    if (collapsed) document.documentElement.setAttribute("data-side", "collapsed");
+    else document.documentElement.removeAttribute("data-side");
+    syncSideCollapse();
+    if (!remember) return;
+    try { window.localStorage.setItem(SIDEBAR_KEY, collapsed ? "collapsed" : "expanded"); } catch (error) { /* private mode */ }
+  }
+  syncSideCollapse();
+  if (sideCollapse) {
+    sideCollapse.addEventListener("click", () => setSidebarCollapsed(!sidebarCollapsed(), true));
+  }
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "[" || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (window.innerWidth <= 900) return;
+    const target = event.target;
+    const tag = target && target.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target && target.isContentEditable)) return;
+    event.preventDefault();
+    setSidebarCollapsed(!sidebarCollapsed(), true);
+  });
 
   /* Under 900px the rail is a drawer. Opening and closing only flips one body
      flag, so the slide and the scrim are pure CSS. */
@@ -2449,7 +2773,11 @@ ${roomModals}
   function syncSidebar() {
     const room = roomById(currentRoom);
     if (roomEditBtn) {
-      roomEditBtn.textContent = room && room.role === "owner" ? "จัดการห้องนี้" : "ดูรายละเอียดห้อง";
+      const label = room && room.role === "owner" ? "จัดการห้องนี้" : "ดูรายละเอียดห้อง";
+      const span = roomEditBtn.querySelector(".room-act-label");
+      if (span) span.textContent = label;
+      roomEditBtn.title = label;
+      roomEditBtn.setAttribute("aria-label", label);
     }
     if (!sideRoomsEl) return;
     const frag = document.createDocumentFragment();
@@ -2462,6 +2790,11 @@ ${roomModals}
       row.title = item.name + " — " + (item.boardCount || 0) + " กระดาน";
       if (on) row.setAttribute("aria-current", "page");
       row.appendChild(dotNode(item.color));
+      const initial = document.createElement("span");
+      initial.className = "room-initial";
+      initial.setAttribute("aria-hidden", "true");
+      initial.textContent = Array.from(item.name)[0] || "";
+      row.appendChild(initial);
       const name = document.createElement("span");
       name.className = "room-row-name";
       name.textContent = item.name;
@@ -2503,6 +2836,7 @@ ${roomModals}
     tagsSettled = false;
     activeTag = "all";
     openTagPicker = null;
+    closeCardMenu(false);
     closeDrawer(false);
     hideRoomPicks(false);
     hideMenus(false);
@@ -2675,8 +3009,12 @@ ${roomModals}
     const menu = pick && pick.querySelector(".room-pick-menu");
     if (!menu || pick.hidden) return;
     menu.hidden = false;
+    card.classList.add("menu-open");
     const trigger = pick.querySelector("button.card-room");
-    if (trigger) trigger.setAttribute("aria-expanded", "true");
+    if (trigger) {
+      trigger.setAttribute("aria-expanded", "true");
+      positionFloatingPanel(menu, trigger, { width: 230, maxHeight: 220 });
+    }
     openRoomPick = { slug: card.dataset.slug, section: card.dataset.section || "", focus: focusRoom || null };
     if (focusRoom) {
       const row = menu.querySelector('button[data-room="' + safeId(focusRoom) + '"]');
@@ -2690,6 +3028,7 @@ ${roomModals}
     for (const trigger of boardsEl.querySelectorAll("button.card-room")) {
       trigger.setAttribute("aria-expanded", "false");
     }
+    for (const card of boardsEl.querySelectorAll(".card.menu-open")) card.classList.remove("menu-open");
     openRoomPick = null;
     if (refocus && state) {
       const card = boardsEl.querySelector('.card[data-slug="' + safeId(state.slug) + '"]');
@@ -2746,26 +3085,6 @@ ${roomModals}
     }
   }
 
-  boardsEl.addEventListener("click", (event) => {
-    const trigger = event.target.closest && event.target.closest("button.card-room");
-    if (trigger) {
-      event.preventDefault();
-      const card = trigger.closest(".card");
-      if (!card) return;
-      if (openRoomPick && openRoomPick.slug === card.dataset.slug) hideRoomPicks(true);
-      else {
-        hideMenus(false);
-        showRoomPick(card);
-      }
-      return;
-    }
-    const row = event.target.closest && event.target.closest(".room-pick-menu button[data-room]");
-    if (!row) return;
-    event.preventDefault();
-    const card = row.closest(".card");
-    if (card) openMove(card.dataset.slug, row.dataset.room);
-  });
-
   /* ---- the move confirmation ---- */
   const moveModal = document.getElementById("move-modal");
   const moveDetail = document.getElementById("move-detail");
@@ -2774,14 +3093,16 @@ ${roomModals}
   let moveState = null;
   let moveBusy = false;
 
-  function openMove(slug, roomId) {
+  function openMove(slug, roomId, trigger) {
     if (!moveModal || moveBusy) return;
     const title = cardTitle(slug);
     moveState = { slug, roomId, title };
     moveDetail.textContent = "“" + title + "” จะย้ายไปห้อง “" + roomNameOf(roomId) + "” และหายไปจากห้องนี้";
     moveNote.hidden = true;
     moveNote.textContent = "";
-    moveModal._trigger = boardsEl.querySelector('.card[data-slug="' + safeId(slug) + '"] button.card-room');
+    moveModal._trigger =
+      (trigger && trigger.isConnected && trigger) ||
+      boardsEl.querySelector('.card[data-slug="' + safeId(slug) + '"] button.card-menu-btn');
     moveModal.hidden = false;
     syncModals();
     moveConfirm.focus();
@@ -3462,8 +3783,12 @@ ${roomModals}
     const menu = pick && pick.querySelector(".group-menu");
     if (!menu || pick.hidden) return;
     menu.hidden = false;
+    card.classList.add("menu-open");
     const trigger = pick.querySelector("button.card-group");
-    if (trigger) trigger.setAttribute("aria-expanded", "true");
+    if (trigger) {
+      trigger.setAttribute("aria-expanded", "true");
+      positionFloatingPanel(menu, trigger, { width: 220, maxHeight: 220 });
+    }
     openMenu = { slug: card.dataset.slug, section: card.dataset.section || "", focus: focusValue || null };
     // keyboard opens on the current choice (arrow keys then walk the list)
     const box = focusValue
@@ -3481,7 +3806,8 @@ ${roomModals}
     for (const trigger of boardsEl.querySelectorAll("button.card-group")) {
       trigger.setAttribute("aria-expanded", "false");
     }
-    for (const menu of boardsEl.querySelectorAll(".tag-menu")) menu.hidden = true;
+    for (const card of boardsEl.querySelectorAll(".card.menu-open")) card.classList.remove("menu-open");
+    hideTagPopover();
     for (const trigger of boardsEl.querySelectorAll("button.card-tags, .sect-tag-btn")) {
       trigger.setAttribute("aria-expanded", "false");
     }
@@ -3497,24 +3823,13 @@ ${roomModals}
   function hideTagMenus(refocus) {
     const state = openTagPicker;
     openTagPicker = null;
-    for (const menu of boardsEl.querySelectorAll(".tag-menu")) menu.hidden = true;
+    hideTagPopover();
     for (const trigger of boardsEl.querySelectorAll("button.card-tags, .sect-tag-btn")) {
       trigger.setAttribute("aria-expanded", "false");
     }
     if (!refocus || !state) return;
-    const selector =
-      state.kind === "board"
-        ? (state.section
-            ? '.board-section[data-group="' + safeId(state.section) + '"] .card[data-slug="' + safeId(state.id) + '"] button.card-tags'
-            : 'button.card-tags[data-slug="' + safeId(state.id) + '"]')
-        : '.sect-tag-btn[data-group="' + safeId(state.id) + '"][data-section="' + safeId(state.section || "") + '"]';
-    const trigger = boardsEl.querySelector(selector);
+    const trigger = tagTriggerFor(state);
     if (trigger) trigger.focus();
-  }
-
-  function openCardMenu(card, focusValue) {
-    hideMenus(false);
-    showMenu(card, focusValue);
   }
 
   function restoreOpenMenu() {
@@ -3703,8 +4018,439 @@ ${roomModals}
     );
   }
 
+  function hideTagPopover() {
+    if (!tagPopover) return;
+    tagPopover.hidden = true;
+    tagPopover.replaceChildren();
+    delete tagPopover.dataset.kind;
+    delete tagPopover.dataset.id;
+    delete tagPopover.dataset.section;
+  }
+
+  function tagTriggerFor(state) {
+    if (!state) return null;
+    if (state.trigger && state.trigger.isConnected) return state.trigger;
+    let trigger = null;
+    if (state.kind === "board") {
+      const card =
+        (state.section &&
+          boardsEl.querySelector(
+            '.board-section[data-group="' + safeId(state.section) + '"] .card[data-slug="' + safeId(state.id) + '"]',
+          )) ||
+        boardsEl.querySelector('.card[data-slug="' + safeId(state.id) + '"]');
+      trigger = card && card.querySelector("button.card-tags");
+    } else {
+      trigger = boardsEl.querySelector(
+        '.sect-tag-btn[data-group="' + safeId(state.id) + '"][data-section="' + safeId(state.section || "") + '"]',
+      );
+    }
+    if (trigger) state.trigger = trigger;
+    return trigger;
+  }
+
+  /* Shared placement for the card menus: below the trigger, flipped above
+     when there is no room, clamped to the viewport. The panel is fixed, so it
+     never adds height to the card or gets clipped by it. */
+  function positionFloatingPanel(panel, anchor, { width = 0, maxHeight = 190 } = {}) {
+    if (!panel || !anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const gutter = 8;
+    const gap = 6;
+    const w = Math.min(width || Math.max(180, rect.width), window.innerWidth - gutter * 2);
+    panel.style.width = w + "px";
+    panel.style.maxHeight = Math.min(maxHeight, window.innerHeight - gutter * 2) + "px";
+    const h = panel.getBoundingClientRect().height;
+    const left = Math.min(Math.max(gutter, rect.left), window.innerWidth - w - gutter);
+    let top = rect.bottom + gap;
+    if (top + h > window.innerHeight - gutter) {
+      const above = rect.top - h - gap;
+      top = above >= gutter ? above : Math.max(gutter, window.innerHeight - h - gutter);
+    }
+    panel.style.left = Math.round(left) + "px";
+    panel.style.top = Math.round(top) + "px";
+  }
+
+  /* ---- one overflow menu for every card action ---- */
+  const cardMenu = document.getElementById("card-menu");
+  let cardMenuState = null;
+  const CARD_MENU_ICON_NEXT =
+    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7"/></svg>';
+  const CARD_MENU_ICON_GROUP =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.5 7.5h6l2 2h9v9h-17z"/><path d="M3.5 7.5v-2h6l2 2"/></svg>';
+  const CARD_MENU_ICON_ROOM =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/></svg>';
+  const CARD_MENU_ICON_COLUMN =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="4.5" width="4.5" height="15" rx="1"/><rect x="9.75" y="4.5" width="4.5" height="15" rx="1"/><rect x="16" y="4.5" width="4.5" height="15" rx="1"/></svg>';
+
+  function canDeleteBoardsHere() {
+    return rooms.length === 0 || Boolean(CATALOGUE.canManage);
+  }
+
+  function cardMenuTriggerFor(slug, section) {
+    if (cardMenuState && cardMenuState.trigger && cardMenuState.trigger.isConnected) {
+      return cardMenuState.trigger;
+    }
+    if (section) {
+      const scoped = boardsEl.querySelector(
+        '.board-section[data-group="' + safeId(section) + '"] .card[data-slug="' + safeId(slug) + '"] button.card-menu-btn',
+      );
+      if (scoped) return scoped;
+    }
+    return boardsEl.querySelector('.card[data-slug="' + safeId(slug) + '"] button.card-menu-btn');
+  }
+
+  function cardMenuRow({ action, label, icon, hint, dot, danger, checked, value }) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "card-menu-item" + (danger ? " danger" : "");
+    row.dataset.action = action;
+    if (value !== undefined) row.dataset.value = value;
+    row.setAttribute("role", value !== undefined ? "menuitemradio" : "menuitem");
+    if (value !== undefined) row.setAttribute("aria-checked", checked ? "true" : "false");
+    row.tabIndex = -1;
+    if (dot) {
+      const mark = document.createElement("span");
+      mark.className = "mi-icon";
+      mark.appendChild(dotFor(dot));
+      row.appendChild(mark);
+    } else if (icon) {
+      const mark = document.createElement("span");
+      mark.className = "mi-icon";
+      mark.innerHTML = icon;
+      row.appendChild(mark);
+    }
+    const text = document.createElement("span");
+    text.className = "mi-label";
+    text.textContent = label;
+    row.appendChild(text);
+    if (checked) {
+      const check = document.createElement("span");
+      check.className = "mi-check";
+      check.innerHTML = ICONS.check;
+      row.appendChild(check);
+    } else if (hint) {
+      const tail = document.createElement("span");
+      tail.className = "mi-hint";
+      tail.textContent = hint;
+      row.appendChild(tail);
+    }
+    return row;
+  }
+
+  function cardMenuHead(title) {
+    const head = document.createElement("div");
+    head.className = "card-menu-head";
+    const back = document.createElement("button");
+    back.type = "button";
+    back.className = "card-menu-back";
+    back.dataset.action = "back";
+    back.setAttribute("role", "menuitem");
+    back.setAttribute("aria-label", "กลับไปตัวเลือกกระดาน");
+    back.title = "กลับ";
+    back.tabIndex = -1;
+    back.innerHTML = ICONS.chevron;
+    head.appendChild(back);
+    const label = document.createElement("span");
+    label.textContent = title;
+    head.appendChild(label);
+    return head;
+  }
+
+  function kanbanColumnOptions(sectionKey) {
+    if (groupBy === "group") {
+      const current = sectionKey || "";
+      return groups
+        .map((group) => ({ kind: "group", value: group.id, label: group.name, color: group.color, current }))
+        .concat([{ kind: "group", value: "", label: "ไม่มีกลุ่ม", color: "slate", current }]);
+    }
+    if (groupBy === "tag") {
+      const current =
+        sectionKey === "__notag__" ? "" : sectionKey && sectionKey.startsWith("tag:") ? sectionKey.slice(4) : "";
+      return tags
+        .filter((tag) => tag.kanban)
+        .map((tag) => ({ kind: "tag", value: tag.id, label: tag.name, color: tag.color, current }))
+        .concat([{ kind: "tag", value: "", label: "ไม่มี tag", color: "slate", current }]);
+    }
+    return [];
+  }
+
+  /* Fill the panel for the current screen: the action list, or one of the
+     pickers it drills into. The panel itself never moves out of the DOM. */
+  function renderCardMenu() {
+    const state = cardMenuState;
+    if (!state) return;
+    const slug = state.slug;
+    cardMenu.replaceChildren();
+    cardMenu.dataset.slug = slug;
+    cardMenu.dataset.view = state.view;
+    if (state.view === "group") {
+      cardMenu.appendChild(cardMenuHead("ย้ายไปกลุ่ม"));
+      const current = groupOf(slug);
+      for (const group of groups) {
+        cardMenu.appendChild(
+          cardMenuRow({
+            action: "commit-group",
+            value: group.id,
+            label: group.name,
+            dot: group.color,
+            checked: group.id === current,
+          }),
+        );
+      }
+      cardMenu.appendChild(
+        cardMenuRow({ action: "commit-group", value: "", label: "ไม่มีกลุ่ม", dot: "slate", checked: current === "" }),
+      );
+      cardMenu.appendChild(cardMenuRow({ action: "new-group", label: "+ กลุ่มใหม่", icon: CARD_MENU_ICON_GROUP }));
+      return;
+    }
+    if (state.view === "room") {
+      cardMenu.appendChild(cardMenuHead("ย้ายไปห้อง"));
+      for (const room of rooms) {
+        if (room.id === currentRoom) continue;
+        cardMenu.appendChild(
+          cardMenuRow({ action: "move-room", value: room.id, label: room.name, dot: room.color }),
+        );
+      }
+      return;
+    }
+    if (state.view === "kanban") {
+      cardMenu.appendChild(cardMenuHead("ย้ายไปคอลัมน์"));
+      for (const option of kanbanColumnOptions(state.section)) {
+        if (option.value === option.current) continue;
+        cardMenu.appendChild(
+          cardMenuRow({
+            action: "kanban-move",
+            value: option.value,
+            label: option.label,
+            dot: option.color,
+            checked: false,
+          }),
+        );
+      }
+      return;
+    }
+    const currentGroup = groupById(groupOf(slug));
+    if (canEditTagsHere() && groups.length) {
+      cardMenu.appendChild(
+        cardMenuRow({
+          action: "open-group",
+          label: "ย้ายไปกลุ่ม",
+          icon: CARD_MENU_ICON_GROUP,
+          hint: currentGroup ? currentGroup.name : "ไม่มีกลุ่ม",
+        }),
+      );
+    }
+    if (canEditTagsHere() && rooms.length > 1) {
+      cardMenu.appendChild(
+        cardMenuRow({
+          action: "open-room",
+          label: "ย้ายไปห้อง",
+          icon: CARD_MENU_ICON_ROOM,
+          hint: roomNameOf(currentRoom),
+        }),
+      );
+    }
+    const columns = currentView() === "kanban" ? kanbanColumnOptions(state.section) : [];
+    if (canEditTagsHere() && columns.some((option) => option.value !== option.current)) {
+      cardMenu.appendChild(
+        cardMenuRow({
+          action: "open-kanban",
+          label: "ย้ายไปคอลัมน์",
+          icon: CARD_MENU_ICON_COLUMN,
+          hint: "คอลัมน์อื่น",
+        }),
+      );
+    }
+    if (canEditTagsHere()) {
+      cardMenu.appendChild(cardMenuRow({ action: "rename", label: "เปลี่ยนชื่อ", icon: ICONS.pencil }));
+    }
+    if (canDeleteBoardsHere()) {
+      const sep = document.createElement("div");
+      sep.className = "card-menu-sep";
+      sep.setAttribute("role", "separator");
+      cardMenu.appendChild(sep);
+      cardMenu.appendChild(cardMenuRow({ action: "delete", label: "ลบกระดาน", icon: ICONS.trash, danger: true }));
+    }
+  }
+
+  function focusCardMenuItem(index = 0) {
+    const items = [...cardMenu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')];
+    if (!items.length) return;
+    const next = Math.max(0, Math.min(items.length - 1, index));
+    items[next].focus({ preventScroll: true });
+  }
+
+  function placeCardMenu() {
+    if (!cardMenuState) return;
+    const trigger = cardMenuState.trigger;
+    if (!trigger || !trigger.isConnected) {
+      closeCardMenu(false);
+      return;
+    }
+    positionFloatingPanel(cardMenu, trigger, { width: 208, maxHeight: 340 });
+  }
+
+  function openCardMenu(card, trigger) {
+    if (!card || !cardMenu) return;
+    closeCardMenu(false);
+    cardMenuState = {
+      slug: card.dataset.slug,
+      section: card.dataset.section || "",
+      trigger: trigger || card.querySelector("button.card-menu-btn"),
+      view: "root",
+    };
+    renderCardMenu();
+    cardMenu.hidden = false;
+    card.classList.add("menu-open");
+    if (cardMenuState.trigger) cardMenuState.trigger.setAttribute("aria-expanded", "true");
+    placeCardMenu();
+    focusCardMenuItem(0);
+  }
+
+  function closeCardMenu(refocus) {
+    const state = cardMenuState;
+    if (!state) return;
+    cardMenuState = null;
+    cardMenu.hidden = true;
+    cardMenu.replaceChildren();
+    delete cardMenu.dataset.view;
+    for (const card of boardsEl.querySelectorAll(".card.menu-open")) card.classList.remove("menu-open");
+    const trigger = state.trigger && state.trigger.isConnected ? state.trigger : null;
+    if (trigger) trigger.setAttribute("aria-expanded", "false");
+    if (refocus && trigger) trigger.focus();
+  }
+
+  function showCardMenuView(view) {
+    if (!cardMenuState) return;
+    cardMenuState.view = view;
+    renderCardMenu();
+    placeCardMenu();
+    focusCardMenuItem(0);
+  }
+
+  cardMenu.addEventListener("keydown", (event) => {
+    const items = [...cardMenu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')];
+    if (!items.length) return;
+    const at = items.indexOf(document.activeElement);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeCardMenu(true);
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      const step = event.shiftKey ? -1 : 1;
+      const next = (at + step + items.length) % items.length;
+      items[next].focus();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") {
+      return;
+    }
+    event.preventDefault();
+    let next = at < 0 ? 0 : at;
+    if (event.key === "ArrowDown") next = (at + 1) % items.length;
+    else if (event.key === "ArrowUp") next = (at - 1 + items.length) % items.length;
+    else if (event.key === "Home") next = 0;
+    else next = items.length - 1;
+    items[next].focus();
+  });
+
+  cardMenu.addEventListener("click", (event) => {
+    const row = event.target.closest && event.target.closest("[data-action]");
+    if (!row || !cardMenuState) return;
+    event.preventDefault();
+    const state = cardMenuState;
+    const action = row.dataset.action;
+    if (action === "back") {
+      showCardMenuView("root");
+      return;
+    }
+    if (action === "open-group") return showCardMenuView("group");
+    if (action === "open-room") return showCardMenuView("room");
+    if (action === "open-kanban") return showCardMenuView("kanban");
+    if (action === "commit-group") {
+      const nextId = row.dataset.value || "";
+      closeCardMenu(false);
+      if (nextId === groupOf(state.slug)) return;
+      commitGroup(state.slug, nextId);
+      return;
+    }
+    if (action === "new-group") {
+      const trigger = state.trigger;
+      closeCardMenu(false);
+      openGroupModal(null, trigger, state.slug);
+      return;
+    }
+    if (action === "move-room") {
+      const trigger = state.trigger;
+      closeCardMenu(false);
+      openMove(state.slug, row.dataset.value, trigger);
+      return;
+    }
+    if (action === "kanban-move") {
+      const to = row.dataset.value || "";
+      closeCardMenu(false);
+      const option = kanbanColumnOptions(state.section).find((entry) => entry.value === to);
+      if (option && option.kind === "group") commitGroup(state.slug, to);
+      else dropOnTagFrame(state.slug, option ? option.current : "", to);
+      return;
+    }
+    if (action === "rename") {
+      const trigger = state.trigger;
+      const title = cardTitle(state.slug);
+      closeCardMenu(false);
+      openRename(state.slug, title, trigger);
+      return;
+    }
+    if (action === "delete") {
+      const trigger = state.trigger;
+      closeCardMenu(false);
+      openDelete(state.slug, trigger);
+    }
+  });
+
+  /* The in-card menus are fixed, so they keep their anchor while the page
+     scrolls instead of closing under the pointer. */
+  function positionOpenCardMenus() {
+    for (const card of boardsEl.querySelectorAll(".card.menu-open")) {
+      const group = card.querySelector(".group-menu:not([hidden])");
+      if (group) positionFloatingPanel(group, card.querySelector("button.card-group"), { width: 220, maxHeight: 220 });
+      const room = card.querySelector(".room-pick-menu:not([hidden])");
+      if (room) positionFloatingPanel(room, card.querySelector("button.card-room"), { width: 230, maxHeight: 220 });
+    }
+  }
+
+  /* Anchor the popover under its trigger, flip it above when the bottom of the
+     viewport is too close, and keep it inside the side gutters. */
+  function positionTagPopover() {
+    if (!openTagPicker || !tagPopover || tagPopover.hidden) return;
+    const trigger = tagTriggerFor(openTagPicker);
+    if (!trigger) {
+      hideTagMenus(false);
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const gutter = 8;
+    const gap = 6;
+    const width = Math.min(280, Math.max(180, window.innerWidth - gutter * 2));
+    tagPopover.style.width = width + "px";
+    tagPopover.style.maxHeight = Math.min(380, window.innerHeight - gutter * 2) + "px";
+    const height = tagPopover.getBoundingClientRect().height;
+    let left = Math.min(Math.max(gutter, rect.left), window.innerWidth - width - gutter);
+    let top = rect.bottom + gap;
+    if (top + height > window.innerHeight - gutter) {
+      const above = rect.top - height - gap;
+      top = above >= gutter ? above : Math.max(gutter, window.innerHeight - height - gutter);
+    }
+    tagPopover.style.left = Math.round(left) + "px";
+    tagPopover.style.top = Math.round(top) + "px";
+  }
+
   function syncTagPickers() {
     const allowed = canEditTagsHere() && tagsLoaded;
+    let activeTrigger = null;
     for (const pick of boardsEl.querySelectorAll(".tag-pick")) {
       const card = pick.closest(".card");
       if (!card) continue;
@@ -3712,7 +4458,6 @@ ${roomModals}
       const section = card.dataset.section || "";
       pick.hidden = !allowed;
       const trigger = pick.querySelector("button.card-tags");
-      const menu = pick.querySelector(".tag-menu");
       const open = allowed && activePickerState("board", slug, section);
       if (trigger) {
         trigger.setAttribute("aria-expanded", open ? "true" : "false");
@@ -3722,47 +4467,36 @@ ${roomModals}
           const count = boardTagsOf(slug).length;
           lbl.textContent = count ? "tag (" + count + ")" : "tag";
         }
-      }
-      if (!menu) continue;
-      if (open) {
-        fillTagMenu(menu, { kind: "board", id: slug }, openTagPicker.query || "");
-      } else {
-        menu.hidden = true;
-        menu.replaceChildren();
+        if (open) activeTrigger = trigger;
       }
     }
     for (const pick of boardsEl.querySelectorAll(".sect-tag-pick")) {
       const trigger = pick.querySelector(".sect-tag-btn");
-      const menu = pick.querySelector(".sect-tag-menu");
-      if (!trigger || !menu) continue;
+      if (!trigger) continue;
       const groupId = trigger.dataset.group;
       const section = trigger.dataset.section || "";
       pick.hidden = !allowed;
       const open = allowed && activePickerState("group", groupId, section);
       trigger.setAttribute("aria-expanded", open ? "true" : "false");
-      if (open) {
-        fillTagMenu(menu, { kind: "group", id: groupId }, openTagPicker.query || "");
-      } else {
-        menu.hidden = true;
-        menu.replaceChildren();
-      }
+      if (open) activeTrigger = trigger;
     }
+    if (!allowed || !openTagPicker) {
+      hideTagPopover();
+      return;
+    }
+    if (activeTrigger) openTagPicker.trigger = activeTrigger;
+    fillTagMenu(
+      tagPopover,
+      { kind: openTagPicker.kind, id: openTagPicker.id },
+      openTagPicker.query || "",
+    );
+    tagPopover.dataset.section = openTagPicker.section || "";
+    positionTagPopover();
+    requestAnimationFrame(positionTagPopover);
   }
 
-  function focusTagSearch(kind, id, section) {
-    let menu = null;
-    if (kind === "board") {
-      const card = boardsEl.querySelector(
-        '.board-section[data-group="' + safeId(section || "") + '"] .card[data-slug="' + safeId(id) + '"]',
-      ) || boardsEl.querySelector('.card[data-slug="' + safeId(id) + '"]');
-      menu = card && card.querySelector(".tag-menu");
-    } else {
-      const trigger = boardsEl.querySelector(
-        '.sect-tag-btn[data-group="' + safeId(id) + '"][data-section="' + safeId(section || "") + '"]',
-      );
-      menu = trigger && trigger.closest(".sect-tag-pick")?.querySelector(".tag-menu");
-    }
-    const search = menu && menu.querySelector(".tag-search");
+  function focusTagSearch() {
+    const search = tagPopover && tagPopover.querySelector(".tag-search");
     if (search) {
       try { search.focus({ preventScroll: true }); } catch (error) { search.focus(); }
       const end = search.value.length;
@@ -3770,18 +4504,26 @@ ${roomModals}
     }
   }
 
-  function openTagPickerFor(kind, id, section, focusSearch) {
+  function openTagPickerFor(kind, id, section, focusSearch, trigger) {
     hideMenus(false);
-    openTagPicker = { kind, id, section: section || "", query: "", focus: Boolean(focusSearch) };
+    openTagPicker = {
+      kind,
+      id,
+      section: section || "",
+      query: "",
+      focus: Boolean(focusSearch),
+      trigger: trigger || null,
+    };
     syncTagPickers();
-    if (focusSearch) focusTagSearch(kind, id, section);
+    if (focusSearch) focusTagSearch();
   }
 
   function restoreOpenTagPicker() {
     if (!openTagPicker) return;
-    // layout() already rebuilt the open menu through syncTagPickers(); this
+    // layout() already rebuilt the popover through syncTagPickers(); this
     // only puts the caret back where the user left it
-    if (openTagPicker.focus) focusTagSearch(openTagPicker.kind, openTagPicker.id, openTagPicker.section);
+    if (openTagPicker.focus) focusTagSearch();
+    requestAnimationFrame(positionTagPopover);
   }
 
   function snapshotTagState() {
@@ -3879,6 +4621,7 @@ ${roomModals}
     }
     renderTagViews();
     tagBusy = true;
+    menu.setAttribute("aria-busy", "true");
     box.disabled = true;
     const request = on
       ? apiJson("POST", tagUrl(scope), { tagId: tag.id })
@@ -3905,6 +4648,7 @@ ${roomModals}
       })
       .finally(() => {
         tagBusy = false;
+        menu.removeAttribute("aria-busy");
       });
   }
 
@@ -4034,9 +4778,35 @@ ${roomModals}
       });
   }
 
+  // <details> does not bubble toggle, so the wrapper listens in capture phase.
+  // The list is fixed-positioned: the card never grows when it opens.
+  boardsEl.addEventListener(
+    "toggle",
+    (event) => {
+      const details = event.target.closest && event.target.closest(".kanban-move");
+      if (!details) return;
+      const card = details.closest(".card");
+      const list = details.querySelector(".kanban-move-list");
+      const summary = details.querySelector("summary");
+      if (details.open) {
+        for (const other of boardsEl.querySelectorAll(".kanban-move[open]")) {
+          if (other !== details) other.open = false;
+        }
+        if (list) list.hidden = false;
+        if (card) card.classList.add("kanban-move-open");
+        if (list && summary) positionFloatingPanel(list, summary, { width: 220, maxHeight: 220 });
+      } else {
+        if (list) list.hidden = true;
+        if (card) card.classList.remove("kanban-move-open");
+      }
+    },
+    true,
+  );
+
   boardsEl.addEventListener("dragstart", (event) => {
+    hideMenus(false);
     const card = event.target.closest && event.target.closest(".card");
-    if (!card || !canEditTagsHere() || groupBy === "none") return;
+    if (!card || !canEditTagsHere()) return;
     const section = card.closest(".board-section");
     if (!section) return;
     dragState = {
@@ -4053,6 +4823,14 @@ ${roomModals}
 
   boardsEl.addEventListener("dragover", (event) => {
     if (!dragState) return;
+    // Near a horizontal edge, keep the column strip moving with the pointer so
+    // a drag can reach a column that is off screen.
+    if (currentView() === "kanban") {
+      const strip = document.getElementById("sections") || boardsEl;
+      const box = strip.getBoundingClientRect();
+      if (event.clientX > box.right - 90) strip.scrollLeft += 18;
+      else if (event.clientX < box.left + 90) strip.scrollLeft -= 18;
+    }
     const section = dragFrame(event);
     if (!section || !canDropOnFrame(section)) {
       clearDropTargets();
@@ -4102,6 +4880,34 @@ ${roomModals}
     clearDropTargets();
   });
 
+  /* The "ย้ายไป…" disclosure is the drop without a pointer drag. It reuses the
+     two commit paths, so the optimistic move, the toast and the rollback are
+     exactly the ones a drag gets. */
+  boardsEl.addEventListener("click", (event) => {
+    const item = event.target.closest && event.target.closest(".kanban-move-list button");
+    if (!item) return;
+    const card = item.closest(".card");
+    const details = item.closest(".kanban-move");
+    if (details) details.open = false;
+    if (!card) return;
+    const slug = card.dataset.slug;
+    const to = item.dataset.moveTo || "";
+    if (item.dataset.moveKind === "group") commitGroup(slug, to);
+    else dropOnTagFrame(slug, item.dataset.fromTag || "", to);
+  });
+  // one disclosure at a time, like the other popovers
+  boardsEl.addEventListener(
+    "toggle",
+    (event) => {
+      const open = event.target.closest && event.target.closest(".kanban-move");
+      if (!open || !open.open) return;
+      for (const other of boardsEl.querySelectorAll(".kanban-move[open]")) {
+        if (other !== open) other.open = false;
+      }
+    },
+    true,
+  );
+
   /* Choosing a row is the board's whole membership: one PATCH with groupId
      (null for ไม่มีกลุ่ม), the popover closes at once, and the card moves to its
      new section. A failed write puts the membership back and says so. */
@@ -4136,13 +4942,25 @@ ${roomModals}
   }
 
   /* ---------------------------------------------------------------- layout */
+  // Kanban columns read like a board: the freshest work sits at the top.
+  // Everywhere else keeps the catalogue's own order.
+  function newestFirst(slugs) {
+    if (currentView() !== "kanban") return slugs;
+    const updated = (slug) => Number(prototypes.get(slug)?.dataset.updated) || 0;
+    return slugs.slice().sort((a, b) => updated(b) - updated(a));
+  }
+
   // Cards are laid out into one section per group plus a final "ไม่มีกลุ่ม"
   // section. A board is filed under exactly one group, so it appears in exactly
   // one section (or under __none__). The master nodes stay detached.
   function layout() {
+    if (cardMenuState) closeCardMenu(false);
     const slugs = [...prototypes.keys()];
-    const groupFrames = groupBy === "group" && groups.length > 0;
-    const tagFrames = groupBy === "tag" && tagsLoaded;
+    const kanban = currentView() === "kanban";
+    // Kanban always keeps its columns, even the lone "ไม่มีกลุ่ม" one: an empty
+    // board is still a place to drop work. The other views keep the flat grid.
+    const groupFrames = groupBy === "group" && (groups.length > 0 || kanban);
+    const tagFrames = groupBy === "tag" && (tagsLoaded || kanban);
     /* no frames (flat view, no groups, or the groups API is down): keep the
        original flat grid and its id, so the page looks untouched */
     if (!groupFrames && !tagFrames) {
@@ -4237,7 +5055,7 @@ ${roomModals}
         gridBox.className = "grid";
         gridBox.id = "grid-" + key;
         toggle.setAttribute("aria-controls", gridBox.id);
-        for (const slug of buckets.get(key)) {
+        for (const slug of newestFirst(buckets.get(key))) {
           const card = cardCopy(slug, key);
           if (card) gridBox.appendChild(card);
         }
@@ -4247,13 +5065,19 @@ ${roomModals}
       }
     } else {
       /* ดูตาม Tag: one frame per tag the room has, plus ไม่มี tag. A board with
-         several effective tags appears in each of those frames on purpose. */
-      const keys = tags.map((tag) => "tag:" + tag.id);
+         several effective tags appears in each of those frames on purpose.
+         In Kanban only the tags flagged as columns get a frame; a board whose
+         tags are all off-column has no column and reads as ไม่มี tag. */
+      const columnTags = kanban ? tags.filter((tag) => tag.kanban) : tags;
+      const columnIds = new Set(columnTags.map((tag) => tag.id));
+      const keys = columnTags.map((tag) => "tag:" + tag.id);
       const buckets = new Map();
       for (const key of keys) buckets.set(key, []);
       const noTagBoards = [];
       for (const slug of slugs) {
-        const ids = [...new Set(boardTagsOf(slug).map((tag) => tag.id))].filter((id) => tagById(id));
+        const ids = [...new Set(boardTagsOf(slug).map((tag) => tag.id))].filter(
+          (id) => tagById(id) && (!kanban || columnIds.has(id)),
+        );
         if (!ids.length) {
           noTagBoards.push(slug);
           continue;
@@ -4263,7 +5087,7 @@ ${roomModals}
           if (buckets.has(key)) buckets.get(key).push(slug);
         }
       }
-      const sections = tags.map((tag) => ({
+      const sections = columnTags.map((tag) => ({
         key: "tag:" + tag.id,
         tag,
         label: tag.name,
@@ -4312,7 +5136,7 @@ ${roomModals}
         gridBox.className = "grid";
         gridBox.id = "grid-" + item.key.replace(/[^A-Za-z0-9_-]/g, "_");
         toggle.setAttribute("aria-controls", gridBox.id);
-        for (const slug of item.boards) {
+        for (const slug of newestFirst(item.boards)) {
           const card = cardCopy(slug, item.key);
           if (card && item.tag) card.dataset.fromTag = item.tag.id;
           if (card) gridBox.appendChild(card);
@@ -4362,17 +5186,16 @@ ${roomModals}
       btn.setAttribute("aria-expanded", "false");
       btn.setAttribute("aria-label", "tag ของกลุ่ม " + group.name);
       btn.textContent = "+ tag";
-      const menu = document.createElement("div");
-      menu.className = "tag-menu sect-tag-menu";
-      menu.dataset.kind = "group";
-      menu.dataset.id = group.id;
-      menu.dataset.section = sectionKey;
-      menu.hidden = true;
       pick.appendChild(btn);
-      pick.appendChild(menu);
       wrap.appendChild(pick);
     }
     return wrap;
+  }
+
+  function syncChipScroll() {
+    for (const scroll of document.querySelectorAll(".chip-scroll")) {
+      scroll.dataset.overflow = scroll.scrollWidth > scroll.clientWidth + 1 ? "1" : "0";
+    }
   }
 
   function renderChips() {
@@ -4380,6 +5203,7 @@ ${roomModals}
     // "ทั้งหมด" row to show and nothing to filter by
     if (!groups.length) {
       groupChips.replaceChildren();
+      syncChipScroll();
       return;
     }
     const frag = document.createDocumentFragment();
@@ -4401,16 +5225,22 @@ ${roomModals}
       chip.dataset.testid = "group-chip";
       chip.type = "button";
       chip.dataset.group = group.id;
+      chip.title = group.name;
       chip.setAttribute("aria-pressed", activeGroup === group.id ? "true" : "false");
       chip.appendChild(dotFor(group.color));
-      chip.appendChild(document.createTextNode(group.name + " "));
+      const name = document.createElement("span");
+      name.className = "chip-name";
+      name.textContent = group.name;
+      chip.appendChild(name);
       const n = document.createElement("span");
-      n.className = "n";
-      n.textContent = String(countIn(group.id));
+      const count = countIn(group.id);
+      n.className = "n" + (count ? "" : " zero");
+      n.textContent = String(count);
       chip.appendChild(n);
       frag.appendChild(chip);
     }
     groupChips.replaceChildren(frag);
+    syncChipScroll();
   }
 
   function effectiveTagCount(tagId) {
@@ -4423,6 +5253,7 @@ ${roomModals}
     if (!tags.length) {
       tagbar.hidden = true;
       tagChipsEl.replaceChildren();
+      syncChipScroll();
       return;
     }
     tagbar.hidden = false;
@@ -4443,6 +5274,7 @@ ${roomModals}
       chip.className = "tag-filter-chip";
       chip.type = "button";
       chip.dataset.tag = tag.id;
+      chip.title = tag.name;
       chip.setAttribute("aria-pressed", activeTag === tag.id ? "true" : "false");
       const dot = document.createElement("span");
       dot.className = "tag-dot";
@@ -4450,14 +5282,19 @@ ${roomModals}
       dot.style.setProperty("--tag", "var(--g-" + tag.color + ")");
       dot.setAttribute("aria-hidden", "true");
       chip.appendChild(dot);
-      chip.appendChild(document.createTextNode(tag.name + " "));
+      const name = document.createElement("span");
+      name.className = "chip-name";
+      name.textContent = tag.name;
+      chip.appendChild(name);
       const n = document.createElement("span");
-      n.className = "n";
-      n.textContent = String(effectiveTagCount(tag.id));
+      const count = effectiveTagCount(tag.id);
+      n.className = "n" + (count ? "" : " zero");
+      n.textContent = String(count);
       chip.appendChild(n);
       frag.appendChild(chip);
     }
     tagChipsEl.replaceChildren(frag);
+    syncChipScroll();
   }
 
   /* ---------------------------------------------------------------- filter */
@@ -4486,7 +5323,8 @@ ${roomModals}
         seen.add(card.dataset.slug);
         visible += 1;
       }
-      section.hidden = visible === 0;
+      // a Kanban column stays on screen when empty: it is still a drop target
+      section.hidden = currentView() !== "kanban" && visible === 0;
       const total = section.querySelector(".sect-count");
       if (total) total.textContent = String(visible);
     }
@@ -4685,19 +5523,12 @@ ${roomModals}
     searchText.set(id, card.dataset.search);
     const shot = card.querySelector("a.shot");
     if (shot) shot.setAttribute("aria-label", "เปิด " + name);
-    const rename = card.querySelector(".rename");
-    if (rename) {
-      rename.dataset.id = id;
-      rename.setAttribute("aria-label", "แก้ชื่อ " + name);
-      rename.title = "แก้ชื่อกระดาน";
+    const menu = card.querySelector("button.card-menu-btn");
+    if (menu) {
+      menu.dataset.id = id;
+      menu.setAttribute("aria-label", "ตัวเลือกอื่นสำหรับ " + name);
+      menu.title = "ตัวเลือกอื่น";
     }
-    const del = card.querySelector(".del");
-    if (del) {
-      del.dataset.id = id;
-      del.setAttribute("aria-label", "ลบ " + name);
-    }
-    const pick = card.querySelector("button.card-group");
-    if (pick) pick.setAttribute("aria-label", "กลุ่มของ " + name);
     const download = card.querySelector(".actions a[download]");
     if (download) download.setAttribute("aria-label", "ดาวน์โหลด " + name);
   }
@@ -4767,7 +5598,7 @@ ${roomModals}
   if (schemeQuery.addEventListener) schemeQuery.addEventListener("change", onSchemeChange);
 
   /* ------------------------------------------------------------ view modes */
-  const VIEWS = ["card", "list", "bento"];
+  const VIEWS = ["card", "list", "bento", "kanban"];
   const VIEW_KEY = "boards-view";
   const viewSwitch = document.getElementById("view-switch");
   const viewBtns = viewSwitch ? [...viewSwitch.querySelectorAll(".view-btn")] : [];
@@ -4798,8 +5629,12 @@ ${roomModals}
       }
     }
     paintViewSwitch();
-    // the spans belong to bento only; the other two views keep their own grid
+    updateGroupByButtons();
+    // the spans belong to bento only; the other views keep their own grid
     syncBento();
+    syncBarChrome();
+    layout();
+    applyFilter();
   }
 
   if (viewSwitch) {
@@ -4832,6 +5667,11 @@ ${roomModals}
   const headerEl = document.querySelector("header");
   const barToggle = document.getElementById("bar-toggle");
   const barSummary = document.getElementById("bar-summary");
+  window.addEventListener("resize", syncChipScroll);
+  if (typeof ResizeObserver === "function") {
+    const chipObserver = new ResizeObserver(syncChipScroll);
+    for (const box of document.querySelectorAll(".chip-scroll")) chipObserver.observe(box);
+  }
   const groupWrap = document.getElementById("groupwrap");
   // the pre-paint script parked the saved choice on <html>, which also lets CSS
   // hide the bar before this script runs; from here the flag is the source
@@ -4877,6 +5717,11 @@ ${roomModals}
     groupChips.hidden = !hasGroups;
     if (tagbar) tagbar.hidden = !hasTags;
     if (tagManage) tagManage.hidden = !canEditTagsHere();
+    if (kanbanCols) {
+      // same gate as the tag manager button: whoever may edit tags may choose
+      // which of them are Kanban columns
+      kanbanCols.hidden = !(currentView() === "kanban" && groupBy === "tag" && !tagManage.hidden);
+    }
     updateGroupByButtons();
     if ((groupsLoaded || tagsLoaded) && !hasBarContent) {
       document.documentElement.setAttribute("data-bar-empty", "1");
@@ -4896,7 +5741,7 @@ ${roomModals}
   }
 
   function setGroupBy(next, remember) {
-    if (next !== "group" && next !== "tag" && next !== "none") return;
+    if (next !== "group" && next !== "tag") return;
     groupBy = next;
     if (remember) {
       try {
@@ -4968,6 +5813,7 @@ ${roomModals}
       name: String(raw.name || "").trim() || raw.id,
       color: COLORS.includes(raw.color) ? raw.color : "slate",
       order: Number.isFinite(raw.order) ? raw.order : 0,
+      kanban: raw.kanban === true,
       boardCount: Number.isFinite(raw.boardCount) ? raw.boardCount : 0,
       groupCount: Number.isFinite(raw.groupCount) ? raw.groupCount : 0,
     };
@@ -5098,7 +5944,7 @@ ${roomModals}
 
   /* ดูตาม is a separate switch from card/list/bento: it changes how the same
      filtered set is filed, not what is in it. A radio group gets the native
-     arrow keys because the three choices are one choice. */
+     arrow keys because the two choices are one choice. */
   groupby.addEventListener("click", (event) => {
     const button = event.target.closest("[data-groupby]");
     if (!button || !groupby.contains(button)) return;
@@ -5108,7 +5954,7 @@ ${roomModals}
   groupby.addEventListener("keydown", (event) => {
     const button = event.target.closest("[data-groupby]");
     if (!button) return;
-    const order = ["group", "tag", "none"];
+    const order = ["group", "tag"];
     let at = order.indexOf(button.dataset.groupby);
     if (at < 0) at = 0;
     if (event.key === "ArrowRight" || event.key === "ArrowDown") at = (at + 1) % order.length;
@@ -5133,6 +5979,7 @@ ${roomModals}
   });
 
   tagManage.addEventListener("click", () => openTagManager(tagManage));
+  if (kanbanCols) kanbanCols.addEventListener("click", () => openTagManager(kanbanCols));
 
   groupChips.addEventListener("click", (event) => {
     const chip = event.target.closest(".chip");
@@ -5622,7 +6469,7 @@ ${roomModals}
       const slug = card.dataset.slug;
       const section = card.dataset.section || "";
       if (activePickerState("board", slug, section)) hideTagMenus(true);
-      else openTagPickerFor("board", slug, section, false);
+      else openTagPickerFor("board", slug, section, true, cardTags);
       return;
     }
     const groupTagTrigger = target.closest && target.closest(".sect-tag-btn");
@@ -5632,42 +6479,19 @@ ${roomModals}
       const groupId = groupTagTrigger.dataset.group || "";
       const section = groupTagTrigger.dataset.section || "";
       if (activePickerState("group", groupId, section)) hideTagMenus(true);
-      else openTagPickerFor("group", groupId, section, false);
+      else openTagPickerFor("group", groupId, section, true, groupTagTrigger);
       return;
     }
     // a picker owns all of its clicks: the checkboxes write through change, and
     // letting a click fall through would close the menu on its first use
     if (target.closest && target.closest(".tag-menu")) return;
-    const openTrigger = target.closest && target.closest("button.card-group");
-    if (openTrigger) {
-      const card = openTrigger.closest(".card");
+    const menuTrigger = target.closest && target.closest("button.card-menu-btn");
+    if (menuTrigger) {
+      event.preventDefault();
+      const card = menuTrigger.closest(".card");
       if (!card) return;
-      const menu = card.querySelector(".group-menu");
-      if (menu && !menu.hidden) hideMenus(false);
-      else openCardMenu(card, null);
-      return;
-    }
-    const create = target.closest && target.closest(".group-menu .group-create");
-    if (create) {
-      const card = create.closest(".card");
-      if (!card) return;
-      const trigger = card.querySelector("button.card-group");
-      hideMenus(false);
-      openGroupModal(null, trigger, card.dataset.slug);
-      return;
-    }
-    // choosing a row is the whole write: same id = nothing changed, just close
-    const row = target.closest && target.closest(".group-menu input[type=radio]");
-    if (row) {
-      const card = row.closest(".card");
-      if (!card) return;
-      const slug = card.dataset.slug;
-      const nextId = row.value || "";
-      if (nextId === groupOf(slug)) {
-        hideMenus(true);
-        return;
-      }
-      commitGroup(slug, nextId);
+      if (cardMenuState && cardMenuState.trigger === menuTrigger) closeCardMenu(true);
+      else openCardMenu(card, menuTrigger);
       return;
     }
     const sect = target.closest && target.closest("[data-act]");
@@ -5708,6 +6532,39 @@ ${roomModals}
     commitTagToggle(box);
   });
 
+  // the picker lives on <body>, outside the boards wrapper, so it needs its
+  // own delegation for the checkbox writes
+  if (tagPopover) {
+    tagPopover.addEventListener("change", (event) => {
+      const box = event.target;
+      if (!box || box.type !== "checkbox" || box.disabled) return;
+      commitTagToggle(box);
+    });
+    tagPopover.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        hideTagMenus(true);
+        return;
+      }
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      const boxes = Array.from(
+        tagPopover.querySelectorAll(".tag-option:not([hidden]) input[type=checkbox]:not(:disabled)"),
+      );
+      if (!boxes.length) return;
+      event.preventDefault();
+      const current = boxes.indexOf(document.activeElement);
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      const next =
+        current < 0
+          ? event.key === "ArrowDown"
+            ? 0
+            : boxes.length - 1
+          : (current + step + boxes.length) % boxes.length;
+      boxes[next].focus();
+    });
+  }
+
   // the radio group is the single-choice list, so the write happens on the
   // click that picks a row (a radio's change never fires for the current row)
   boardsEl.addEventListener("keydown", (event) => {
@@ -5725,16 +6582,33 @@ ${roomModals}
     }
   });
 
+  // Floating menus follow their triggers while the page scrolls; closing them
+  // mid-scroll would steal the click that caused the scroll.
+  window.addEventListener(
+    "scroll",
+    (event) => {
+      if (openTagPicker) requestAnimationFrame(positionTagPopover);
+      if (cardMenuState) requestAnimationFrame(placeCardMenu);
+    },
+    true,
+  );
+  window.addEventListener("resize", () => {
+    if (openTagPicker) requestAnimationFrame(positionTagPopover);
+    if (cardMenuState) requestAnimationFrame(placeCardMenu);
+  });
+
   // an outside click closes the menu; a click inside it (another tick) does not
   document.addEventListener("pointerdown", (event) => {
-    const insideGroup = event.target.closest && event.target.closest(".group-pick");
     const insideTag =
       event.target.closest &&
       (event.target.closest(".tag-pick") ||
         event.target.closest(".sect-tag-pick") ||
         event.target.closest(".tag-menu"));
-    if (openMenu && !insideGroup) hideMenus(false);
     if (openTagPicker && !insideTag) hideTagMenus(false);
+    const insideCardMenu =
+      event.target.closest &&
+      (event.target.closest("#card-menu") || event.target.closest("button.card-menu-btn"));
+    if (cardMenuState && !insideCardMenu) closeCardMenu(false);
   });
 
   groupNew.addEventListener("click", () => openGroupModal(null, groupNew));
@@ -5864,6 +6738,19 @@ ${roomModals}
       const count = document.createElement("span");
       count.className = "tag-row-count";
       count.textContent = boards + " กระดาน · " + groupsUsed + " กลุ่ม";
+      // per-room and shared: this checkbox is the column switch the Kanban bar
+      // opens, so both places read and write the same Tag.kanban flag
+      const kanbanLabel = document.createElement("label");
+      kanbanLabel.className = "tag-row-kanban";
+      kanbanLabel.title = "แสดงเป็นคอลัมน์ Kanban";
+      const kanbanBox = document.createElement("input");
+      kanbanBox.type = "checkbox";
+      kanbanBox.dataset.tagId = tag.id;
+      kanbanBox.checked = Boolean(tag.kanban);
+      kanbanBox.setAttribute("aria-label", "แสดง tag " + tag.name + " เป็นคอลัมน์ Kanban");
+      const kanbanText = document.createElement("span");
+      kanbanText.textContent = "คอลัมน์";
+      kanbanLabel.append(kanbanBox, kanbanText);
       const up = document.createElement("button");
       up.type = "button";
       up.className = "tag-row-btn tag-row-move";
@@ -5885,7 +6772,7 @@ ${roomModals}
       edit.className = "tag-row-btn tag-row-edit";
       edit.dataset.tagAct = "edit";
       edit.textContent = "แก้ไข";
-      row.append(dot, name, count, up, down, edit);
+      row.append(dot, name, count, kanbanLabel, up, down, edit);
       if (canDeleteTagsHere()) {
         const del = document.createElement("button");
         del.type = "button";
@@ -5964,6 +6851,46 @@ ${roomModals}
       });
   }
 
+  /* One checkbox is one PATCH: the room shares the column set, so everyone's
+     next Kanban render reads the same flag. A refusal restores the box. */
+  function commitKanbanColumn(box) {
+    const tag = tagById(box.dataset.tagId);
+    if (!tag || tagManagerBusy) {
+      if (tagManagerBusy) box.checked = !box.checked;
+      return;
+    }
+    const next = box.checked;
+    tagManagerBusy = true;
+    tagCreateBtn.disabled = true;
+    apiJson("PATCH", "/api/rooms/" + encodeURIComponent(currentRoom) + "/tags/" + encodeURIComponent(tag.id), {
+      kanban: next,
+    })
+      .then(({ ok, status, data }) => {
+        if (!ok) throw new Error(String(status));
+        const fresh = normalizeTag(data && data.tag);
+        if (fresh) tags = tags.map((entry) => (entry.id === fresh.id ? fresh : entry));
+        return loadTags();
+      })
+      .then(() => {
+        renderTagManager();
+        renderTagViews();
+        // a column can appear or disappear while the board is looking at it
+        if (currentView() === "kanban") {
+          layout();
+          applyFilter();
+        }
+        toast(next ? "แสดง “" + tag.name + "” เป็นคอลัมน์ Kanban แล้ว" : "เอา “" + tag.name + "” ออกจากคอลัมน์แล้ว");
+      })
+      .catch(() => {
+        box.checked = !next;
+        showTagNote("บันทึกคอลัมน์ Kanban ไม่สำเร็จ");
+      })
+      .finally(() => {
+        tagManagerBusy = false;
+        tagCreateBtn.disabled = false;
+      });
+  }
+
   function openTagDelete(tag, trigger) {
     if (!tag || !canDeleteTagsHere()) return;
     tagDeleteTarget = tag;
@@ -6032,6 +6959,11 @@ ${roomModals}
     } else if (act === "del" && tag) {
       openTagDelete(tag, button);
     }
+  });
+
+  tagListEl.addEventListener("change", (event) => {
+    const box = event.target.closest('input[type="checkbox"][data-tag-id]');
+    if (box) commitKanbanColumn(box);
   });
 
   tagListEl.addEventListener("keydown", (event) => {
@@ -6268,9 +7200,8 @@ ${roomModals}
     else if (!modal.hidden) closeDelete();
     else if (tagDelModal && !tagDelModal.hidden) closeTagDelete();
     else if (tagModal && !tagModal.hidden) closeTagManager();
+    else if (cardMenuState) closeCardMenu(true);
     else if (openTagPicker) hideTagMenus(true);
-    else if (openMenu) hideMenus(true);
-    else if (openRoomPick) hideRoomPicks(true);
     else if (drawerOpen()) closeDrawer(true);
   });
   holdBtn.addEventListener("pointerdown", startHold);

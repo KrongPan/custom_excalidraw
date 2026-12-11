@@ -65,7 +65,7 @@ const SAVE_APP_STATE = [
   "gridSize",
   "gridStep",
   "gridModeEnabled",
-  "theme",
+  /* theme is deliberately absent: it is one browser preference, not scene data */
   /* the minimap is Excalidraw's own now, and its footer toggle writes here */
   "minimapEnabled",
 ];
@@ -509,7 +509,8 @@ export default function App() {
   // socket welcome and refuses every write independently
   const [canWrite, setCanWrite] = useState(true);
   const [title, setTitle] = useState(boardId || "");
-  // what this browser picked last, written only when someone picks a theme
+  // The one theme setting: this browser's key, never a board's scene. The head
+  // script already painted it before React runs, and this is the same read.
   const readBrowserTheme = useCallback(() => {
     try {
       return window.localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light";
@@ -517,18 +518,7 @@ export default function App() {
       return "light";
     }
   }, []);
-  // the page is already painted in one theme by the time React runs — the shell
-  // carries the board's from the server, the head script fills the rest in — so
-  // start from that value instead of repainting the first frame in the other one
-  const [theme, setTheme] = useState(() => {
-    const painted = document.documentElement.dataset.theme;
-    return painted === "dark" || painted === "light" ? painted : readBrowserTheme();
-  });
-  // the board's saved theme wins, but a board that never stored one opens in
-  // whatever this browser used last; `themeRef` is the same value for the save
-  // path, which must never write the theme Excalidraw happens to carry
-  const themePrefRef = useRef(readBrowserTheme());
-  const themeRef = useRef(theme);
+  const [theme, setTheme] = useState(readBrowserTheme);
   const [toolsEpoch, setToolsEpoch] = useState(0);
   // the phone layout has no overflow row, so the extra tools move into ☰
   const [phone, setPhone] = useState(isPhone);
@@ -574,25 +564,24 @@ export default function App() {
   const [toast, setToast] = useState(null); // { text, at } — brief confirmation over the canvas
   // the html element carries the theme so the page chrome and the canvas agree
   useEffect(() => {
-    themeRef.current = theme;
     document.documentElement.dataset.theme = theme;
     document.documentElement.style.colorScheme = theme;
     // the browser paints its own chrome from this tag, so it has to follow the
-    // board's theme rather than the light one baked into index.html
+    // page's theme rather than the light one baked into index.html
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.content = theme === "dark" ? "#0f1011" : "#f7f7f8";
-    // only this board's own memory is written here: the theme this tab is
-    // showing is what a reload should paint before the scene arrives. The
-    // browser-wide key is written by chooseTheme alone, so opening a dark board
-    // does not become "this browser's last choice" for every other board.
-    if (boardId) {
-      try {
-        window.localStorage.setItem(`${THEME_KEY}:${boardId}`, theme);
-      } catch {
-        /* private mode: the page still paints, just not before the first frame */
-      }
-    }
-  }, [theme, boardId]);
+  }, [theme]);
+
+  // Another tab of this browser is another board: its toggle writes the one
+  // shared key, and this tab follows without touching its own scene.
+  useEffect(() => {
+    const onStorage = (event) => {
+      if (event.key !== THEME_KEY) return;
+      setTheme(event.newValue === "dark" ? "dark" : "light");
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   const apiRef = useRef(null);
   const wsRef = useRef(null);
@@ -699,13 +688,9 @@ export default function App() {
       saveRef.current.lastSaved = payloadFor(data.elements || [], data.appState || {}, data.files || {});
       setSaveState({ kind: "saved", at: Date.now() });
       setTitle(loadedTitle);
-      // a board that stored a theme keeps it; one that never did follows the
-      // last choice made in this browser
-      const storedTheme = data.appState && data.appState.theme;
-      const nextTheme =
-        storedTheme === "dark" || storedTheme === "light" ? storedTheme : themePrefRef.current;
-      themeRef.current = nextTheme;
-      setTheme(nextTheme);
+      // A scene's appState.theme is legacy drawing data, not a preference:
+      // opening a board never changes the one theme this browser chose.
+      setTheme(readBrowserTheme());
       setScene(data);
       setPhase("ready");
     })().catch((error) => {
@@ -719,7 +704,7 @@ export default function App() {
     return () => {
       alive = false;
     };
-  }, [boardId]);
+  }, [boardId, readBrowserTheme]);
 
   // the room's name and colour, for the badge: the id is already written in the
   // sidecar, but names and colours change in the catalogue, so they are looked up
@@ -1059,11 +1044,9 @@ export default function App() {
       // every element a save does not mention, so a live-only snapshot lets a
       // cell that a merge deleted come back on the next reload or peer sync.
       const scene = apiRef.current?.getSceneElementsIncludingDeleted?.() ?? elements;
-      // the one place a theme reaches the disk: whatever appState Excalidraw
-      // hands over (a heal pass, a peer's frame echoed back, a body built before
-      // the toggle settled) is stamped with the choice this tab is showing, so a
-      // board can only ever be saved in the theme its reader picked
-      const body = payloadFor(scene, { ...appState, theme: themeRef.current }, files);
+      // payloadFor drops appState.theme: the theme is this browser's setting,
+      // never something an edit, a heal or a peer's frame needs to persist
+      const body = payloadFor(scene, appState, files);
       const book = saveRef.current;
       if (staleSceneRef.current && Date.now() < staleUntilRef.current && sceneKey(scene) === staleSceneRef.current) {
         book.pending = null;
@@ -1114,30 +1097,18 @@ export default function App() {
     [boardId, flush],
   );
 
-  /* One place decides the theme. The page, this browser's memory and the
-     board's saved scene all move together here, so the toggle, Excalidraw's own
-     theme action and the boot fallback cannot drift apart. */
-  const chooseTheme = useCallback(
-    (next) => {
-      if (next !== "dark" && next !== "light") return;
-      themeRef.current = next;
-      setTheme(next);
-      try {
-        // the browser-wide key is this browser's last choice, nothing else;
-        // the board's own copy is written by the theme effect below
-        window.localStorage.setItem(THEME_KEY, next);
-      } catch {
-        /* private mode: the choice still holds for this session */
-      }
-      const api = apiRef.current;
-      if (!api || goneRef.current) return;
-      queueSave(api.getSceneElements(), { ...api.getAppState(), theme: next }, api.getFiles());
-    },
-    [queueSave],
-  );
+  /* One place decides the theme. It writes only this browser's key, so every
+     board in this browser follows; no board scene is touched. */
+  const chooseTheme = useCallback((next) => {
+    if (next !== "dark" && next !== "light") return;
+    setTheme(next);
+    try {
+      window.localStorage.setItem(THEME_KEY, next);
+    } catch {
+      /* private mode: the choice still holds for this session */
+    }
+  }, []);
 
-  /* The board remembers the theme it was last saved in, so a flip has to reach
-     the scene; the localStorage copy only decides which page opens first. */
   const toggleTheme = useCallback(() => {
     chooseTheme(theme === "dark" ? "light" : "dark");
   }, [theme, chooseTheme]);
