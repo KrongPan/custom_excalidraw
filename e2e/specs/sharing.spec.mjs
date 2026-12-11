@@ -1,5 +1,5 @@
 import { test, expect } from "../helpers/fixtures.mjs";
-import { boardCard, drawShape, openBoard, openCatalog, scene, waitSaved } from "../helpers/ui.mjs";
+import { boardCard, drawShape, openBoard, openBoardMenu, openCatalog, scene, waitSaved } from "../helpers/ui.mjs";
 
 const unique = (label) => `${label} ${Date.now()} ${Math.random().toString(36).slice(2, 6)}`;
 
@@ -92,8 +92,27 @@ test.describe("room sharing", () => {
     await openCatalog(page, { room: room.id });
     const card = boardCard(page, "Read only board");
     await expect(card).toBeVisible();
-    await expect(card.locator("button.danger.del")).toHaveCount(0);
-    await expect(card.locator("button.rename")).toHaveCount(0);
+    await expect(card).toHaveAttribute("draggable", "false");
+    await expect(page.locator("#group-new")).toBeHidden();
+    await expect(page.locator("#tag-manage")).toBeHidden();
+
+    const menu = await openBoardMenu(page, "Read only board");
+    await expect(menu.locator(".card-menu-note")).toContainText("ดูอย่างเดียว");
+    for (const action of ["open-group", "open-room", "open-kanban", "rename", "delete", "kanban-move"]) {
+      await expect(menu.locator(`[data-action="${action}"]`)).toHaveCount(0);
+    }
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+
+    // Kanban is a second way to move a board, so the viewer is read-only there too.
+    await page.locator('.view-btn[data-view="kanban"]').click();
+    await expect(page.locator('body[data-view="kanban"]')).toBeVisible();
+    const kanbanCard = boardCard(page, "Read only board");
+    await expect(kanbanCard).toHaveAttribute("draggable", "false");
+    const kanbanMenu = await openBoardMenu(page, "Read only board");
+    await expect(kanbanMenu.locator('[data-action="open-kanban"]')).toHaveCount(0);
+    await expect(kanbanMenu.locator('[data-action="kanban-move"]')).toHaveCount(0);
+    await expect(kanbanMenu.locator(".card-menu-note")).toContainText("ดูอย่างเดียว");
   });
 
   test("promoting the viewer to editor lets them draw and save", async ({ bobPage: page, api }) => {

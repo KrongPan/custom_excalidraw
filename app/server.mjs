@@ -3968,6 +3968,12 @@ const live = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY });
 live.on("connection", async (ws, request, id) => {
   if (!rooms.has(id)) roomOf(id);
   const room = roomOf(id);
+  // The role is read from disk before the welcome, so a tab that sends its
+  // first frame immediately can beat the real message handler below. Hold
+  // early frames until the socket is ready, then replay them in order.
+  const earlyMessages = [];
+  const holdEarlyMessage = (raw) => earlyMessages.push(raw);
+  ws.on("message", holdEarlyMessage);
   const params = new URL(request.url, "http://x").searchParams;
   // the identity resolved at the upgrade stays on the connection: every save
   // this socket causes is attributed to it, and a real user's name wins over
@@ -4035,7 +4041,7 @@ live.on("connection", async (ws, request, id) => {
   });
   announce(id);
 
-  ws.on("message", async (raw) => {
+  const onMessage = async (raw) => {
     if (raw.length > MAX_BODY) return;
     let message;
     try {
@@ -4145,7 +4151,10 @@ live.on("connection", async (ws, request, id) => {
         ws,
       );
     }
-  });
+  };
+  ws.off("message", holdEarlyMessage);
+  ws.on("message", onMessage);
+  for (const raw of earlyMessages.splice(0)) void onMessage(raw);
 
   ws.on("close", () => {
     // a replaced socket already left the room and its replacement announced

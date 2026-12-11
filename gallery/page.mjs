@@ -652,7 +652,7 @@ try {
   .bar-ghost:focus-visible, .tag-manage:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .bar-ghost svg { width: 13px; height: 13px; flex: none; }
   .bar-icon { width: 28px; padding: 0; font-size: 17px; line-height: 1; }
-  .tag-manage[hidden] { display: none; }
+  .tag-manage[hidden], #tag-manage[hidden] { display: none; }
   .kanban-cols { display: inline-flex; }
   .kanban-cols[hidden] { display: none; }
   #tagbar[hidden] { display: none; }
@@ -699,6 +699,7 @@ try {
   }
   /* the group row's add action stays at the end while the chips scroll */
   #group-new { color: var(--muted); }
+  #group-new[hidden] { display: none; }
   /* --- tag chips on cards, list rows and bento tiles --------------------- */
   .tag-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin: 7px 0 0; min-width: 0; }
   .tag-chips:empty { display: none; }
@@ -795,6 +796,13 @@ try {
   .card-menu-item.danger .mi-icon { color: var(--danger); }
   .card-menu-item.danger:hover, .card-menu-item.danger:focus-visible { background: var(--danger-bg); }
   .card-menu-sep { height: 1px; margin: 4px 6px; background: var(--line); }
+  .card-menu-note {
+    display: flex; align-items: flex-start; gap: 8px; padding: 7px 8px;
+    color: var(--muted); font-size: 11.5px; line-height: 1.35;
+  }
+  .card-menu-note .mi-icon { flex: none; display: inline-flex; width: 16px; justify-content: center; color: var(--muted); }
+  .card-menu-note b { display: block; color: var(--ink); font-size: 12px; font-weight: 600; }
+  .card-menu-note small { display: block; margin-top: 2px; font-size: 11px; }
   #tag-popover .tag-options { max-height: none; flex: 1 1 auto; min-height: 0; }
   #tag-popover .tag-search { flex: none; }
   .tag-search {
@@ -2165,6 +2173,7 @@ ${roomModals}
     noneMode,
     canManage: canManageRoom,
     canEditTags,
+    canWrite: canWriteHere,
     me: me ? { id: me.id, name: me.name } : null,
     authMode: authMode || "none",
     loginUrl: authMode ? "/auth/login" : null,
@@ -4081,6 +4090,8 @@ ${roomModals}
     '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/></svg>';
   const CARD_MENU_ICON_COLUMN =
     '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="4.5" width="4.5" height="15" rx="1"/><rect x="9.75" y="4.5" width="4.5" height="15" rx="1"/><rect x="16" y="4.5" width="4.5" height="15" rx="1"/></svg>';
+  const CARD_MENU_ICON_LOCK =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4.5" y="10.5" width="15" height="9.5" rx="2"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/></svg>';
 
   function canDeleteBoardsHere() {
     return rooms.length === 0 || Boolean(CATALOGUE.canManage);
@@ -4271,6 +4282,18 @@ ${roomModals}
       cardMenu.appendChild(sep);
       cardMenu.appendChild(cardMenuRow({ action: "delete", label: "ลบกระดาน", icon: ICONS.trash, danger: true }));
     }
+    // A viewer gets no actions at all, but the trigger still opens: say why
+    // instead of showing an empty popover that looks broken.
+    if (!canEditTagsHere() && !canDeleteBoardsHere()) {
+      const note = document.createElement("div");
+      note.className = "card-menu-note";
+      note.setAttribute("role", "note");
+      note.innerHTML =
+        '<span class="mi-icon">' +
+        CARD_MENU_ICON_LOCK +
+        "</span><span><b>ดูอย่างเดียว</b><small>ไม่มีสิทธิ์แก้ไขหรือย้ายกระดานในห้องนี้</small></span>";
+      cardMenu.appendChild(note);
+    }
   }
 
   function focusCardMenuItem(index = 0) {
@@ -4330,7 +4353,14 @@ ${roomModals}
 
   cardMenu.addEventListener("keydown", (event) => {
     const items = [...cardMenu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]')];
-    if (!items.length) return;
+    if (!items.length) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeCardMenu(true);
+      }
+      return;
+    }
     const at = items.indexOf(document.activeElement);
     if (event.key === "Escape") {
       event.preventDefault();
