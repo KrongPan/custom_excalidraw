@@ -649,28 +649,62 @@ async function main() {
       label: "tags loaded",
     });
 
+    /* ------------------------------- a stored "none" falls back to กลุ่ม */
+    await cdp.evaluate(`localStorage.setItem("boards-group-by:${ROOM}", "none")`);
+    await cdp.reload();
+    await cdp.waitFor(BOOT, { label: "catalogue reloaded" });
+    await cdp.waitFor(`document.querySelectorAll('.board-section[data-section-kind="group"]').length === 3`, {
+      label: "group sections after legacy none",
+    });
+    const legacyBy = await cdp.evaluate(`({
+      noneButton: Boolean(document.querySelector('#groupby [data-groupby="none"]')),
+      group: document.querySelector('#groupby [data-groupby="group"]').getAttribute("aria-checked"),
+      stored: localStorage.getItem("boards-group-by:${ROOM}"),
+      sections: document.querySelectorAll('.board-section[data-section-kind="group"]').length,
+    })`);
+    check(
+      "layout: a stored ไม่จัดกลุ่ม falls back to กลุ่ม and is cleared",
+      legacyBy.noneButton === false && legacyBy.group === "true" && legacyBy.stored === null && legacyBy.sections === 3,
+      JSON.stringify(legacyBy),
+    );
+
     /* ------------------------------------------ layout switch and the 4th view */
-    // start from ไม่จัดกลุ่ม: Kanban has no column axis there and must fall back
-    await cdp.click(`#groupby [data-groupby="none"]`);
-    await cdp.waitFor(`document.querySelectorAll(".board-section").length === 0`, { label: "ungrouped view" });
+    // กลุ่ม is the default axis; Kanban keeps its group columns.
     await cdp.click(`.view-btn[data-view="kanban"]`);
     await cdp.waitFor(`document.body.dataset.view === "kanban"`, { label: "kanban view" });
+    await cdp.waitFor(`document.querySelectorAll('.board-section[data-section-kind="group"]').length === 3`, {
+      label: "group columns",
+    });
+    const kanbanGroupCols = await cdp.evaluate(`({
+      groupby: document.querySelector('#groupby [data-groupby="group"]').getAttribute("aria-checked"),
+      tag: document.querySelector('#groupby [data-groupby="tag"]').getAttribute("aria-checked"),
+      view: document.querySelector('.view-btn[data-view="kanban"]').getAttribute("aria-checked"),
+      storedView: localStorage.getItem("boards-view"),
+      cols: document.getElementById("kanban-cols") && !document.getElementById("kanban-cols").hidden,
+      sections: document.querySelectorAll('.board-section[data-section-kind="group"]').length,
+    })`);
+    check(
+      "layout: the 4th view keeps กลุ่ม with its group columns",
+      kanbanGroupCols.groupby === "true" && kanbanGroupCols.tag === "false" && kanbanGroupCols.view === "true" &&
+        kanbanGroupCols.storedView === "kanban" && kanbanGroupCols.cols === false && kanbanGroupCols.sections === 3,
+      JSON.stringify(kanbanGroupCols),
+    );
+
+    // Tag remains the other axis and gives the Kanban tag columns.
+    await cdp.click(`#groupby [data-groupby="tag"]`);
     await cdp.waitFor(`document.querySelectorAll('.board-section[data-section-kind="tag"]').length === 4`, {
       label: "tag columns",
     });
-    const fallback = await cdp.evaluate(`({
+    const tagAxis = await cdp.evaluate(`({
       groupby: document.querySelector('#groupby [data-groupby="tag"]').getAttribute("aria-checked"),
-      view: document.querySelector('.view-btn[data-view="kanban"]').getAttribute("aria-checked"),
-      storedView: localStorage.getItem("boards-view"),
       storedBy: localStorage.getItem("boards-group-by:${ROOM}"),
       cols: document.getElementById("kanban-cols") && !document.getElementById("kanban-cols").hidden,
     })`);
     check(
-      "layout: the 4th button switches to Kanban and ไม่จัดกลุ่ม falls back to Tag",
-      fallback.groupby === "true" && fallback.view === "true" && fallback.storedView === "kanban" && fallback.storedBy === "tag",
-      JSON.stringify(fallback),
+      "layout: Tag switches Kanban to tag columns and is remembered",
+      tagAxis.groupby === "true" && tagAxis.storedBy === "tag" && tagAxis.cols === true,
+      JSON.stringify(tagAxis),
     );
-    check("layout: the คอลัมน์ control is offered in Kanban by tag", fallback.cols === true, JSON.stringify(fallback));
 
     const tagCols = await sections();
     check(

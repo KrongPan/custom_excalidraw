@@ -1947,7 +1947,6 @@ ${authBlock}    </div>
             <div id="groupby" class="groupby" role="radiogroup" aria-labelledby="groupby-label">
               <button type="button" class="groupby-btn" data-groupby="group" role="radio" aria-checked="true" tabindex="0">กลุ่ม</button>
               <button type="button" class="groupby-btn" data-groupby="tag" role="radio" aria-checked="false" tabindex="-1">Tag</button>
-              <button type="button" class="groupby-btn" data-groupby="none" role="radio" aria-checked="false" tabindex="-1">ไม่จัดกลุ่ม</button>
             </div>
             <span class="spacer"></span>
             <button id="kanban-cols" class="bar-ghost kanban-cols" type="button" hidden>คอลัมน์</button>
@@ -2219,13 +2218,15 @@ ${roomModals}
   let tagsLoaded = Array.isArray(CATALOGUE.tags) && CATALOGUE.tags.length > 0;
   let tagsSettled = tagsLoaded;
   let activeTag = "all";
-  /* ดูตาม: "group" | "tag" | "none", remembered per room in localStorage. A
-     private-mode browser still switches; it just forgets on reload. */
+  /* ดูตาม: "group" | "tag", remembered per room in localStorage. A private-mode
+     browser still switches; it just forgets on reload. Older pages allowed
+     "none"; that value now falls back to กลุ่ม. */
   const GROUPBY_KEY = "boards-group-by";
   function readGroupBy(roomId) {
     try {
       const raw = window.localStorage.getItem(GROUPBY_KEY + ":" + roomId);
-      if (raw === "group" || raw === "tag" || raw === "none") return raw;
+      if (raw === "group" || raw === "tag") return raw;
+      if (raw === "none") window.localStorage.removeItem(GROUPBY_KEY + ":" + roomId);
     } catch (error) {
       /* private mode */
     }
@@ -2529,7 +2530,7 @@ ${roomModals}
     card.hidden = false;
     // Native HTML5 drag: no library, and every drop has a picker equivalent
     // for touch and keyboard users, so drag stays an enhancement.
-    card.draggable = canEditTagsHere() && groupBy !== "none";
+    card.draggable = canEditTagsHere();
     return card;
   }
 
@@ -4575,7 +4576,7 @@ ${roomModals}
   boardsEl.addEventListener("dragstart", (event) => {
     hideMenus(false);
     const card = event.target.closest && event.target.closest(".card");
-    if (!card || !canEditTagsHere() || groupBy === "none") return;
+    if (!card || !canEditTagsHere()) return;
     const section = card.closest(".board-section");
     if (!section) return;
     dragState = {
@@ -5390,19 +5391,14 @@ ${roomModals}
   function setView(mode, remember) {
     const next = VIEWS.includes(mode) ? mode : "card";
     document.body.dataset.view = next;
-    // Kanban needs a column axis: "ไม่จัดกลุ่ม" has none, so Tag is the honest
-    // fallback and is remembered like any other ดูตาม choice.
-    if (next === "kanban" && groupBy === "none") groupBy = "tag";
     if (remember) {
       try {
         localStorage.setItem(VIEW_KEY, next);
-        if (next === "kanban" && groupBy === "tag") localStorage.setItem(GROUPBY_KEY + ":" + currentRoom, groupBy);
       } catch (err) {
         /* private mode: still switches for this page */
       }
     }
     paintViewSwitch();
-    // the fallback above changed the ดูตาม axis: show it on the switch too
     updateGroupByButtons();
     // the spans belong to bento only; the other views keep their own grid
     syncBento();
@@ -5515,7 +5511,7 @@ ${roomModals}
   }
 
   function setGroupBy(next, remember) {
-    if (next !== "group" && next !== "tag" && next !== "none") return;
+    if (next !== "group" && next !== "tag") return;
     groupBy = next;
     if (remember) {
       try {
@@ -5718,7 +5714,7 @@ ${roomModals}
 
   /* ดูตาม is a separate switch from card/list/bento: it changes how the same
      filtered set is filed, not what is in it. A radio group gets the native
-     arrow keys because the three choices are one choice. */
+     arrow keys because the two choices are one choice. */
   groupby.addEventListener("click", (event) => {
     const button = event.target.closest("[data-groupby]");
     if (!button || !groupby.contains(button)) return;
@@ -5728,7 +5724,7 @@ ${roomModals}
   groupby.addEventListener("keydown", (event) => {
     const button = event.target.closest("[data-groupby]");
     if (!button) return;
-    const order = ["group", "tag", "none"];
+    const order = ["group", "tag"];
     let at = order.indexOf(button.dataset.groupby);
     if (at < 0) at = 0;
     if (event.key === "ArrowRight" || event.key === "ArrowDown") at = (at + 1) % order.length;
