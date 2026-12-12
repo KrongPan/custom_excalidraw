@@ -131,6 +131,8 @@ export function renderPage(entries, generatedAt, catalogue = null) {
     '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"/></svg>';
   const ICON_CHECK =
     '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
+  const ICON_SEARCH =
+    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg>';
   const ICON_MORE =
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>';
   // three layouts for the board list: two tall cards, rows, and a bento tile set
@@ -252,6 +254,14 @@ export function renderPage(entries, generatedAt, catalogue = null) {
   const roomSidebar = showRooms
     ? `  <aside class="side" id="sidebar" aria-label="ห้อง">
     <div class="side-brand"><img src="/gallery/logo-64.png" alt="" width="24" height="24" decoding="async"><b>Boards</b><span class="grow"></span><button type="button" class="side-collapse" id="side-collapse" aria-controls="sidebar" aria-expanded="true" aria-label="ย่อแถบห้อง" title="ย่อแถบห้อง"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5L4 6l3.5 3.5" /></svg></button><button type="button" class="side-close" id="side-close" aria-label="ปิดรายการห้อง"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" /></svg></button></div>
+    <div class="side-search" id="side-search">
+      <div class="side-search-field">
+        <span class="side-search-icon" aria-hidden="true">${ICON_SEARCH}</span>
+        <input type="search" id="search-input" class="side-search-input" placeholder="ค้นทุกห้อง…" aria-label="ค้นหากระดานทุกห้องที่คุณเข้าถึงได้" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="search-panel" aria-autocomplete="list">
+        <kbd class="side-search-key" id="search-key" aria-hidden="true">/</kbd>
+      </div>
+      <div class="search-panel" id="search-panel" role="listbox" aria-label="ผลการค้นหากระดานทุกห้อง" hidden></div>
+    </div>
     <div class="side-head"><span>ห้องของฉัน</span><span class="side-head-meta"><span class="side-count" id="side-count" title="จำนวนห้อง">${roomList.length} ห้อง</span></span></div>
     <nav class="side-rooms" id="side-rooms" aria-label="รายชื่อห้อง">
 ${roomRows}
@@ -1666,6 +1676,133 @@ try {
     .side-close svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
     .layout-scrim { position: fixed; inset: 0; z-index: 45; background: var(--scrim); }
   }
+  /* --- search across rooms ------------------------------------------------
+     The box lives in the rail; its results float in a panel that hangs over the
+     board grid rather than pushing it down, so typing never reflows the cards.
+     On a phone the same box rides in the header drawer (or the sheet below),
+     because the rail is off-screen there. */
+  .side-search { position: relative; margin: 0 4px 12px; }
+  .side-search-field { position: relative; display: flex; align-items: center; }
+  .side-search-icon {
+    position: absolute; left: 8px; display: inline-flex; color: var(--muted);
+    pointer-events: none;
+  }
+  .side-search-icon svg { width: 13px; height: 13px; }
+  .side-search-input {
+    width: 100%; height: 28px; margin: 0; padding: 0 30px 0 27px;
+    font: inherit; font-size: 12px; color: var(--ink);
+    border: 1px solid var(--line); border-radius: var(--radius);
+    background: var(--surface-2);
+  }
+  .side-search-input::placeholder { color: var(--muted); }
+  .side-search-input:hover { border-color: var(--line-strong); }
+  .side-search-input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; background: var(--surface); }
+  /* a native clear affordance would sit on top of the shortcut hint */
+  .side-search-input::-webkit-search-cancel-button { display: none; }
+  .side-search-key {
+    position: absolute; right: 7px; display: inline-flex; align-items: center; justify-content: center;
+    min-width: 15px; height: 15px; padding: 0 3px; pointer-events: none;
+    font: inherit; font-size: 10px; line-height: 1; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 4px; background: var(--surface);
+  }
+  .side-search-input:focus + .side-search-key,
+  .side-search-input:not(:placeholder-shown) + .side-search-key { display: none; }
+  html[data-side="collapsed"] .side-search { margin: 0 0 10px; }
+  html[data-side="collapsed"] .side-search-input { padding: 0; cursor: pointer; }
+  html[data-side="collapsed"] .side-search-icon { position: static; margin: 0 auto; }
+  html[data-side="collapsed"] .side-search-key { display: none; }
+  .search-panel {
+    position: absolute; top: calc(100% + 6px); left: 0; z-index: 50;
+    width: 320px; max-width: calc(100vw - 24px); max-height: min(60vh, 440px);
+    overflow: auto; overscroll-behavior: contain;
+    padding: 5px; background: var(--surface); border: 1px solid var(--line-strong);
+    border-radius: var(--radius-card); box-shadow: var(--shadow-pop);
+  }
+  .search-panel[hidden] { display: none; }
+  /* folded rail: the opened box widens out of the strip instead of typing
+     into a 44px hole */
+  html[data-side="collapsed"] .side:focus-within,
+  html[data-side="collapsed"] .side-search:focus-within { overflow: visible; }
+  @media (min-width: 901px) {
+    html[data-side="collapsed"] .side-search:focus-within { position: absolute; left: 6px; top: 50px; width: 228px; z-index: 51; }
+    html[data-side="collapsed"] .side-search:focus-within .side-search-input { padding: 0 30px 0 27px; background: var(--surface); }
+    html[data-side="collapsed"] .side-search:focus-within .side-search-icon { position: absolute; left: 8px; margin: 0; }
+    html[data-side="collapsed"] .side-search:focus-within .side-search-key { display: none; }
+  }
+  .search-room { padding: 2px 0 4px; }
+  .search-room + .search-room { border-top: 1px solid var(--line); margin-top: 3px; padding-top: 5px; }
+  .search-room-name {
+    display: flex; align-items: center; gap: 6px; padding: 4px 7px 3px;
+    font-size: 10.5px; font-weight: 600; letter-spacing: .3px; color: var(--muted);
+    white-space: nowrap;
+  }
+  /* the name ellipsizes; the count never does (the inner span is the ellipsis box) */
+  .search-room-name > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .search-room-count { flex: none; font-weight: 400; font-variant-numeric: tabular-nums; }
+  .search-hit {
+    display: flex; align-items: center; gap: 8px; padding: 6px 7px;
+    border-radius: var(--radius); color: var(--ink); text-decoration: none; cursor: pointer;
+  }
+  .search-hit:hover { background: var(--surface-hover); color: var(--ink); text-decoration: none; }
+  .search-hit[aria-selected="true"] { background: var(--accent-soft); color: var(--accent-text); }
+  .search-hit:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .search-hit-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .search-hit-title { font-size: 12.5px; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .search-hit-meta {
+    display: flex; align-items: center; gap: 5px; min-width: 0;
+    font-size: 10.5px; line-height: 1.3; color: var(--muted);
+  }
+  .search-hit[aria-selected="true"] .search-hit-meta { color: var(--accent-text); }
+  .search-hit-group, .search-hit-tag { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .search-hit-group::before { content: "·"; margin-right: 5px; color: var(--line-strong); }
+  .search-hit-tag { flex: none; max-width: 45%; padding: 0 5px; border-radius: 99px; background: var(--surface-2); }
+  .search-hit[aria-selected="true"] .search-hit-tag { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+  .search-mark { padding: 0; border-radius: 2px; background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; font-weight: 600; }
+  .search-hit[aria-selected="true"] .search-mark { background: color-mix(in srgb, var(--accent) 34%, transparent); }
+  .search-type {
+    flex: none; display: inline-flex; align-items: center; justify-content: center;
+    width: 20px; height: 20px; border-radius: 5px; background: var(--surface-2); color: var(--muted);
+  }
+  .search-type svg { width: 12px; height: 12px; }
+  .search-hit[aria-selected="true"] .search-type { background: var(--surface); color: var(--accent-text); }
+  .search-empty, .search-loading {
+    padding: 12px 9px; font-size: 12px; line-height: 1.5; color: var(--muted);
+  }
+  .search-empty q { color: var(--ink); font-style: normal; }
+  .search-foot { padding: 5px 7px 2px; font-size: 10px; color: var(--muted); border-top: 1px solid var(--line); margin-top: 3px; }
+  .search-foot kbd[data-key] { display: inline-block; min-width: 14px; padding: 0 3px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--surface-2); color: var(--ink); font: inherit; font-size: 9.5px; line-height: 14px; text-align: center; }
+  /* the rail is folded to 56px: results still need room, so the panel hangs
+     off the rail's right edge instead of inside it */
+  @media (min-width: 901px) {
+    html[data-side="collapsed"] .search-panel { left: 46px; width: 320px; }
+  }
+  /* the in-header search button only exists under 900px, where the rail is a
+     drawer and has no visible box of its own */
+  .side-search-toggle { display: none; }
+  @media (max-width: 900px) {
+    .side-search-toggle {
+      display: inline-flex; align-items: center; gap: 5px; flex: none;
+      height: 30px; padding: 0 9px; font: inherit; font-size: 12px; cursor: pointer;
+      border: 1px solid var(--line); border-radius: var(--radius);
+      background: var(--surface-2); color: var(--ink);
+    }
+    .side-search-toggle:hover { background: var(--surface-hover); border-color: var(--line-strong); }
+    .side-search-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .side-search-toggle svg { width: 13px; height: 13px; }
+    /* the sheet: the same field and panel, pinned under the header, so typing
+       on a phone never has to open the room drawer first */
+    .side-search[data-sheet="1"] {
+      position: fixed; left: 8px; right: 8px; top: 52px; z-index: 47; margin: 0;
+      padding: 8px; background: var(--surface); border: 1px solid var(--line-strong);
+      border-radius: var(--radius-card); box-shadow: var(--shadow-pop);
+    }
+    .search-panel { position: static; width: auto; max-width: none; max-height: min(58vh, 420px); border: 0; box-shadow: none; padding: 4px 0 0; }
+    .search-scrim { position: fixed; inset: 0; z-index: 44; background: var(--scrim); }
+  }
+  @media (max-width: 420px) {
+    .side-search-toggle-label { display: none; }
+    .side-search-toggle { width: 30px; padding: 0; justify-content: center; }
+  }
   @media (max-width: 640px) {
     header { display: contents; }
     .top {
@@ -1963,6 +2100,7 @@ try {
 </script>
 <div class="shell">
 ${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
+  <div class="search-scrim" id="search-scrim" hidden></div>
   <div class="main">
 <header>
   <div class="top">
@@ -1971,7 +2109,7 @@ ${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
         ? `<button type="button" class="side-toggle" id="side-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="เปิดรายการห้อง" title="ห้อง"><span class="side-bars" aria-hidden="true"></span></button>
     `
         : ""
-    }<h1 id="room-title" data-testid="room-title">${escapeHtml(roomTitle)}</h1>
+    }<button type="button" class="side-search-toggle" id="search-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="เปิดช่องค้นทุกห้อง" title="ค้นทุกห้อง (/)">${ICON_SEARCH}<span class="side-search-toggle-label" aria-hidden="true">ค้นทุกห้อง</span></button><h1 id="room-title" data-testid="room-title">${escapeHtml(roomTitle)}</h1>
     <span class="count" data-testid="board-count" id="count">${entries.length} กระดาน</span>
     <div class="type-filter" id="type-filter" role="group" aria-label="กรองตามชนิดกระดาน">
       <button type="button" class="type-btn" data-type="all" aria-pressed="true">ทั้งหมด</button>
@@ -2212,6 +2350,8 @@ ${roomModals}
     "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — รายการที่เห็นคือชุดที่สร้างไว้ตอน build จึงอาจไม่ใช่ข้อมูลล่าสุด";
   const STALE_LIST_TEXT = "เซิร์ฟเวอร์ไม่ได้ส่งรายการกระดานมา — ยังแสดงชุดที่สร้างไว้แทน";
   const GROUPS_DOWN_TEXT = "โหลดรายการกลุ่มไม่สำเร็จ — แสดงกระดานทั้งหมดโดยไม่แบ่งกลุ่ม";
+  // a cross-room search that found boards, none of which live in this room
+  const NO_SEARCH_RESULT_TEXT = "ไม่มีผลลัพธ์ในห้องนี้ — ผลจากห้องอื่นเปิดได้จากช่องค้นหาด้านบน";
 
   function showBanner(text) {
     bannerText.textContent = text;
@@ -2240,9 +2380,11 @@ ${roomModals}
         : NO_BOARDS_TEXT
       : q.value.trim()
         ? NO_MATCH_TEXT
-        : activeTag !== "all"
-          ? NO_TAG_TEXT
-          : NO_GROUP_TEXT;
+        : searchFilter
+          ? NO_SEARCH_RESULT_TEXT
+          : activeTag !== "all"
+            ? NO_TAG_TEXT
+            : NO_GROUP_TEXT;
     empty.hidden = shown.size !== 0;
   }
 
@@ -2315,6 +2457,9 @@ ${roomModals}
   /* The one open group menu, remembered across layout(): a tick rebuilds the
      sections, and the menu must stay open under the pointer for the next tick. */
   let openMenu = null;
+  /* The boards a picked cross-room search result may be showing here: a Set of
+     slugs while the panel is narrowing the grid, null when it is not. */
+  let searchFilter = null;
 
   /* ซึ่งกลุ่มที่ผู้ใช้หุบไว้ — จำใน localStorage เพื่อให้เปิดหน้ามาแล้วยังหุบอยู่ */
   const COLLAPSE_KEY = "boards-collapsed";
@@ -2769,6 +2914,8 @@ ${roomModals}
     if (sideToggle) sideToggle.setAttribute("aria-expanded", "false");
     if (sideScrim) sideScrim.hidden = true;
     if (refocus && sideToggle) sideToggle.focus();
+    // the rail is leaving the screen again: the search box follows it back in
+    if (typeof placeSearchField === "function") placeSearchField();
   }
 
   function dotNode(color) {
@@ -5331,6 +5478,23 @@ ${roomModals}
   }
 
   /* ---------------------------------------------------------------- filter */
+  /* The one rule for "does this board answer what is being asked": the box in
+     the header (this room), the group and tag chips, the kind filter and the
+     cross-room search panel all narrow the same grid through it. */
+  function boardMatches(card, needle) {
+    const slug = card.dataset.slug;
+    const hit = !needle || (searchText.get(slug) || "").includes(needle);
+    // chips filter by the board's membership, not by the frame it is drawn
+    // in: in tag mode the same board can sit in several frames
+    const inChip = activeGroup === "all" || groupOf(slug) === activeGroup;
+    const inTag = activeTag === "all" || hasTag(slug, activeTag);
+    const inType = activeType === "all" || (card.dataset.type || "excalidraw") === activeType;
+    // a board opened from the search panel outlives its room's page, so only
+    // results picked while the panel has results on screen narrow further
+    const inSearch = !searchFilter || searchFilter.has(slug);
+    return hit && inChip && inTag && inType && inSearch;
+  }
+
   function applyFilter() {
     const needle = q.value.trim().toLowerCase();
     // ค้นหาต้องกางให้เห็นของที่เจอ — ปล่อยว่างแล้วกลับไปหุบตามที่ตั้งไว้
@@ -5338,15 +5502,8 @@ ${roomModals}
     if (sectionsBox) sectionsBox.classList.toggle("searching", Boolean(needle));
     const shown = new Set();
     for (const card of cards()) {
-      const slug = card.dataset.slug;
-      const hit = !needle || (searchText.get(slug) || "").includes(needle);
-      // chips filter by the board's membership, not by the frame it is drawn
-      // in: in tag mode the same board can sit in several frames
-      const inChip = activeGroup === "all" || groupOf(slug) === activeGroup;
-      const inTag = activeTag === "all" || hasTag(slug, activeTag);
-      const inType = activeType === "all" || (card.dataset.type || "excalidraw") === activeType;
-      card.hidden = !hit || !inChip || !inTag || !inType;
-      if (!card.hidden) shown.add(slug);
+      card.hidden = !boardMatches(card, needle);
+      if (!card.hidden) shown.add(card.dataset.slug);
     }
     for (const section of boardsEl.querySelectorAll(".board-section")) {
       const seen = new Set();
@@ -5361,7 +5518,7 @@ ${roomModals}
       const total = section.querySelector(".sect-count");
       if (total) total.textContent = String(visible);
     }
-    const scoped = Boolean(needle) || activeGroup !== "all" || activeTag !== "all" || activeType !== "all";
+    const scoped = Boolean(needle) || activeGroup !== "all" || activeTag !== "all" || activeType !== "all" || Boolean(searchFilter);
     count.textContent = scoped
       ? shown.size + " จาก " + prototypes.size
       : prototypes.size + " กระดาน";
@@ -5371,6 +5528,403 @@ ${roomModals}
     // how many tiles a section is left with decides the spans, so every path
     // that can change what is visible ends here
     syncBento();
+  }
+
+  /* ------------------------------------------------------- search all rooms */
+  /* The room filter above only knows the boards of this page. This one asks the
+     server, which applies the same read rule the rail uses, so a board that
+     lives in a room the caller cannot read never comes back at all. */
+  const SEARCH_DEBOUNCE = 160;
+  const searchBox = document.getElementById("side-search");
+  const searchInput = document.getElementById("search-input");
+  const searchPanel = document.getElementById("search-panel");
+  const searchToggle = document.getElementById("search-toggle");
+  const searchScrim = document.getElementById("search-scrim");
+  const canSearch = CATALOGUE.rooms.length > 0 && !CATALOGUE.noneMode;
+  let searchTimer = 0;
+  let searchSerial = 0;
+  let searchHits = [];
+  let searchCursor = -1;
+  let searchSeq = 0;
+  let searchShown = false;
+
+  function searchSheet() {
+    return searchBox && searchBox.dataset.sheet === "1";
+  }
+
+  function drawerOpenNow() {
+    return document.body.dataset.drawer === "open";
+  }
+
+  /* Under 900px the box lives in the header sheet if the rail is not open: the
+     same field and panel, pinned under the header, so search never opens the
+     room drawer first. Closed, it goes back inside the rail. */
+  const sideSearchBox = searchBox && searchBox.parentElement;
+
+  function placeSearchField() {
+    if (!searchBox || !sideSearchBox) return;
+    if (searchSheet() && drawerOpenNow()) {
+      delete searchBox.dataset.sheet;
+      sideSearchBox.insertBefore(searchBox, sideSearchBox.firstChild);
+      if (searchScrim) searchScrim.hidden = true;
+      return;
+    }
+    if (!searchSheet() && window.innerWidth <= 900 && document.getElementById("sidebar") && !drawerOpenNow()) {
+      searchBox.dataset.sheet = "1";
+      document.body.appendChild(searchBox);
+      if (searchScrim) searchScrim.hidden = !searchShown;
+    }
+  }
+
+  function foldText(text) {
+    return String(text == null ? "" : text).replace(/[a-z]/g, (ch) => ch.toUpperCase()).toLowerCase();
+  }
+
+  /* The catalogue script is its own scope: escapeHtml above is node-side only,
+     so the panel brings its own copy before it writes any title into HTML. */
+  function escapeHtml(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  /* The footer tip names real key caps. A template literal keeps the tags out
+     of the source, because the client script has no room for a broken regex. */
+  function escapeTip(parts) {
+    return parts
+      .map((part) => (part.key ? '<kbd data-key="' + escapeHtml(part.key) + '">' + escapeHtml(part.key) + "</kbd>" : escapeHtml(part)))
+      .join("");
+  }
+
+  /* The server says which field answered and where, so the panel marks the same
+     letters it ranked on instead of hunting the title. */
+  function markText(text, at, length) {
+    const raw = String(text == null ? "" : text);
+    if (typeof at !== "number" || at < 0 || !length) return escapeHtml(raw);
+    const flat = foldText(raw);
+    if (at + length > flat.length) return escapeHtml(raw);
+    const end = at + length;
+    return escapeHtml(raw.slice(0, at)) + '<mark class="search-mark">' + escapeHtml(raw.slice(at, end)) + "</mark>" + escapeHtml(raw.slice(end));
+  }
+
+  /* Which of a hit's three texts the server ranked on: "" for a title, "group"
+     or "tag" otherwise, with the offset inside that text. */
+  function hitMatch(hit) {
+    const match = hit && hit.match ? hit.match : null;
+    if (!match || !match.field) return null;
+    return { field: match.field, at: Number(match.at), length: Number(match.length) };
+  }
+
+  function typeIcon(type) {
+    return type === "drawdb"
+      ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h4.5a2.5 2.5 0 0 1 2.5 2.5v5"/><path d="M6.5 10v4.5a2.5 2.5 0 0 0 2.5 2.5h5"/></svg>'
+      : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17.5L9 6l5.5 11"/><path d="M5.8 13.5h6.4"/><path d="M17 10.5v5a2 2 0 0 0 2 2h1"/></svg>';
+  }
+
+  function searchRoomLabel(hit) {
+    return hit.roomName || "ห้อง";
+  }
+
+  function paintSearch() {
+    if (!searchPanel) return;
+    const grouped = new Map();
+    for (const hit of searchHits) {
+      if (!grouped.has(hit.roomId)) grouped.set(hit.roomId, { name: searchRoomLabel(hit), hits: [] });
+      grouped.get(hit.roomId).hits.push(hit);
+    }
+    const parts = [];
+    let index = 0;
+    for (const group of grouped.values()) {
+      parts.push('<div class="search-room">');
+      parts.push('<div class="search-room-name"><span>' + escapeHtml(group.name) + '</span><span class="search-room-count">' + group.hits.length + "</span></div>");
+      for (const hit of group.hits) {
+        const title = hit.title || "ไม่มีชื่อ";
+        const match = hitMatch(hit);
+        const titleMark = match && match.field === "title" ? markText(title, match.at, match.length) : escapeHtml(title);
+        const groupMark = match && match.field === "group" && hit.groupName ? markText(hit.groupName, match.at, match.length) : escapeHtml(hit.groupName || "");
+        const tags = Array.isArray(hit.tags) ? hit.tags : [];
+        // a tag match only ever ranks on the first tag that answered
+        let tagMarked = false;
+        const tagHtml = tags.map((tag) => {
+          const needle = foldText(hit.q);
+          const at = match && match.field === "tag" && !tagMarked && needle ? foldText(tag.name).indexOf(needle) : -1;
+          if (at >= 0) tagMarked = true;
+          const label = at >= 0 ? markText(tag.name, at, needle.length) : escapeHtml(tag.name);
+          return '<span class="search-hit-tag" title="แท็ก' + (tag.source === "group" ? "จากกลุ่ม" : "") + '">' + label + "</span>";
+        }).join("");
+        const meta = (hit.groupName ? '<span class="search-hit-group" title="กลุ่ม">' + groupMark + "</span>" : "") + tagHtml;
+        const href = "/" + (hit.type === "drawdb" ? "d" : "b") + "/" + encodeURIComponent(hit.id);
+        parts.push(
+          '<a class="search-hit" id="search-hit-' + index + '" role="option" aria-selected="false" href="' + escapeHtml(href) + '" data-index="' + index + '" data-title="' + escapeHtml(title) + '">' +
+            '<span class="search-type" title="' + (hit.type === "drawdb" ? "ไดอะแกรม" : "กระดานวาด") + '">' + typeIcon(hit.type) + "</span>" +
+            '<span class="search-hit-body"><span class="search-hit-title">' + titleMark + '</span>' + (meta ? '<span class="search-hit-meta">' + meta + "</span>" : "") + "</span>" +
+          "</a>"
+        );
+        index += 1;
+      }
+      parts.push("</div>");
+    }
+    const qNow = searchInput ? searchInput.value.trim() : "";
+    if (!qNow) {
+      searchPanel.innerHTML = "";
+      return;
+    }
+    if (!searchHits.length) {
+      searchPanel.innerHTML = searchSeq < searchSerial ? '<div class="search-loading">กำลังค้น…</div>' : '<div class="search-empty"><q>' + escapeHtml(qNow) + "</q> ไม่พบบอร์ดที่ตรงกับคำนี้</div>";
+    } else {
+      searchPanel.innerHTML = parts.join("") + '<div class="search-foot">' + escapeTip(["เรียงตามความตรงของชื่อคุณ ", { key: "↑" }, " ", { key: "↓" }, " เลื่อน ", { key: "Enter" }, " เปิด"]) + "</div>";
+    }
+    setCursor(searchCursor);
+  }
+
+  function setCursor(at) {
+    const rows = searchPanel ? [...searchPanel.querySelectorAll(".search-hit")] : [];
+    searchCursor = rows.length ? Math.max(0, Math.min(at, rows.length - 1)) : -1;
+    rows.forEach((row, index) => {
+      const on = index === searchCursor;
+      row.setAttribute("aria-selected", on ? "true" : "false");
+      if (!on) return;
+      row.scrollIntoView({ block: "nearest" });
+    });
+    if (searchInput) {
+      if (searchCursor >= 0) searchInput.setAttribute("aria-activedescendant", "search-hit-" + searchCursor);
+      else searchInput.removeAttribute("aria-activedescendant");
+    }
+  }
+
+  function closeSearch({ restore } = {}) {
+    searchShown = false;
+    searchSerial += 1;
+    clearTimeout(searchTimer);
+    searchTimer = 0;
+    if (searchPanel) {
+      searchPanel.hidden = true;
+      searchPanel.innerHTML = "";
+    }
+    if (searchScrim) searchScrim.hidden = true;
+    if (searchInput) {
+      searchInput.setAttribute("aria-expanded", "false");
+      searchInput.removeAttribute("aria-activedescendant");
+      if (restore !== false) searchInput.value = "";
+    }
+    searchHits = [];
+    searchCursor = -1;
+    if (searchBox && searchBox.dataset.sheet === "1" && searchBox.parentElement === document.body) {
+      searchBox.removeAttribute("data-sheet");
+      if (sideSearchBox) sideSearchBox.insertBefore(searchBox, sideSearchBox.firstChild);
+    }
+    if (searchToggle) searchToggle.setAttribute("aria-expanded", "false");
+    if (document.body.dataset.roomScope) delete document.body.dataset.roomScope;
+  }
+
+  function openSearchResults() {
+    if (!searchPanel) return;
+    searchShown = true;
+    searchPanel.hidden = false;
+    if (searchInput) searchInput.setAttribute("aria-expanded", "true");
+    if (searchScrim && searchBox && searchBox.dataset.sheet === "1") searchScrim.hidden = false;
+  }
+
+  function renderSearch() {
+    const qNow = searchInput ? searchInput.value.trim() : "";
+    const serial = ++searchSerial;
+    clearTimeout(searchTimer);
+    searchTimer = 0;
+    if (!qNow) {
+      searchHits = [];
+      searchCursor = -1;
+      if (searchPanel) searchPanel.hidden = true;
+      if (searchInput) searchInput.setAttribute("aria-expanded", "false");
+      if (document.body.dataset.roomScope) delete document.body.dataset.roomScope;
+      if (searchScrim) searchScrim.hidden = true;
+      return;
+    }
+    searchSeq = serial;
+    searchHits = [];
+    searchCursor = -1;
+    openSearchResults();
+    if (searchPanel) searchPanel.innerHTML = '<div class="search-loading">กำลังค้น…</div>';
+    fetch("/api/search?q=" + encodeURIComponent(qNow), { headers: { accept: "application/json" }, credentials: "same-origin" })
+      .then((res) => {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      })
+      .then((body) => {
+        // a slower answer for an older word never lands on top of a newer one
+        if (serial !== searchSerial) return;
+        if (!searchInput || searchInput.value.trim() !== qNow) return;
+        searchHits = Array.isArray(body && body.boards) ? body.boards : [];
+        searchHits.forEach((hit) => { hit.q = qNow; });
+        if (canNarrowGrid()) narrowGrid();
+        paintSearch();
+        if (searchHits.length) setCursor(0);
+      })
+      .catch((error) => {
+        if (serial !== searchSerial) return;
+        console.warn("search failed", error);
+        searchHits = [];
+        if (searchPanel) searchPanel.innerHTML = '<div class="search-empty">ค้นไม่สำเร็จ — ลองอีกครั้ง</div>';
+      });
+  }
+
+  /* Picking a result from another room has nothing to do with this page, so the
+     grid stays as it is; a result that lives here narrows the grid behind the
+     panel, which makes it obvious which card is about to open. */
+  function canNarrowGrid() {
+    return searchHits.every((hit) => hit.roomId === currentRoom);
+  }
+
+  function narrowGrid() {
+    document.body.dataset.roomScope = "1";
+    searchFilter = new Set(searchHits.map((hit) => slugForSearch(hit)).filter(Boolean));
+    if (searchFilter.size) applyFilter();
+    else {
+      searchFilter = null;
+      if (document.body.dataset.roomScope) delete document.body.dataset.roomScope;
+      applyFilter();
+    }
+  }
+
+  function slugForSearch(hit) {
+    const id = String(hit && hit.id ? hit.id : "");
+    return prototypes.has(id) ? id : "";
+  }
+
+  function openHit(hit, newTab) {
+    if (!hit) return;
+    const href = "/" + (hit.type === "drawdb" ? "d" : "b") + "/" + encodeURIComponent(hit.id);
+    closeSearch();
+    if (newTab) window.open(href, "_blank", "noopener");
+    else location.assign(href);
+  }
+
+  function activeHit() {
+    if (!searchPanel) return null;
+    const rows = [...searchPanel.querySelectorAll(".search-hit")];
+    return rows[searchCursor] || null;
+  }
+
+  if (searchInput && searchPanel) {
+    // A folded rail (or the drawer's own header) shows just the icon: the box
+    // then widens over the rail while it is open, so the typing still lands in
+    // the field that is on screen.
+    searchBox.addEventListener("click", (event) => {
+      if (window.innerWidth <= 900) return;
+      if (!sidebarCollapsed()) return;
+      if (event.target.closest(".side-search-input")) return;
+      event.preventDefault();
+      openSearchField();
+    });
+    searchInput.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      const value = searchInput.value;
+      searchTimer = setTimeout(renderSearch, SEARCH_DEBOUNCE);
+      if (!value.trim()) renderSearch();
+      else openSearchResults();
+    });
+    searchInput.addEventListener("focus", () => {
+      if (searchInput.value.trim()) renderSearch();
+    });
+    searchInput.addEventListener("keydown", (event) => {
+      const rows = [...searchPanel.querySelectorAll(".search-hit")];
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        if (!rows.length) return;
+        event.preventDefault();
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        setCursor(searchCursor < 0 ? (step > 0 ? 0 : rows.length - 1) : (searchCursor + step + rows.length) % rows.length);
+        return;
+      }
+      if (event.key === "Enter") {
+        const pick = activeHit();
+        if (!pick) return;
+        event.preventDefault();
+        openHit(searchHits[Number(pick.dataset.index)], event.metaKey || event.ctrlKey);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (searchInput.value) {
+          searchInput.value = "";
+          renderSearch();
+        } else {
+          closeSearch();
+          searchInput.blur();
+        }
+      }
+    });
+    searchPanel.addEventListener("click", (event) => {
+      const row = event.target.closest(".search-hit");
+      if (!row) return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+      event.preventDefault();
+      openHit(searchHits[Number(row.dataset.index)], false);
+    });
+    searchPanel.addEventListener("mousemove", (event) => {
+      const row = event.target.closest(".search-hit");
+      if (!row) return;
+      const at = Number(row.dataset.index);
+      if (at !== searchCursor) setCursor(at);
+    });
+  }
+  if (searchScrim) {
+    searchScrim.addEventListener("click", () => {
+      closeSearch();
+      if (searchToggle) searchToggle.focus();
+    });
+  }
+
+  /* One way in from anywhere: ‘/’ or ⌘/Ctrl+K, unless the caret is already in a
+     field. Opening from the header toggle (or under 900px) opens the sheet. */
+  function openSearchField() {
+    placeSearchField();
+    if (searchToggle) searchToggle.setAttribute("aria-expanded", "true");
+    if (searchInput) {
+      searchInput.focus();
+      searchInput.select();
+    }
+    if (searchInput && searchInput.value.trim()) renderSearch();
+    else openSearchResults();
+  }
+
+  if (searchToggle) {
+    searchToggle.addEventListener("click", () => {
+      const on = searchShown && searchInput === document.activeElement;
+      if (on) {
+        closeSearch();
+        searchToggle.setAttribute("aria-expanded", "false");
+        return;
+      }
+      openSearchField();
+    });
+  }
+  document.addEventListener("keydown", (event) => {
+    if (!canSearch) return;
+    const target = event.target;
+    const tag = target && target.tagName;
+    const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target && target.isContentEditable);
+    const slash = event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey;
+    const combo = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (event.key === "k" || event.key === "K");
+    if (!slash && !combo) return;
+    if (slash && typing) return;
+    event.preventDefault();
+    openSearchField();
+  });
+  if (window.matchMedia) {
+    const phone = window.matchMedia("(max-width: 900px)");
+    const onWidth = () => {
+      if (searchShown) {
+        if (phone.matches) placeSearchField();
+        else if (searchBox && searchBox.parentElement === document.body) {
+          searchBox.removeAttribute("data-sheet");
+          if (sideSearchBox) sideSearchBox.insertBefore(searchBox, sideSearchBox.firstChild);
+          if (searchScrim) searchScrim.hidden = true;
+        }
+      }
+    };
+    if (phone.addEventListener) phone.addEventListener("change", onWidth);
   }
 
   /* ----------------------------------------------------------- bento tiles */
