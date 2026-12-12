@@ -78,6 +78,52 @@ test.describe("cross-room search", () => {
     expect(page.url()).toContain(`/b/${seeded.plain.id}`);
   });
 
+  test("the desktop panel floats wider than the rail and clears the magnifier", async ({ alicePage: page, api }) => {
+    const word = unique("harbor");
+    await seed(api, page, word);
+    await openCatalog(page, { room: undefined });
+
+    const input = page.locator("#search-input");
+    await input.click();
+    await input.type(word, { delay: 10 });
+    await expect(panel(page)).toBeVisible();
+    await expect(hits(page).first()).toBeVisible();
+
+    const railBox = await page.locator("#sidebar").boundingBox();
+    const panelBox = await panel(page).boundingBox();
+    const viewport = page.viewportSize();
+    // the panel is not boxed into the 240px rail: it floats over the board grid
+    expect(panelBox.width).toBeGreaterThan(railBox.width);
+    expect(panelBox.width).toBeGreaterThanOrEqual(420);
+    expect(panelBox.width).toBeLessThanOrEqual(480);
+    // ... and the whole box stays on screen, including its footer
+    expect(panelBox.x).toBeGreaterThanOrEqual(0);
+    expect(panelBox.y).toBeGreaterThanOrEqual(0);
+    expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(viewport.width);
+    expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(viewport.height);
+    // ... and it is not merely laid out at 440px while the rail clips it: the
+    // point past the rail edge actually hit-tests inside the panel
+    const overGrid = await page.evaluate(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      return document.getElementById("search-panel").contains(hit);
+    }, { x: railBox.x + railBox.width + 20, y: panelBox.y + 12 });
+    expect(overGrid).toBe(true);
+
+    // the text starts after the magnifier, not underneath it
+    const field = await input.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const icon = el.parentElement.querySelector(".side-search-icon").getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return {
+        textLeft: box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
+        iconRight: icon.right,
+        textOverflow: getComputedStyle(document.querySelector(".search-hit-title")).textOverflow,
+      };
+    });
+    expect(field.textLeft).toBeGreaterThanOrEqual(field.iconRight - 0.5);
+    expect(field.textOverflow).toBe("ellipsis");
+  });
+
   test("arrow keys move the selection and Escape closes the panel", async ({ alicePage: page, api }) => {
     const word = unique("quartz");
     await seed(api, page, word);

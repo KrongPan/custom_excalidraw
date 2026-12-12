@@ -78,6 +78,10 @@ test("the header toggle opens search across rooms and a hit opens its board @mob
 
   const box = await page.locator("#search-panel").boundingBox();
   expect(box.width).toBeLessThanOrEqual(375);
+  // the sheet's field spans the sheet, minus its 8px padding and 1px border
+  const sheetBox = await page.locator("#side-search").boundingBox();
+  const inputBox = await input.boundingBox();
+  expect(inputBox.width).toBeGreaterThanOrEqual(sheetBox.width - 18);
   const metrics = await page.evaluate(() => ({
     scroll: document.documentElement.scrollWidth,
     client: document.documentElement.clientWidth,

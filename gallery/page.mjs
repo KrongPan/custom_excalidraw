@@ -1681,14 +1681,17 @@ try {
      board grid rather than pushing it down, so typing never reflows the cards.
      On a phone the same box rides in the header drawer (or the sheet below),
      because the rail is off-screen there. */
-  .side-search { position: relative; margin: 0 4px 12px; }
+  .side-search { position: relative; margin: 0 0 12px; }
   .side-search-field { position: relative; display: flex; align-items: center; }
   .side-search-icon {
     position: absolute; left: 8px; display: inline-flex; color: var(--muted);
     pointer-events: none;
   }
   .side-search-icon svg { width: 13px; height: 13px; }
-  .side-search-input {
+  /* input.side-search-input ... outranks the generic input[type="search"] rule
+     above, whose padding and 220px width would otherwise win on specificity and
+     leave the typed text under the magnifier. */
+  input.side-search-input {
     width: 100%; height: 28px; margin: 0; padding: 0 30px 0 27px;
     font: inherit; font-size: 12px; color: var(--ink);
     border: 1px solid var(--line); border-radius: var(--radius);
@@ -1719,6 +1722,19 @@ try {
     border-radius: var(--radius-card); box-shadow: var(--shadow-pop);
   }
   .search-panel[hidden] { display: none; }
+  /* On a desktop the panel is fixed: the rail scrolls and clips its own
+     children, so an absolutely positioned panel was cut off at 240px. The
+     script supplies the anchor (under the field, clamped into the viewport). */
+  @media (min-width: 901px) {
+    .search-panel {
+      position: fixed;
+      top: var(--search-panel-top, 60px);
+      left: var(--search-panel-left, 12px);
+      width: var(--search-panel-width, 440px);
+      max-width: calc(100vw - 16px);
+      max-height: var(--search-panel-max-height, min(60vh, 440px));
+    }
+  }
   /* folded rail: the opened box widens out of the strip instead of typing
      into a 44px hole */
   html[data-side="collapsed"] .side:focus-within,
@@ -1769,13 +1785,13 @@ try {
     padding: 12px 9px; font-size: 12px; line-height: 1.5; color: var(--muted);
   }
   .search-empty q { color: var(--ink); font-style: normal; }
-  .search-foot { padding: 5px 7px 2px; font-size: 10px; color: var(--muted); border-top: 1px solid var(--line); margin-top: 3px; }
-  .search-foot kbd[data-key] { display: inline-block; min-width: 14px; padding: 0 3px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--surface-2); color: var(--ink); font: inherit; font-size: 9.5px; line-height: 14px; text-align: center; }
-  /* the rail is folded to 56px: results still need room, so the panel hangs
-     off the rail's right edge instead of inside it */
-  @media (min-width: 901px) {
-    html[data-side="collapsed"] .search-panel { left: 46px; width: 320px; }
+  .search-foot {
+    display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+    gap: 2px 10px; padding: 5px 7px 3px; font-size: 10px; line-height: 1.7;
+    color: var(--muted); border-top: 1px solid var(--line); margin-top: 3px;
   }
+  .search-foot-keys { white-space: nowrap; }
+  .search-foot kbd[data-key] { display: inline-block; min-width: 14px; padding: 0 3px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--surface-2); color: var(--ink); font: inherit; font-size: 9.5px; line-height: 14px; text-align: center; }
   /* the in-header search button only exists under 900px, where the rail is a
      drawer and has no visible box of its own */
   .side-search-toggle { display: none; }
@@ -5556,6 +5572,39 @@ ${roomModals}
     return document.body.dataset.drawer === "open";
   }
 
+  /* The rail is a scrolling box and clipped its desktop panel at 240px. The
+     panel therefore leaves the rail for <body> while open; the field's own rect
+     anchors it, then the box is clamped to the viewport. The phone sheet keeps
+     the panel in normal flow, so this only runs wide. */
+  function placeSearchPanel() {
+    if (!searchPanel) return;
+    if (window.innerWidth <= 900) {
+      // the phone sheet owns the panel; a static box belongs inside the sheet
+      if (searchBox && searchPanel.parentElement !== searchBox) searchBox.appendChild(searchPanel);
+      return;
+    }
+    // Chrome still clips a fixed box by the rail's overflow:auto, so the panel
+    // has to leave the rail entirely and live on <body>.
+    if (searchPanel.parentElement !== document.body) document.body.appendChild(searchPanel);
+  }
+
+  function positionSearchPanel() {
+    if (!searchPanel || searchPanel.hidden) return;
+    placeSearchPanel();
+    if (window.innerWidth <= 900) return;
+    const anchor = (searchBox && searchBox.querySelector(".side-search-field")) || searchInput;
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const width = Math.min(440, window.innerWidth - 16);
+    const left = Math.max(8, Math.min(Math.round(rect.left), window.innerWidth - width - 8));
+    const top = Math.round(rect.bottom + 6);
+    const maxHeight = Math.max(120, Math.min(440, window.innerHeight - top - 8));
+    searchPanel.style.setProperty("--search-panel-left", left + "px");
+    searchPanel.style.setProperty("--search-panel-top", top + "px");
+    searchPanel.style.setProperty("--search-panel-width", width + "px");
+    searchPanel.style.setProperty("--search-panel-max-height", maxHeight + "px");
+  }
+
   /* Under 900px the box lives in the header sheet if the rail is not open: the
      same field and panel, pinned under the header, so search never opens the
      room drawer first. Closed, it goes back inside the rail. */
@@ -5675,7 +5724,7 @@ ${roomModals}
     if (!searchHits.length) {
       searchPanel.innerHTML = searchSeq < searchSerial ? '<div class="search-loading">กำลังค้น…</div>' : '<div class="search-empty"><q>' + escapeHtml(qNow) + "</q> ไม่พบบอร์ดที่ตรงกับคำนี้</div>";
     } else {
-      searchPanel.innerHTML = parts.join("") + '<div class="search-foot">' + escapeTip(["เรียงตามความตรงของชื่อคุณ ", { key: "↑" }, " ", { key: "↓" }, " เลื่อน ", { key: "Enter" }, " เปิด"]) + "</div>";
+      searchPanel.innerHTML = parts.join("") + '<div class="search-foot"><span class="search-foot-sort">เรียงตามความใกล้เคียงกับคำค้น</span><span class="search-foot-keys">' + escapeTip([{ key: "↑" }, " ", { key: "↓" }, " เลื่อน · ", { key: "Enter" }, " เปิด · ", { key: "Esc" }, " ปิด"]) + "</span></div>";
     }
     setCursor(searchCursor);
   }
@@ -5724,6 +5773,7 @@ ${roomModals}
     if (!searchPanel) return;
     searchShown = true;
     searchPanel.hidden = false;
+    positionSearchPanel();
     if (searchInput) searchInput.setAttribute("aria-expanded", "true");
     if (searchScrim && searchBox && searchBox.dataset.sheet === "1") searchScrim.hidden = false;
   }
@@ -5922,9 +5972,15 @@ ${roomModals}
           if (sideSearchBox) sideSearchBox.insertBefore(searchBox, sideSearchBox.firstChild);
           if (searchScrim) searchScrim.hidden = true;
         }
+        placeSearchPanel();
+        positionSearchPanel();
       }
     };
     if (phone.addEventListener) phone.addEventListener("change", onWidth);
+    // While the panel is open it must keep following the field: the rail and
+    // the page both scroll, and a viewport resize moves the anchor too.
+    window.addEventListener("resize", () => { if (searchShown) positionSearchPanel(); });
+    window.addEventListener("scroll", () => { if (searchShown) positionSearchPanel(); }, { passive: true, capture: true });
   }
 
   /* ----------------------------------------------------------- bento tiles */
