@@ -3272,6 +3272,170 @@ function scheduleGalleryRebuild() {
   galleryTimer.unref?.();
 }
 
+/* ---------------------------------------------------------------- search */
+
+/*
+ * A search that crosses rooms: the existing search box filters the one room
+ * rendered on the page, while this one answers "where is that board, in any
+ * room I can read?".
+ *
+ * Visibility is not re-derived here. The caller's own rooms are computed with
+ * the room list's predicate (`visibleRooms`, which is `roomRole` per room), and
+ * every board is filed the same way the catalogue files it: `roomOfMeta`
+ * against that visible set — a board whose room is not in it is simply not a
+ * candidate, exactly like a row of `/api/boards`. Rooms that 404 (somebody
+ * else's private room) therefore never contribute an id, a name or a title.
+ *
+ * The text match runs here rather than in SQL: SQLite's LIKE folds ASCII only
+ * and treats `%`/`_` as wildcards, and both are wrong for a board title.
+ */
+const SEARCH_QUERY_MAX = 64;
+const SEARCH_RESULT_LIMIT = 50;
+
+/**
+ * Case folding that keeps Thai intact and folds A–Z: an upper form that is
+ * still one character is used, everything else is lowered per character (the
+ * same rule the people directory search follows).
+ */
+const foldSearch = (value) =>
+  String(value == null ? "" : value)
+    .replace(/[a-z]/g, (ch) => ch.toUpperCase())
+    .toLowerCase();
+
+/** Where in `text` the needle sits, case folded, or -1. */
+function indexFolded(text, foldedNeedle) {
+  if (!foldedNeedle) return -1;
+  const folded = foldSearch(text);
+  const at = folded.indexOf(foldedNeedle);
+  // folding is per character, so the folded index is also an index into text
+  return at;
+}
+
+/**
+ * A board's match, or null. Best match first: the title beats the group name,
+ * which beats a tag. Inside a field an exact title outranks a prefix, which
+ * outranks a match in the middle.
+ */
+function boardMatch(board, foldedNeedle) {
+  const title = board.title;
+  const titleAt = indexFolded(title, foldedNeedle);
+  if (titleAt >= 0) {
+    const foldedTitle = foldSearch(title);
+    const score = foldedTitle === foldedNeedle ? 300 : titleAt === 0 ? 200 : 100;
+    return { score, field: "title", at: titleAt };
+  }
+  const groupAt = board.groupName ? indexFolded(board.groupName, foldedNeedle) : -1;
+  if (groupAt >= 0) return { score: 40, field: "group", at: groupAt };
+  for (const tag of board.tags) {
+    const tagAt = indexFolded(tag.name, foldedNeedle);
+    if (tagAt >= 0) return { score: 20, field: "tag", at: tagAt };
+  }
+  return null;
+}
+
+async function apiSearch(res, req, url) {
+  const q = String(url.searchParams.get("q") || "").trim();
+  // over the cap: a client bug, and writing a 400 keeps the client honest
+  if ([...q].length > SEARCH_QUERY_MAX) {
+    return fail(res, 400, `search text must be at most ${SEARCH_QUERY_MAX} characters`);
+  }
+  const foldedNeedle = foldSearch(q);
+  if (!foldedNeedle) return json(res, 200, { q, boards: [], total: 0, limit: SEARCH_RESULT_LIMIT });
+
+  const { rooms } = await readRoomStore();
+  // a board in a room that is gone reads as a board of the default room, the
+  // same way the room list files it (roomOfMeta below), so nothing is stray
+  const visible = visibleRooms(rooms, req.user);
+  const roomNames = new Map(visible.map((room) => [room.id, room.name]));
+
+  // the one read predicate of the room list: a board of a room the caller
+  // cannot see is not a candidate at all
+  const live = await liveGroupIds();
+  const { groups } = await readGroupStore();
+  const groupNames = new Map(groups.map((group) => [group.id, group.name]));
+  const candidates = [];
+  for (const [id, path] of await listBoards()) {
+    try {
+      const meta = await readMeta(id);
+      const room = roomOfMeta(rooms, meta);
+      if (!canSeeBoardRoom(req.user, room)) continue;
+      if (!room || !roomNames.has(room.id)) continue;
+      // roomOfMeta answers the default room for a deleted room id; only a
+      // board whose stored room is exactly this one may claim its name
+      if (meta?.roomId && String(meta.roomId) !== room.id) continue;
+      // drawDB keeps its document next to the placeholder scene; its mtime is
+      // what the catalogue sorts by, so it is what this ranks by too
+      let file = path;
+      if (boardTypeOf(meta) === BOARD_TYPE_DRAWDB) {
+        const diagram = join(boardDir(id), "drawdb.json");
+        if (await fileExists(diagram)) file = diagram;
+      }
+      let updated = 0;
+      try {
+        updated = (await stat(file)).mtimeMs;
+      } catch {
+        /* racing delete: the row is still listed, without a date */
+      }
+      candidates.push({
+        id,
+        title: meta?.title ? String(meta.title) : id,
+        type: boardTypeOf(meta),
+        roomId: room.id,
+        roomName: roomNames.get(room.id),
+        groupId: groupIdOf(meta, live),
+        groupName: "",
+        tags: [],
+        updated,
+      });
+    } catch {
+      /* racing delete */
+    }
+  }
+  if (!candidates.length) return json(res, 200, { q, boards: [], total: 0, limit: SEARCH_RESULT_LIMIT });
+
+  // the tags that hold on each board: its own plus the ones inherited from its
+  // group, which is what the catalogue card shows and the reader would type
+  const tagDetails = await dbStore.effectiveTagsForBoards(candidates.map((board) => board.id));
+  for (const board of candidates) {
+    if (board.groupId) board.groupName = groupNames.get(board.groupId) || "";
+    board.tags = (tagDetails[board.id] || []).map((tag) => ({
+      id: tag.id,
+      name: tag.name,
+      color: tag.color,
+      source: tag.source === "group" ? "group" : "board",
+    }));
+  }
+
+  const matched = [];
+  for (const board of candidates) {
+    const match = boardMatch(board, foldedNeedle);
+    if (match) matched.push({ board, match });
+  }
+  matched.sort(
+    (a, b) =>
+      b.match.score - a.match.score ||
+      b.board.updated - a.board.updated ||
+      (a.board.title < b.board.title ? -1 : a.board.title > b.board.title ? 1 : 0) ||
+      (a.board.id < b.board.id ? -1 : a.board.id > b.board.id ? 1 : 0),
+  );
+  const foldedQ = foldSearch(q);
+  const boards = matched.slice(0, SEARCH_RESULT_LIMIT).map(({ board, match }) => ({
+    id: board.id,
+    title: board.title,
+    type: board.type,
+    roomId: board.roomId,
+    roomName: board.roomName,
+    groupId: board.groupId,
+    groupName: board.groupName,
+    tags: board.tags,
+    updatedAt: board.updated ? new Date(board.updated).toISOString() : null,
+    // where the question actually landed, so the panel marks the same letters
+    // the ranking used instead of guessing from the title
+    match: { field: match.field, at: match.at ?? 0, length: foldedQ.length, text: foldedQ },
+  }));
+  json(res, 200, { q, boards, total: matched.length, limit: SEARCH_RESULT_LIMIT });
+}
+
 /* --------------------------------------------------------------------- api */
 
 /** Every board in DATA_DIR — folder layout first, never-migrated flat boards after. */
@@ -4401,6 +4565,13 @@ async function handleRequest(req, res) {
     if (path === "/api/boards") {
       if (method === "GET") return await apiList(res, req);
       if (method === "POST") return await apiCreate(res, req);
+      return fail(res, 405, "method not allowed");
+    }
+
+    // one search over every room the caller may read: the sidebar finds a
+    // board wherever it lives, not just in the room the page is showing
+    if (path === "/api/search") {
+      if (method === "GET") return await apiSearch(res, req, url);
       return fail(res, 405, "method not allowed");
     }
 

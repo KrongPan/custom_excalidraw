@@ -52,4 +52,46 @@ test.describe("mobile catalogue and editor @mobile", () => {
     const meta = await api.json(`/api/boards/${encodeURIComponent(id)}/meta`);
     expect(meta.roomId).toBe(runtime.room.id);
   });
+
+test("the header toggle opens search across rooms and a hit opens its board @mobile", async ({ alicePage: page, api, runtime }) => {
+  // a word only this board carries, so the panel never shows another suite's work
+  const word = `harbor${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+  const away = await api.createRoom({ name: `drawer${Date.now()}`, color: "teal" });
+  const board = await api.createBoard({ name: `catalogue${word}`, roomId: runtime.room.id });
+  const other = await api.createBoard({ name: `elsewhere${word}`, roomId: away.id });
+  await openCatalog(page, { room: runtime.room.id });
+
+  // the rail is a closed drawer here: the header button is the way in
+  const toggle = page.locator("#search-toggle");
+  await expect(toggle).toBeVisible();
+  await toggle.click();
+  const input = page.locator("#search-input");
+  await expect(input).toBeVisible();
+  await expect(page.locator("#side-search")).toHaveAttribute("data-sheet", "1");
+  await expect(input).toBeFocused();
+
+  await input.fill(word);
+  const hits = page.locator("#search-panel [role=option]");
+  await expect(hits).toHaveCount(2);
+  // both rooms are offered, this one first
+  await expect(page.locator("#search-panel .search-room")).toHaveCount(2);
+
+  const box = await page.locator("#search-panel").boundingBox();
+  expect(box.width).toBeLessThanOrEqual(375);
+  // the sheet's field spans the sheet, minus its 8px padding and 1px border
+  const sheetBox = await page.locator("#side-search").boundingBox();
+  const inputBox = await input.boundingBox();
+  expect(inputBox.width).toBeGreaterThanOrEqual(sheetBox.width - 18);
+  const metrics = await page.evaluate(() => ({
+    scroll: document.documentElement.scrollWidth,
+    client: document.documentElement.clientWidth,
+  }));
+  expect(metrics.scroll).toBeLessThanOrEqual(metrics.client + 1);
+
+  // a result in the same room narrows the grid behind the panel and opens the board
+  await page.locator(`#search-panel [role=option][data-title="${board.title || board.id}"]`).first().click();
+  await page.waitForURL(new RegExp(`/b/${board.id}`));
+  expect(page.url()).toContain(`/b/${board.id}`);
+  expect(other.id).not.toBe(board.id);
+});
 });

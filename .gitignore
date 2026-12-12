@@ -27,3 +27,4 @@ test-report/
 
 # Playwright browser binaries (installed per machine)
 .playwright-browsers/
+scratchpad/
