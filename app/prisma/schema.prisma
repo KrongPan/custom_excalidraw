@@ -19,23 +19,23 @@ datasource db {
 /// This table is also the people directory that the room dialog searches, which
 /// is why name and email sit next to the id.
 model User {
-  id         String   @id
-  name       String?
-  email      String?
+  id          String   @id
+  name        String?
+  email       String?
   firstSeenAt DateTime @default(now())
-  lastSeenAt DateTime @default(now())
+  lastSeenAt  DateTime @default(now())
 
   @@index([name])
   @@index([email])
 }
 
 model Room {
-  id        String       @id
+  id        String   @id
   name      String
   color     String
-  everyone  Boolean      @default(false)
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
+  everyone  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
   createdBy String?
   updatedBy String?
 
@@ -53,57 +53,65 @@ model RoomMember {
   @@index([userId])
 }
 
-/// A category (the UI's หมวดหมู่, historically "group") belongs to one room.
-model Category {
-  id        String   @id
-  roomId    String
-  name      String
-  color     String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  createdBy String?
-  updatedBy String?
-
-  tagLinks GroupTag[]
-
-  @@index([roomId])
-  @@index([roomId, name])
-}
-
 /// Board metadata. `roomId` stays a plain string on purpose: a board may name a
 /// room that was removed and then reads as an admin-only orphan, exactly as the
 /// file sidecar did. Scenes are files; this row is only what used to be meta.json.
 model Board {
-  id          String    @id
-  title       String?
-  subtitle    String?
-  tags        Json?
-  roomId      String?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-  createdById String?
+  id            String    @id
+  title         String?
+  subtitle      String?
+  tags          Json?
+  roomId        String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  createdById   String?
   createdByName String?
-  updatedById String?
+  updatedById   String?
   updatedByName String?
   /// The editor's typed name (x-boards-name) is a soft actor, not an identity.
-  updatedBySoft Boolean @default(false)
+  updatedBySoft Boolean   @default(false)
   /// Excalidraw is the default so every board imported from the JSON era stays
   /// the kind it was before types existed.
-  type          String  @default("excalidraw")
+  type          String    @default("excalidraw")
   /// The drawDB optimistic-lock counter. Scene files stay on disk; only this
   /// number and the board kind live in the database.
-  drawdbVersion Int     @default(0)
-  deletedAt   DateTime?
+  drawdbVersion Int       @default(0)
+  deletedAt     DateTime?
+  /// A board always has exactly one status; a status is per room (see Status).
+  /// Not nullable on purpose: there is no "no status" board anywhere, and the
+  /// default room is what files a board that arrives without one.
+  statusId      String
 
   tagLinks BoardTag[]
+  /// Restrict, not SetNull: a status still holding boards cannot be deleted.
+  /// The API moves them to the status the owner picked first, inside its own
+  /// transaction, so this constraint is the one that makes that rule true even
+  /// when two requests race.
+  status   Status     @relation(fields: [statusId], references: [id], onDelete: Restrict)
 
   @@index([roomId])
+  @@index([statusId])
 }
 
-/// A tag is a room's own label. Every room starts with ToDo / InProgress / Done,
-/// but a tag is ordinary: rename, recolour, reorder or delete it. Tags attach to
-/// boards and groups through the two join tables below, and a board inherits its
-/// group's tags.
+/// A status is a room's own workflow step (ToDo / InProgress / Done out of the
+/// box: InProgress is the room's default, see DEFAULT_STATUS_NAME in app/db.mjs).
+/// Every board in the room has exactly one of them.
+model Status {
+  id        String   @id
+  roomId    String
+  name      String
+  color     String
+  order     Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  boards Board[]
+
+  @@index([roomId, order])
+}
+
+/// A tag is a room's own label and has no defaults: a room starts with none and
+/// people create their own. Tags attach to boards through BoardTag.
 model Tag {
   id        String   @id
   roomId    String
@@ -111,13 +119,12 @@ model Tag {
   color     String
   order     Int
   /// Show this tag as a Kanban column in the room's catalogue. Shared by
-  /// everyone in the room; the three starter tags default to true.
+  /// everyone in the room.
   kanban    Boolean  @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   boardLinks BoardTag[]
-  groupLinks GroupTag[]
 
   @@index([roomId, order])
 }
@@ -133,38 +140,14 @@ model BoardTag {
   @@index([tagId])
 }
 
-/// Group ↔ tag. The Prisma model for a group is still Category; `groupId` is the
-/// public name the tag API uses. Deleting either side removes the pair.
-model GroupTag {
-  groupId String
-  tagId   String
-  group   Category @relation(fields: [groupId], references: [id], onDelete: Cascade)
-  tag     Tag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
-
-  @@id([groupId, tagId])
-  @@index([tagId])
-}
-
-/// Board ↔ category join table. Today's UI keeps one category per board, but the
-/// relation is many-to-many so a board can be filed under several later.
-model BoardCategory {
-  boardId    String
-  categoryId String
-  createdAt  DateTime @default(now())
-  createdBy  String?
-
-  @@id([boardId, categoryId])
-  @@index([categoryId])
-}
-
 /// The snapshot annotations that used to be history/index.json. Files stay on
 /// disk; this table only names the actor and the time for each .gz.
 model HistoryNote {
-  boardId  String
-  name     String
-  actorId  String?
+  boardId   String
+  name      String
+  actorId   String?
   actorName String?
-  savedAt  DateTime
+  savedAt   DateTime
 
   @@id([boardId, name])
 }

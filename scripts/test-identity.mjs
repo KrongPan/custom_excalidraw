@@ -34,7 +34,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readBoardMeta, readGroups, readHistoryIndex } from "./lib/metadata.mjs";
+import { readBoardMeta, readHistoryIndex, readStatuses } from "./lib/metadata.mjs";
 import WebSocket from "../app/node_modules/ws/index.js";
 
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
@@ -237,6 +237,10 @@ try {
   let anonId = null;
   // the room the first boot files everything in: no identity, so no filter
   const anonRoom = (await api(anon.base, "/api/rooms")).body.rooms[0].id;
+  // a board always sits at a status: a new board starts at its room's default
+  const anonStatus = (await api(anon.base, `/api/rooms/${anonRoom}/statuses`)).body.statuses.find(
+    (status) => status.name === "InProgress",
+  );
 
   await step("none — /api/me answers {anonymous:true}, even with spoofed headers", async () => {
     assert.deepEqual(await meOf(anon.base), { anonymous: true });
@@ -251,21 +255,11 @@ try {
     assert.equal((await api(anon.base, `/api/boards/${encodeURIComponent(anonId)}`, json("PUT", sceneOf(2)))).status, 200);
     const patched = await api(anon.base, `/api/boards/${encodeURIComponent(anonId)}/meta`, json("PATCH", { title: "ไม่มีชื่อ" }));
     assert.equal(patched.status, 200);
-    const group = await api(anon.base, "/api/groups", json("POST", { name: "ทีมดีไซน์" }));
-    assert.equal(group.status, 201);
-    const listed = await api(anon.base, "/api/groups");
-    assert.deepEqual(Object.keys(listed.body.groups[0]), [
-      "id",
-      "name",
-      "color",
-      "roomId",
-      "createdAt",
-      "updatedAt",
-      "count",
-      "tagDetails",
-    ]);
-    assert.ok(Array.isArray(listed.body.groups[0].tagDetails));
-    assert.equal(listed.body.groups[0].roomId, anonRoom);
+    const createdStatus = await api(anon.base, `/api/rooms/${anonRoom}/statuses`, json("POST", { name: "รอตรวจ" }));
+    assert.equal(createdStatus.status, 201);
+    const listed = await api(anon.base, `/api/rooms/${anonRoom}/statuses`);
+    const added = listed.body.statuses.find((status) => status.name === "รอตรวจ");
+    assert.deepEqual(Object.keys(added), ["id", "name", "color", "order"]);
     const history = await api(anon.base, `/api/boards/${encodeURIComponent(anonId)}/history`);
     assert.equal(history.status, 200);
     assert.equal(history.body.changes.length, 2);
@@ -274,12 +268,11 @@ try {
 
   await step("none — no identity means no actor keys were written anywhere", async () => {
     const meta = await readMeta(anon.dataDir, anonId);
-    // the room is not an actor: it is written for every board, signed or not
-    assert.deepEqual(meta, { title: "ไม่มีชื่อ", roomId: anonRoom });
-    const groups = readGroups(anon.dataDir);
-    assert.deepEqual(groups.groups.map((group) => Object.keys(group).sort()), [
-      ["color", "createdAt", "id", "name", "roomId", "updatedAt"],
-    ]);
+    // the room and the status are not actors: they are written for every
+    // board, signed or not
+    assert.deepEqual(meta, { title: "ไม่มีชื่อ", roomId: anonRoom, statusId: anonStatus.id });
+    const statuses = readStatuses(anon.dataDir, anonRoom);
+    assert.deepEqual(statuses.map((status) => status.name), ["ToDo", "InProgress", "Done", "รอตรวจ"]);
     const index = readHistoryIndex(anon.dataDir, anonId);
     for (const entry of Object.values(index)) assert.equal(entry.by, undefined);
   });
@@ -292,14 +285,17 @@ try {
     );
     assert.equal(patch.status, 200);
     const read = await api(anon.base, `/api/boards/${encodeURIComponent(anonId)}/meta`);
+    const inProgress = (await api(anon.base, `/api/rooms/${anonRoom}/statuses`)).body.statuses.find(
+      (status) => status.name === "InProgress",
+    );
     assert.deepEqual(read.body, {
       id: anonId,
       title: "กระดานเก่า",
       subtitle: "",
       tags: [],
       tagDetails: [],
-      groupId: null,
-      groupIds: [],
+      status: inProgress,
+      statusId: inProgress.id,
       roomId: anonRoom,
       type: "excalidraw",
     });
@@ -308,6 +304,7 @@ try {
     assert.deepEqual(await readMeta(anon.dataDir, anonId), {
       title: "เปลี่ยนชื่อ",
       roomId: anonRoom,
+      statusId: inProgress.id,
     });
   });
 
@@ -343,7 +340,7 @@ try {
   process.stdout.write(`\nidentity tests — header mode (trusted), DATA_DIR=${trusted.dataDir}\n`);
 
   let boardId = null;
-  let groupId = null;
+  const trustedRoom = (await api(trusted.base, "/api/rooms")).body.rooms[0].id;
 
   await step("header — trusted headers resolve a real user, Thai name intact", async () => {
     const me = await meOf(trusted.base, om);
@@ -386,18 +383,16 @@ try {
     assert.deepEqual(meta.updatedBy, { id: "u-1", name: "ออม" });
   });
 
-  await step("header — groups record who created and who last changed them", async () => {
-    const created = await api(trusted.base, "/api/groups", json("POST", { name: "ทีมเว็บ" }, om));
+  await step("header — a room's statuses are written with no actor fields", async () => {
+    // statuses belong to the room, not to a person: whoever edits the workflow
+    // is not recorded on the step, so the shape stays exactly these five keys
+    const created = await api(trusted.base, `/api/rooms/${trustedRoom}/statuses`, json("POST", { name: "ทีมเว็บ" }, om));
     assert.equal(created.status, 201);
-    groupId = created.body.group.id;
-    assert.deepEqual(created.body.group.createdBy, { id: "u-1", name: "ออม" });
-    assert.equal(created.body.group.updatedBy, undefined);
-    const patched = await api(trusted.base, `/api/groups/${groupId}`, json("PATCH", { name: "ทีมเว็บใหม่" }, om));
+    assert.deepEqual(Object.keys(created.body.status), ["id", "roomId", "name", "color", "order"]);
+    const patched = await api(trusted.base, `/api/rooms/${trustedRoom}/statuses/${created.body.status.id}`, json("PATCH", { name: "ทีมเว็บใหม่" }, om));
     assert.equal(patched.status, 200);
-    assert.deepEqual(patched.body.group.updatedBy, { id: "u-1", name: "ออม" });
-    const listed = await api(trusted.base, "/api/groups", { headers: om });
-    assert.equal(listed.body.groups[0].name, "ทีมเว็บใหม่");
-    assert.deepEqual(listed.body.groups[0].createdBy, { id: "u-1", name: "ออม" });
+    assert.equal(patched.body.status.name, "ทีมเว็บใหม่");
+    assert.deepEqual(Object.keys(patched.body.status), ["id", "roomId", "name", "color", "order"]);
   });
 
   await step("header — a restore is attributed to the restorer, pre-restore copy included", async () => {
@@ -448,9 +443,15 @@ try {
     const created = await api(untrusted.base, "/api/boards", json("POST", {}, om));
     assert.equal(created.status, 201);
     await api(untrusted.base, `/api/boards/${encodeURIComponent(created.body.id)}`, json("PUT", sceneOf(1), om));
-    // the sidecar exists for the room alone: a board with no room has none
+    // the sidecar exists for the room and the status alone: a board keeps both
     const untrustedRoom = (await api(untrusted.base, "/api/rooms")).body.rooms[0].id;
-    assert.deepEqual(readBoardMeta(untrusted.dataDir, created.body.id), { roomId: untrustedRoom });
+    const untrustedStatus = (await api(untrusted.base, `/api/rooms/${untrustedRoom}/statuses`)).body.statuses.find(
+      (status) => status.name === "InProgress",
+    );
+    assert.deepEqual(readBoardMeta(untrusted.dataDir, created.body.id), {
+      roomId: untrustedRoom,
+      statusId: untrustedStatus.id,
+    });
     const history = await api(untrusted.base, `/api/boards/${encodeURIComponent(created.body.id)}/history`);
     assert.equal(history.body.changes[0].by, null);
   });

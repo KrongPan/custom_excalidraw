@@ -4,13 +4,13 @@
  *
  * One temp server (AUTH_MODE=header) with five rooms and the whole role matrix:
  *
- *   team      owner, editor, viewer and a legacy "member" row, a tagged group
+ *   team      owner, editor, viewer and a legacy "member" row, a status
  *   other     owner only — the editor must never see its boards
  *   everyone  open to any signed-in (and unsigned) caller
  *   secret    the stranger's own private room, to prove the admin still sees all
  *
- * Checks what the catalogue's search box relies on: matches on title, group and
- * inherited tags, the ranking (exact > prefix > middle), % and _ taken
+ * Checks what the catalogue's search box relies on: matches on title, status
+ * and tags, the ranking (exact > prefix > middle), % and _ taken
  * literally, the 64-character cap, an empty query, no leak from a room the
  * caller cannot read, a legacy member counted as an editor and an admin seeing
  * everything.
@@ -62,8 +62,6 @@ const TEAM = "room_11110000";
 const OTHER = "room_22220000";
 const EVERYONE = "room_33330000";
 const SECRET = "room_44440000";
-const GROUP = "grp_55550000";
-const GROUP_OTHER = "grp_66660000";
 const STAMP = "2026-01-01T00:00:00.000Z";
 
 const person = (id, roles) => ({
@@ -151,35 +149,21 @@ async function seed(dataDir) {
       2,
     )}\n`,
   );
-  await writeFile(
-    join(dataDir, ".groups.json"),
-    `${JSON.stringify(
-      {
-        version: 1,
-        groups: [
-          { id: GROUP, name: "Onboarding 2026", color: "violet", roomId: TEAM, createdAt: STAMP, updatedAt: STAMP },
-          { id: GROUP_OTHER, name: "Onboarding บัญชี", color: "rose", roomId: OTHER, createdAt: STAMP, updatedAt: STAMP },
-        ],
-      },
-      null,
-      2,
-    )}\n`,
-  );
   const old = new Date("2026-01-02T00:00:00.000Z");
   const mid = new Date("2026-02-02T00:00:00.000Z");
   const fresh = new Date("2026-03-02T00:00:00.000Z");
   // team room
-  await board(dataDir, "aa-exact", { title: "Roadmap", roomId: TEAM, groupId: GROUP }, mid);
-  await board(dataDir, "ab-prefix", { title: "Roadmap 2026", roomId: TEAM, groupId: GROUP }, fresh);
+  await board(dataDir, "aa-exact", { title: "Roadmap", roomId: TEAM }, mid);
+  await board(dataDir, "ab-prefix", { title: "Roadmap 2026", roomId: TEAM }, fresh);
   await board(dataDir, "ac-middle", { title: "ทีม Roadmap รายไตรมาส", roomId: TEAM }, old);
-  await board(dataDir, "ad-group", { title: "สกรัม", roomId: TEAM, groupId: GROUP }, fresh);
+  await board(dataDir, "ad-status", { title: "สกรัม", roomId: TEAM }, fresh);
   await board(dataDir, "ae-percent", { title: "ยอด 100% Q1", roomId: TEAM }, fresh);
   await board(dataDir, "af-under", { title: "snake_case map", roomId: TEAM }, fresh);
   await board(dataDir, "ag-underscore", { title: "snakeXcase map", roomId: TEAM }, fresh);
   await board(dataDir, "ah-drawdb", { title: "ERD Roadmap", roomId: TEAM, type: "drawdb" }, fresh);
   // the other room: same word in the title, behind a wall
-  await board(dataDir, "ba-secret", { title: "Roadmap ลับ", roomId: OTHER, groupId: GROUP_OTHER }, fresh);
-  await board(dataDir, "bb-secrete-group", { title: "งบประมาณ", roomId: OTHER, groupId: GROUP_OTHER }, fresh);
+  await board(dataDir, "ba-secret", { title: "Roadmap ลับ", roomId: OTHER }, fresh);
+  await board(dataDir, "bb-secret-status", { title: "งบประมาณ", roomId: OTHER }, fresh);
   // the room of everybody and the stranger's own room
   await board(dataDir, "ca-open", { title: "Roadmap กลาง", roomId: EVERYONE }, old);
   await board(dataDir, "sa-mine", { title: "Roadmap ส่วนตัว", roomId: SECRET }, fresh);
@@ -194,7 +178,9 @@ async function putBoardsInRoom(dataDir, ids, roomId) {
     const stamp = new Date(process.env.STAMP);
     db.$transaction(async (tx) => {
       for (const id of ids) {
-        await tx.board.upsert({ where: { id }, update: { roomId: process.env.ROOM }, create: { id, title: id, roomId: process.env.ROOM, createdAt: stamp } });
+        const status = await tx.status.findFirst({ where: { roomId: process.env.ROOM, name: "InProgress" }, select: { id: true } }) || await tx.status.findFirst({ where: { roomId: process.env.ROOM }, orderBy: { order: "asc" }, select: { id: true } });
+        if (!status) throw new Error("the team room has no status");
+        await tx.board.upsert({ where: { id }, update: { roomId: process.env.ROOM }, create: { id, title: id, roomId: process.env.ROOM, statusId: status.id, createdAt: stamp } });
       }
     }).then(() => db.$disconnect(), (error) => { console.error(error); process.exit(1); });
   `;
@@ -264,8 +250,8 @@ try {
   await mkdir(root, { recursive: true });
   const { base, dataDir } = await start();
 
-  // the room tags are seeded by the server on first read; tag one board and
-  // one group so a search can land on each
+  // a room starts with its statuses and no tags; make one tag and point one
+  // board's status at a renamed step so a search can land on each
   const post = async (path, body) => {
     const res = await api(base, path, {
       method: "POST",
@@ -275,13 +261,24 @@ try {
     assert.ok(res.status === 200 || res.status === 201, `POST ${path} answered ${res.status} ${JSON.stringify(res.body)}`);
     return res.body;
   };
-  await step("fixture: a board tag and an inherited group tag exist", async () => {
-    const { tag: money } = await post(`/api/rooms/${TEAM}/tags`, { name: "การเงิน", color: "amber" });
+  await step("fixture: a board tag and a named status exist", async () => {
     const { tag: notice } = await post(`/api/rooms/${TEAM}/tags`, { name: "ประกาศ", color: "teal" });
-    await post(`/api/boards/ae-percent/tags`, { tagId: money.id });
-    await post(`/api/groups/${GROUP}/tags`, { tagId: notice.id });
-    const effective = await api(base, "/api/boards/ad-group/tags", { headers: OWNER });
-    assert.deepEqual(effective.body.tags.map((tag) => tag.name), ["ประกาศ"]);
+    await post(`/api/boards/ae-percent/tags`, { tagId: notice.id });
+    // give a board its own tag, and rename a step so one board's status is a
+    // word of its own; the other boards of the room keep their status empty
+    const { statuses } = await api(base, `/api/rooms/${TEAM}/statuses`, { headers: OWNER }).then((res) => res.body);
+    const review = statuses.find((status) => status.name === "InProgress");
+    await api(base, `/api/rooms/${TEAM}/statuses/${review.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", ...OWNER },
+      body: JSON.stringify({ name: "Onboarding" }),
+    });
+    const set = await api(base, `/api/boards/ad-status/status`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...OWNER },
+      body: JSON.stringify({ statusId: review.id }),
+    });
+    assert.equal(set.status, 200);
   });
 
   await step("search: an empty query answers no boards", async () => {
@@ -300,15 +297,13 @@ try {
     assert.equal(hit.type, "excalidraw");
     assert.equal(hit.roomId, TEAM);
     assert.equal(hit.roomName, "ทีมดีไซน์");
-    assert.equal(hit.groupId, GROUP);
-    assert.equal(hit.groupName, "Onboarding 2026");
-    assert.deepEqual(hit.tags.map((tag) => tag.name), ["ประกาศ"]);
-    assert.equal(hit.tags[0].source, "group");
+    assert.deepEqual(hit.tags, [], "no tag was put on this board");
     assert.equal(hit.match.field, "title");
     assert.equal(hit.match.at, 0);
     assert.equal(hit.match.length, 7);
     assert.equal(hit.match.text, "roadmap", "the match carries the folded needle so the panel can mark it");
-    assert.equal(hit.status ?? "ok", "ok");
+    // every board sits at a status, and an imported one lands in its room's default
+    assert.equal(hit.statusId, "sts_11110000_in_progress", "an imported board starts at its room's default");
     assert.ok(Date.parse(hit.updatedAt) > 0, "updatedAt is an ISO date");
   });
 
@@ -327,27 +322,17 @@ try {
     );
   });
 
-  await step("search: the group name is matched and says so", async () => {
+  await step("search: the status name is matched and says so", async () => {
     const body = await search(base, "onboarding", OWNER);
-    const ids = body.boards.map((hit) => hit.id);
-    assert.ok(ids.includes("ad-group"), "a board without the word in its title is found by its group");
-    const hit = body.boards.find((board) => board.id === "ad-group");
-    assert.equal(hit.match.field, "group");
+    const hit = body.boards.find((board) => board.id === "ad-status");
+    assert.ok(hit, "a board without the word in its title is found by its status");
+    assert.equal(hit.match.field, "status");
     assert.equal(hit.match.at, 0);
-    assert.equal(hit.groupName, "Onboarding 2026");
-  });
-
-  await step("search: a tag inherited from the group matches every board of it", async () => {
-    const body = await search(base, "ประกาศ", EDITOR);
-    assert.deepEqual(body.boards.map((hit) => hit.id).sort(), ["aa-exact", "ab-prefix", "ad-group"]);
-    for (const hit of body.boards) {
-      assert.equal(hit.match.field, "tag");
-      assert.ok(hit.tags.some((tag) => tag.name === "ประกาศ" && tag.source === "group"));
-    }
+    assert.equal(hit.statusName, "Onboarding");
   });
 
   await step("search: a tag of the board itself matches too", async () => {
-    const body = await search(base, "การเงิน", EDITOR);
+    const body = await search(base, "ประกาศ", EDITOR);
     assert.deepEqual(body.boards.map((hit) => hit.id), ["ae-percent"]);
     assert.equal(body.boards[0].match.field, "tag");
     assert.equal(body.boards[0].match.at, 0);
@@ -438,14 +423,14 @@ try {
     assert.deepEqual(anon.body.boards.map((hit) => hit.id), ["ca-open"], "no identity: only the everyone room");
   });
 
-  await step("search: a room the caller cannot read never leaks — by title, group or tag", async () => {
+  await step("search: a room the caller cannot read never leaks — by title, status or tag", async () => {
     for (const text of ["roadmap", "onboarding", "งบประมาณ", "ลับ", "บัญชี", "roadmap ลับ"]) {
       const body = await search(base, text, EDITOR);
       const leaked = body.boards.filter((hit) => hit.roomId === OTHER);
       assert.deepEqual(leaked, [], `"${text}" leaked ${JSON.stringify(leaked.map((hit) => hit.id))}`);
     }
-    const group = await search(base, "บัญชี", EDITOR);
-    assert.deepEqual(group.boards, [], "the other room's group answers nothing for an editor");
+    const status = await search(base, "บัญชี", EDITOR);
+    assert.deepEqual(status.boards, [], "a status of the other room answers nothing for an editor");
   });
 
   await step("search: an admin sees every room", async () => {

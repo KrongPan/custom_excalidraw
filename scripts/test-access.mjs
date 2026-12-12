@@ -7,7 +7,7 @@
  *     every board, every download, every websocket, and an anonymous visitor
  *     is not a "member" the page has to be careful about;
  *   - with identity on, an anonymous visitor only walks into rooms marked
- *     `everyone`, and deleting a board or a group is the owner's call, not a
+ *     `everyone`, and deleting a board or a status is the owner's call, not a
  *     member's;
  *   - with `AUTH_REQUIRED=1`, board content — the page, scenes, thumbnails,
  *     the manifest, the editor and the websocket — needs a signed-in user,
@@ -126,8 +126,6 @@ async function startServer({ dataDir, env = {} } = {}) {
 
 const OPEN_ROOM = "room_11112222";
 const SECRET_ROOM = "room_33334444";
-const OPEN_GROUP = "grp_11112222";
-const SECRET_GROUP = "grp_22223333";
 
 /**
  * Two rooms: "ทั่วไป", open to anybody who walks in, and a members-only one.
@@ -180,21 +178,6 @@ async function seed(dataDir) {
     await writeFile(join(dataDir, id, "scene.excalidraw"), `${JSON.stringify(scene(title), null, 2)}\n`);
     await writeFile(join(dataDir, id, "meta.json"), `${JSON.stringify({ title, roomId }, null, 2)}\n`);
   }
-  const stamps = { createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
-  await writeFile(
-    join(dataDir, ".groups.json"),
-    `${JSON.stringify(
-      {
-        version: 1,
-        groups: [
-          { id: OPEN_GROUP, name: "งาน", color: "blue", roomId: OPEN_ROOM, ...stamps },
-          { id: SECRET_GROUP, name: "ลับ", color: "red", roomId: SECRET_ROOM, ...stamps },
-        ],
-      },
-      null,
-      2,
-    )}\n`,
-  );
   // the catalogue page is rendered per request from a real build, so build one
   const gallery = join(dataDir, "gallery");
   await mkdir(join(gallery, "thumbs"), { recursive: true });
@@ -302,7 +285,6 @@ try {
     const page = await api(plain.base, "/");
     assert.ok(offersDelete(page.text, "board-a"));
     assert.equal((await api(plain.base, `/api/boards/board-a`, { method: "DELETE" })).status, 200);
-    assert.equal((await api(plain.base, `/api/groups/${OPEN_GROUP}`, { method: "DELETE" })).status, 200);
   });
 
   await step("a cross-origin write is refused, a same-origin one is not", async () => {
@@ -313,7 +295,7 @@ try {
     const same = await api(plain.base, "/api/boards", json("POST", { name: "จากที่นี่" }, localOrigin(plain)));
     assert.equal(same.status, 201);
     // a delete is a write too
-    const evilDelete = await api(plain.base, "/api/groups/grp_deadbeef", { method: "DELETE", headers: EVIL });
+    const evilDelete = await api(plain.base, `/api/rooms/${OPEN_ROOM}/statuses`, json("POST", { name: "จากเว็บอื่น" }, EVIL));
     assert.equal(evilDelete.status, 403);
     // and so is the websocket's hello
     assert.equal(await upgradeStatus(plain.port, "board-op-x", EVIL), 403);
@@ -388,16 +370,18 @@ try {
     assert.doesNotMatch(page.text, /ยังไม่ได้เชื่อมระบบผู้ใช้/);
   });
 
-  await step("a member cannot delete a board or a group", async () => {
+  await step("a member cannot delete a board, and cannot retire a status", async () => {
     const board = await api(anon.base, "/api/boards/board-a", { method: "DELETE" });
     assert.equal(board.status, 403);
     assert.match(board.body.error, /owner/);
-    const group = await api(anon.base, `/api/groups/${OPEN_GROUP}`, { method: "DELETE" });
-    assert.equal(group.status, 403);
-    assert.match(group.body.error, /owner/);
+    // the room's statuses are the room's workflow: a member reads them, an
+    // owner retires them, so the member's delete is the owner's call too
+    const statuses = (await api(anon.base, `/api/rooms/${OPEN_ROOM}/statuses`)).body.statuses;
+    assert.deepEqual(statuses.map((status) => status.name), ["ToDo", "InProgress", "Done"]);
+    assert.equal((await api(anon.base, `/api/rooms/${OPEN_ROOM}/statuses/${statuses[0].id}`, { method: "DELETE" })).status, 403);
     // nothing was removed
     assert.deepEqual(await boardIds(anon.base), ["board-a"]);
-    assert.equal((await api(anon.base, "/api/groups")).body.groups.length, 1);
+    assert.equal((await api(anon.base, `/api/rooms/${OPEN_ROOM}/statuses`)).body.statuses.length, 3);
   });
 
   await step("a member may still create, in a room they are in", async () => {
@@ -410,9 +394,7 @@ try {
 
   await step("owner vs member: only the closed room's owner deletes", async () => {
     assert.equal((await api(anon.base, "/api/boards/board-ops", { method: "DELETE", headers: BOB })).status, 403);
-    assert.equal((await api(anon.base, `/api/groups/${SECRET_GROUP}`, { method: "DELETE", headers: BOB })).status, 403);
     assert.equal((await api(anon.base, "/api/boards/board-ops", { method: "DELETE", headers: ALICE })).status, 200);
-    assert.equal((await api(anon.base, `/api/groups/${SECRET_GROUP}`, { method: "DELETE", headers: ALICE })).status, 200);
     const ids = await boardIds(anon.base, ALICE);
     assert.ok(ids.includes("board-a") && ids.includes("board-secret"), ids.join(","));
     assert.equal(ids.includes("board-ops"), false);

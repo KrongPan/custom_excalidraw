@@ -14,11 +14,11 @@
  *   SCENES_DIR=/tmp/x SITE_DIR=/tmp/y node gallery/build.mjs --no-render
  *
  * Per-board metadata
- *   gallery/scenes/boards.db            the live source: Board + BoardCategory
+ *   gallery/scenes/boards.db            the live source: Board + Status
  *   gallery/scenes/<id>/meta.json       legacy import-only fallback
  *   The catalogue reads the database read-only (the same rows app/db.mjs owns)
  *   so a board created after the JSON import still has its title, type, room and
- *   group. Without either, the title is derived from the folder name.
+ *   status. Without either, the title is derived from the folder name.
  *
  * Board layout (one folder per board, written by app/server.mjs)
  *   <scenes>/<id>/scene.excalidraw            the board
@@ -123,18 +123,6 @@ function readMetaFile(metaPath) {
   }
 }
 
-/**
- * The one group a board is filed under, read from its sidecar: `groupId` is the
- * stored form, and a sidecar the many-to-many release wrote still carries
- * `groupIds` — the first id of it is the one the server would keep.
- */
-function sceneGroupId(meta) {
-  const ids = Array.isArray(meta && meta.groupIds) ? meta.groupIds : [];
-  const first = ids.find((id) => typeof id === "string" && id);
-  if (first) return first;
-  return meta && typeof meta.groupId === "string" ? meta.groupId : "";
-}
-
 function isDirectory(path) {
   try {
     return statSync(path).isDirectory();
@@ -156,11 +144,7 @@ function databaseMeta() {
   let db;
   try {
     db = new DatabaseSync(path, { readOnly: true });
-    const links = new Map();
-    for (const link of db.prepare('SELECT boardId, categoryId FROM "BoardCategory" ORDER BY createdAt ASC').all()) {
-      if (!links.has(link.boardId)) links.set(link.boardId, link.categoryId);
-    }
-    for (const row of db.prepare('SELECT id, title, subtitle, tags, type, roomId, updatedByName FROM "Board"').all()) {
+    for (const row of db.prepare('SELECT id, title, subtitle, tags, type, roomId, statusId, updatedByName FROM "Board"').all()) {
       const meta = {};
       if (row.title) meta.title = row.title;
       if (row.subtitle) meta.subtitle = row.subtitle;
@@ -175,7 +159,7 @@ function databaseMeta() {
       if (row.type) meta.type = row.type;
       if (row.roomId) meta.roomId = row.roomId;
       if (row.updatedByName) meta.updatedBy = { name: row.updatedByName };
-      if (links.has(row.id)) meta.groupId = links.get(row.id);
+      if (row.statusId) meta.statusId = row.statusId;
       dbMetaCache.set(row.id, meta);
     }
   } catch (error) {
@@ -522,7 +506,6 @@ async function main() {
     .map(({ scene, info, thumb }) => {
       const file = join(THUMBS, `${scene.slug}.png`);
       const px = thumb ? pngSize(file) : null;
-      const groupId = sceneGroupId(scene.meta);
       const isDrawdb = scene.meta.type === "drawdb";
       // The placeholder scene is only there so listBoards() finds the folder;
       // show the real drawDB document's size/date when it exists.
@@ -543,11 +526,9 @@ async function main() {
         title: scene.meta.title || humanize(scene.slug),
         subtitle: scene.meta.subtitle || "",
         tags: scene.meta.tags || [],
-        // meta.json may remember the board's one group; the API is
-        // authoritative, this only avoids a flash of "ไม่มีกลุ่ม" on first paint
-        groupId,
-        // []/[id] so a card written by an older page still reads a membership
-        groupIds: groupId ? [groupId] : [],
+        // the board's one status; the API is authoritative, this only avoids a
+        // flash of "ไม่มีสถานะ" on first paint
+        statusId: scene.meta.statusId || null,
         elements: info.elements,
         frames: info.frames,
         // scene bounds, not the preview bitmap's pixels: every thumb is the

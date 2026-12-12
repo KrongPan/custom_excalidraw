@@ -3,15 +3,14 @@
  * scripts/test-tags-api.mjs — the HTTP contract of the per-room tag routes.
  *
  * One room with an owner, a member (the "viewer") and a stranger, plus one
- * board and one group. Checks the routes the catalogue uses:
+ * board. Checks the routes the catalogue uses:
  *
- *   GET    /api/rooms/:id/tags            seeded ToDo/InProgress/Done
+ *   GET    /api/rooms/:id/tags            a room starts with no tags
  *   POST   /api/rooms/:id/tags            create, empty name 400
  *   PATCH  /api/rooms/:id/tags/:tagId     rename, recolour, reorder
  *   DELETE /api/rooms/:id/tags/:tagId     owner only — a member gets 403
  *   POST   /api/boards/:id/tags           own tag on a board
- *   POST   /api/groups/:id/tags           tag on a group, inherited by boards
- *   DELETE /api/boards/:id/tags/:tagId    refuses an inherited tag (409)
+ *   DELETE /api/boards/:id/tags/:tagId    removes an own tag
  *   POST   /api/boards/:id/tags/swap      swaps one own tag for another
  *
  * A room a caller cannot see answers 404, never 403, so existence does not leak.
@@ -60,7 +59,6 @@ async function step(name, fn) {
 
 const ROOM = "room_aaaabbbb";
 const OTHER = "room_ccccdddd";
-const GROUP = "grp_aaaabbbb";
 const BOARD = "board-tags";
 const OWNER = { "x-user-id": "u-owner" };
 const MEMBER = { "x-user-id": "u-member" };
@@ -133,18 +131,7 @@ async function seed(dataDir) {
   );
   await writeFile(
     join(dataDir, BOARD, "meta.json"),
-    `${JSON.stringify({ title: "กระดานทดสอบ", roomId: ROOM, groupId: GROUP }, null, 2)}\n`,
-  );
-  await writeFile(
-    join(dataDir, ".groups.json"),
-    `${JSON.stringify(
-      {
-        version: 1,
-        groups: [{ id: GROUP, name: "กลุ่มทดสอบ", color: "blue", roomId: ROOM, createdAt: stamp, updatedAt: stamp }],
-      },
-      null,
-      2,
-    )}\n`,
+    `${JSON.stringify({ title: "กระดานทดสอบ", roomId: ROOM }, null, 2)}\n`,
   );
 }
 
@@ -201,18 +188,24 @@ try {
   let todo = null;
   let doing = null;
   let done = null;
-  await step("room tags: three starter tags in a deterministic order", async () => {
+  await step("room tags: a room starts with no tags, and creating three keeps a deterministic order", async () => {
     const res = await api(base, `/api/rooms/${ROOM}/tags`, { headers: OWNER });
     assert.equal(res.status, 200);
+    assert.deepEqual(res.body.tags, [], "ToDo/InProgress/Done are statuses now, not tags");
+    for (const [name, color] of [["ToDo", "slate"], ["InProgress", "amber"], ["Done", "teal"]]) {
+      const made = await post(base, `/api/rooms/${ROOM}/tags`, { name, color }, OWNER);
+      assert.equal(made.status, 201);
+    }
+    const listed = await api(base, `/api/rooms/${ROOM}/tags`, { headers: OWNER });
     assert.deepEqual(
-      res.body.tags.map((tag) => tag.name),
+      listed.body.tags.map((tag) => tag.name),
       ["ToDo", "InProgress", "Done"],
     );
-    [todo, doing, done] = res.body.tags;
+    [todo, doing, done] = listed.body.tags;
     assert.deepEqual(
-      res.body.tags.map((tag) => tag.kanban),
-      [true, true, true],
-      "the three starter tags are Kanban columns",
+      listed.body.tags.map((tag) => tag.kanban),
+      [false, false, false],
+      "a tag is not a Kanban column unless someone says so",
     );
   });
 
@@ -293,19 +286,22 @@ try {
     assert.equal(listed.body.tagDetails.some((tag) => tag.id === todo.id), true);
   });
 
-  await step("group tags: a group tag turns up as inherited on its boards", async () => {
-    const added = await post(base, `/api/groups/${GROUP}/tags`, { tagId: doing.id }, MEMBER);
+  await step("board tags: two tags sit on one board, each sourced on the board", async () => {
+    const added = await post(base, `/api/boards/${BOARD}/tags`, { tagId: doing.id }, MEMBER);
     assert.equal(added.status, 200);
     const listed = await api(base, `/api/boards/${BOARD}/meta`, { headers: MEMBER });
-    const inherited = listed.body.tagDetails.find((tag) => tag.id === doing.id);
-    assert.equal(inherited.source, "group");
-    assert.equal(inherited.sourceId, GROUP);
+    const own = listed.body.tagDetails.find((tag) => tag.id === doing.id);
+    assert.equal(own.source, "board");
+    assert.equal(own.sourceId, BOARD);
   });
 
-  await step("board tags: removing an inherited tag is refused with 409", async () => {
+  await step("board tags: a removed own tag is gone afterwards", async () => {
     const res = await api(base, `/api/boards/${BOARD}/tags/${doing.id}`, { method: "DELETE", headers: MEMBER });
-    assert.equal(res.status, 409);
-    assert.match(res.body.error, /inherited/i);
+    assert.equal(res.status, 200);
+    const listed = await api(base, `/api/boards/${BOARD}/meta`, { headers: MEMBER });
+    assert.equal(listed.body.tagDetails.some((tag) => tag.id === doing.id), false);
+    assert.equal(listed.body.tagDetails.some((tag) => tag.id === todo.id), true);
+    await post(base, `/api/boards/${BOARD}/tags`, { tagId: doing.id }, MEMBER);
   });
 
   await step("board tags: swap keeps the other tags and moves one", async () => {
@@ -316,7 +312,7 @@ try {
     const ids = swapped.body.tags.map((tag) => tag.id);
     assert.equal(ids.includes(urgent.id), true);
     assert.equal(ids.includes(todo.id), false);
-    assert.equal(ids.includes(doing.id), true, "the inherited group tag must survive");
+    assert.equal(ids.includes(doing.id), true, "the board's other tag must survive");
   });
 
   await step("board tags: a stranger cannot change a board", async () => {

@@ -138,6 +138,13 @@ try {
   if (!up) throw new Error(`server did not start:\n${logs.join("")}`);
   // every board is filed somewhere: the first boot created the default room
   const defaultRoom = (await api("/api/rooms")).body.rooms[0]?.id || "";
+  // every board carries a status: a board this test creates starts at its room's
+  // default, so the meta that names it has to sit on the status the room seeded
+  const defaultStatus = (await api(`/api/rooms/${encodeURIComponent(defaultRoom)}/statuses`)).body
+    .statuses.find((status) => status.name === "InProgress");
+  // the meta names the board's status the way the status list does, which does
+  // not repeat the room: the board is already filed in it
+  const expectStatus = { id: defaultStatus.id, name: defaultStatus.name, color: defaultStatus.color, order: defaultStatus.order };
 
   process.stdout.write(`meta API tests — ${base}, DATA_DIR=${dataDir}\n`);
 
@@ -163,8 +170,8 @@ try {
       subtitle: "",
       tags: [],
       tagDetails: [],
-      groupId: null,
-      groupIds: [],
+      status: expectStatus,
+      statusId: defaultStatus.id,
       roomId: defaultRoom,
       type: "excalidraw",
     });
@@ -174,7 +181,11 @@ try {
     const res = await patchJson(id, { title: "  Test board  " });
     assert.equal(res.status, 200);
     assert.equal(res.body.title, "Test board");
-    assert.deepEqual(readBoardMeta(dataDir, id), { title: "Test board", roomId: defaultRoom });
+    assert.deepEqual(readBoardMeta(dataDir, id), {
+      title: "Test board",
+      roomId: defaultRoom,
+      statusId: defaultStatus.id,
+    });
     await assert.rejects(stat(join(dataDir, id, "meta.json")), "metadata is not written as a file");
   });
 
@@ -196,14 +207,21 @@ try {
       subtitle: "คำอธิบาย",
       tags: ["a", "b"],
       tagDetails: [],
-      groupId: null,
-      groupIds: [],
+      status: expectStatus,
+      statusId: defaultStatus.id,
       roomId: defaultRoom,
       type: "excalidraw",
     });
     const saved = readBoardMeta(dataDir, id);
-    // the patch writes back the room the board is read as, so it cannot drift
-    assert.deepEqual(saved, { title: "Renamed", subtitle: "คำอธิบาย", tags: ["a", "b"], roomId: defaultRoom });
+    // the patch writes back the room the board is read as, so it cannot drift,
+    // and a write that names no status leaves the board's status alone
+    assert.deepEqual(saved, {
+      title: "Renamed",
+      subtitle: "คำอธิบาย",
+      tags: ["a", "b"],
+      roomId: defaultRoom,
+      statusId: defaultStatus.id,
+    });
   });
 
   await step("a blank title clears the custom name (extras keep the sidecar)", async () => {
@@ -215,13 +233,18 @@ try {
       subtitle: "คำอธิบาย",
       tags: ["a", "b"],
       tagDetails: [],
-      groupId: null,
-      groupIds: [],
+      status: expectStatus,
+      statusId: defaultStatus.id,
       roomId: defaultRoom,
       type: "excalidraw",
     });
     const saved = readBoardMeta(dataDir, id);
-    assert.deepEqual(saved, { subtitle: "คำอธิบาย", tags: ["a", "b"], roomId: defaultRoom });
+    assert.deepEqual(saved, {
+      subtitle: "คำอธิบาย",
+      tags: ["a", "b"],
+      roomId: defaultRoom,
+      statusId: defaultStatus.id,
+    });
   });
 
   await step("a blank title drops everything but the room", async () => {
@@ -230,9 +253,9 @@ try {
     const res = await patchJson(id, { title: "" });
     assert.equal(res.status, 200);
     assert.equal(res.body.title, id);
-    // title, subtitle, tags and groups are optional; the room is not, so the
-    // row stays (holding nothing else) instead of disappearing
-    assert.deepEqual(readBoardMeta(dataDir, id), { roomId: defaultRoom });
+    // title, subtitle and tags are optional; the room and the status are not,
+    // so the row stays (holding only those) instead of disappearing
+    assert.deepEqual(readBoardMeta(dataDir, id), { roomId: defaultRoom, statusId: defaultStatus.id });
   });
 
   await step("121 code points → 400, 120 → 200", async () => {
@@ -296,8 +319,8 @@ try {
       subtitle: "",
       tags: [],
       tagDetails: [],
-      groupId: null,
-      groupIds: [],
+      status: expectStatus,
+      statusId: defaultStatus.id,
       roomId: defaultRoom,
     });
     assert.ok(messages.includes("meta"));
@@ -307,21 +330,33 @@ try {
     const db = new DatabaseSync(join(dataDir, "boards.db"));
     let tag;
     try {
+      // a room starts with statuses, not tags, so the board gets a tag the
+      // user made: the first one this test adds
+      db.prepare('INSERT INTO "Tag" (id, roomId, name, color, "order", kanban, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+        "tag_test_0001",
+        defaultRoom,
+        "งาน",
+        "blue",
+        0,
+        0,
+        new Date().toISOString(),
+        new Date().toISOString(),
+      );
       tag = db.prepare('SELECT id, name, color, "order" FROM "Tag" WHERE roomId = ? ORDER BY "order" LIMIT 1').get(defaultRoom);
       db.prepare('INSERT INTO "BoardTag" ("boardId", "tagId") VALUES (?, ?)').run(id, tag.id);
     } finally {
       db.close();
     }
-    assert.equal(tag.name, "ToDo");
+    assert.equal(tag.name, "งาน");
     const meta = await api(`/api/boards/${id}/meta`);
     assert.equal(meta.status, 200);
     assert.deepEqual(meta.body.tagDetails, [
-      { id: tag.id, roomId: defaultRoom, name: "ToDo", color: "slate", order: 0, kanban: true, source: "board", sourceId: id, createdAt: meta.body.tagDetails[0].createdAt, updatedAt: meta.body.tagDetails[0].updatedAt },
+      { id: tag.id, roomId: defaultRoom, name: "งาน", color: "blue", order: 0, kanban: false, source: "board", sourceId: id, createdAt: meta.body.tagDetails[0].createdAt, updatedAt: meta.body.tagDetails[0].updatedAt },
     ]);
     const list = await api("/api/boards");
     assert.equal(list.status, 200);
     const board = list.body.boards.find((entry) => entry.id === id);
-    assert.deepEqual(board.tagDetails.map((entry) => entry.name), ["ToDo"]);
+    assert.deepEqual(board.tagDetails.map((entry) => entry.name), ["งาน"]);
   });
 
   await step("the scene file is untouched by meta writes", async () => {

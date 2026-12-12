@@ -280,6 +280,12 @@ function createStub(siteDir, slugs) {
         res.end(readFileSync(path.join(siteDir, "index.html")));
         return;
       }
+      if (req.method === "GET" && pathname === "/gallery/boot.js") {
+        // the page behaviour is a module beside the template, not build output
+        res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
+        res.end(readFileSync(path.join(ROOT, "gallery", "boot.js")));
+        return;
+      }
       if (req.method === "GET" && /^\/gallery\/logo-\d+\.png$/.test(pathname)) {
         // the brand marks the real catalogue copies into its site folder
         const file = path.join(siteDir, path.basename(pathname));
@@ -1064,7 +1070,14 @@ async function main() {
     await cdp.viewport(1440, 900);
     await cdp.mediaScheme("light");
     await cdp.navigate(base + "/index.html");
-    await cdp.waitFor(`typeof __t === "object" && __t.keys().length === 3`, { label: "sections rendered" });
+    try {
+      await cdp.waitFor(`typeof __t === "object" && __t.keys().length === 3`, { label: "sections rendered" });
+    } catch (error) {
+      console.error("PAGE ERRORS", JSON.stringify(cdp.consoleErrors.slice(0, 6), null, 1));
+      console.error("STATE", JSON.stringify(await cdp.evaluate(`({ sections: document.querySelectorAll("#sections .board-section").length, boards: document.querySelectorAll(".card").length, boot: window.__bootError || null, by: typeof document.querySelector("[data-chips='tag']") })`)));
+      console.error("LOG", JSON.stringify(stub.state.log.filter((e) => e.method === "GET").map((e) => e.path).slice(0, 20)));
+      throw error;
+    }
     await settled("initial sections");
 
     /* ------------------------------------------------------------ sections */

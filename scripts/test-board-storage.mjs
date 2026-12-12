@@ -23,7 +23,7 @@ import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readBoardMeta } from "./lib/metadata.mjs";
+import { readBoardMeta, readStatuses } from "./lib/metadata.mjs";
 
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
 const ROOT = resolve(HERE, "..");
@@ -278,7 +278,9 @@ try {
     assert.equal(res.status, 200);
     assert.equal(res.body.title, "โครงสร้างใหม่");
     const saved = readBoardMeta(dataDir, id);
-    assert.deepEqual(saved, { title: "โครงสร้างใหม่", roomId: defaultRoom });
+    // a board always sits at its room's default status, and a rename keeps it
+    const startStatus = readStatuses(dataDir, defaultRoom).find((status) => status.name === "InProgress").id;
+    assert.deepEqual(saved, { title: "โครงสร้างใหม่", roomId: defaultRoom, statusId: startStatus });
     await assert.rejects(stat(join(dataDir, id, "meta.json")), "metadata is not written as a file");
     const read = await api(base, `/api/boards/${id}/meta`);
     assert.equal(read.body.title, "โครงสร้างใหม่");

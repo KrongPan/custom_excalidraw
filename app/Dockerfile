@@ -100,6 +100,9 @@ COPY gallery/build.mjs /srv/tools/build.mjs
 # the catalogue template: build.mjs writes from it and server.mjs renders every
 # room's page from it, so it has to sit next to the build path the server knows
 COPY gallery/page.mjs /srv/tools/page.mjs
+# the page's behaviour, served at /gallery/boot.js: it sits beside the template
+# because the server resolves both from the same directory
+COPY gallery/boot.js /srv/tools/boot.js
 COPY scripts/migrate-scenes.mjs /srv/tools/migrate-scenes.mjs
 COPY assets/logo /srv/assets/logo
 
