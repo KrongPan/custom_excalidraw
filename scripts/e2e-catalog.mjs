@@ -1175,9 +1175,13 @@ async function main() {
     await cdp.evaluate("window.scrollTo(0, 0)");
     await cdp.settle();
     const searchShown = before.searchOffset !== null && before.searchOffset >= 0 && before.searchOffset < before.viewport / 2;
+    // the page only has one row of cards, so its scroll range follows the
+    // header height; a sixth of the viewport is enough to take that row under
+    // the rail without pinning the check to one header layout
+    const scrolledEnough = after.scrollY >= Math.round(before.viewport / 6);
     return {
       ok:
-        after.scrollY >= 232 &&
+        scrolledEnough &&
         after.brandOffset === before.brandOffset &&
         after.searchOffset === before.searchOffset &&
         searchShown &&
