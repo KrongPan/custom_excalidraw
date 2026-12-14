@@ -133,6 +133,11 @@ test.describe("status view", () => {
     await card.dragTo(columns.first().locator(".sect-head"), { timeout: 5_000 }).catch(() => {});
     await page.waitForTimeout(600);
     expect((await metaOf(api, board.id)).statusId).toBe(before);
+    // the same holds on a phone: Tag frames are static there too
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator("#filterbar")).toBeVisible();
+    await expect(card).toHaveAttribute("draggable", "false");
+    expect(await page.locator('section.board-section[data-section-kind="tag"] [draggable="true"]').count()).toBe(0);
     // the Tag view has no columns to move between, but the board's own status
     // move stays available to a touch or keyboard user
     const menu = await openBoardMenu(page, board.title);
@@ -141,24 +146,80 @@ test.describe("status view", () => {
     await page.keyboard.press("Escape");
   });
 
-  test("folding the filter bar keeps its toggle in reach and the ชนิด choice inside the fold", async ({ alicePage: page, api }) => {
+  test("folding the filter bar keeps its toggle and the header type switch in reach", async ({ alicePage: page, api }) => {
     const seeded = await roomWith(api, "Fold", { boards: 2 });
     await openCatalog(page, { room: seeded.room.id });
     const toggle = page.locator("#bar-toggle");
-    const kindRow = page.locator(".bar-row.bar-type");
-    await expect(kindRow).toBeVisible();
+    const kindSwitch = page.locator("#type-filter");
+    // the type choice is the header's segmented control; the bar never repeats it
+    await expect(page.locator(".bar-row.bar-type")).toHaveCount(0);
+    await expect(kindSwitch).toBeVisible();
+    // the switch still filters; these two boards are Excalidraw
+    await kindSwitch.locator('[data-type="drawdb"]').click();
+    await expect(kindSwitch.locator('[data-type="drawdb"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("article.card:visible")).toHaveCount(0);
+    await kindSwitch.locator('[data-type="all"]').click();
+    await expect(page.locator("article.card:visible")).toHaveCount(2);
+    // the fold button paints a chevron, not an empty square
+    await expect(toggle.locator("svg")).toBeVisible();
     await toggle.click();
     await expect(page.locator("html")).toHaveAttribute("data-bar", "folded");
     // the bar is out of the way…
-    await expect(kindRow).toBeHidden();
-    // …but the toggle that reopens it is not
+    await expect(page.locator("#filterbar")).toBeHidden();
+    // …but the toggle that reopens it and the type switch are not
     const box = await toggle.boundingBox();
     expect(box).not.toBeNull();
     expect(box.width).toBeGreaterThan(0);
     expect(box.y + box.height).toBeLessThanOrEqual(page.viewportSize().height);
+    await expect(kindSwitch).toBeVisible();
     await toggle.click();
     await expect(page.locator("html")).toHaveAttribute("data-bar", "open");
-    await expect(kindRow).toBeVisible();
+    await expect(page.locator("#filterbar")).toBeVisible();
+  });
+
+  test("the filter bar never squeezes a chip narrower than its text", async ({ alicePage: page, api }) => {
+    const seeded = await roomWith(api, "Clips", { boards: 3 });
+    await openCatalog(page, { room: seeded.room.id });
+    const measure = () =>
+      page.evaluate(() => {
+        const out = [];
+        const groups = [
+          ["#filterbar", ".bar-label, .chip, .viewby-btn, .bar-ghost, .bar-ghost .ghost-label"],
+          ["#type-filter", ".type-btn"],
+        ];
+        for (const [label, selector] of groups) {
+          const root = document.querySelector(label);
+          if (!root) continue;
+          for (const el of root.querySelectorAll(selector)) {
+            const style = getComputedStyle(el);
+            if (style.display === "none" || style.visibility === "hidden" || el.hidden) continue;
+            const box = el.getBoundingClientRect();
+            if (box.width === 0) continue;
+            if (el.scrollWidth > el.clientWidth + 1) {
+              out.push(`${label}: "${el.textContent.trim()}" wants ${el.scrollWidth}px in ${el.clientWidth}px`);
+            }
+          }
+        }
+        // a row's label and its content sit on one line, not stacked in a column
+        for (const row of document.querySelectorAll("#filterbar .bar-row")) {
+          if (row.hidden) continue;
+          const labelBox = row.querySelector(".bar-label")?.getBoundingClientRect();
+          const contentBox = row.querySelector(".bar-content")?.getBoundingClientRect();
+          if (labelBox && contentBox && Math.abs(labelBox.top + labelBox.height / 2 - (contentBox.top + contentBox.height / 2)) > 12) {
+            out.push(`#filterbar: "${row.textContent.trim()}" is stacked`);
+          }
+        }
+        return out;
+      });
+
+    for (const viewport of [
+      { width: 1440, height: 900 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await page.waitForTimeout(150);
+      expect(await measure(), `clipped filter chips at ${viewport.width}px`).toEqual([]);
+    }
   });
 
   test("the status manager deletes into the preselected default and disables the last delete", async ({ alicePage: page, api }) => {

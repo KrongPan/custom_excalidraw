@@ -644,11 +644,11 @@ try {
   }
   #filterbar[hidden] { display: none; }
 
+  /* Every row is display:contents, so its label and content are placed by the
+     bar's own two-column grid and stay on one line. A row must not become a
+     grid item itself: it would land in the label column and stack its chips. */
   .bar-row { display: contents; }
   .bar-row[hidden] { display: none; }
-  /* ชนิด lives inside the fold only: it is the same choice as the header's
-     segmented control, which stays in sight while the bar is folded */
-  .bar-row.bar-type { display: grid; }
   .bar-label {
     grid-column: 1; align-self: center; font-size: 11px; font-weight: 500;
     color: var(--muted); white-space: nowrap; letter-spacing: .01em;
@@ -1605,8 +1605,11 @@ try {
   body[data-view="kanban"] .board-section {
     flex: 0 0 280px;
     /* every column reaches the bottom of the viewport (or the scroll area,
-       when that is taller) so its empty lower half is still a drop zone */
-    height: max(360px, calc(100dvh - 190px));
+       when that is taller) so its empty lower half is still a drop zone. The
+       header above changes height with its filter rows and the fold, so
+       boot.js measures the free space into --kanban-fill; the fallback keeps
+       the first paint close before that number exists. */
+    height: max(360px, var(--kanban-fill, calc(100dvh - 190px)));
     max-height: none;
     display: flex; flex-direction: column;
     border: 1px solid var(--line); border-radius: var(--radius-card);
@@ -1699,7 +1702,7 @@ try {
     body[data-view="kanban"] .board-section {
       /* the base rule's flex shorthand would otherwise pin the width back to 280px */
       flex: 0 0 85vw; width: 85vw; min-width: 0;
-      height: max(340px, calc(100dvh - 235px));
+      height: max(340px, var(--kanban-fill, calc(100dvh - 235px)));
       scroll-snap-align: start;
     }
   }
@@ -2211,7 +2214,7 @@ ${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
     }<button type="button" class="side-search-toggle" id="search-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="เปิดช่องค้นทุกห้อง" title="ค้นทุกห้อง (/)">${ICON_SEARCH}<span class="side-search-toggle-label" aria-hidden="true">ค้นทุกห้อง</span></button><h1 id="room-title" data-testid="room-title">${escapeHtml(roomTitle)}</h1>
     <span class="count" data-testid="board-count" id="count">${entries.length} กระดาน</span>
     <span class="bar-summary" id="bar-summary" hidden data-testid="bar-summary"><span class="txt"></span></span>
-    <button type="button" class="bar-toggle" id="bar-toggle" aria-controls="filterbar" aria-expanded="true" aria-label="ย่อตัวกรอง" title="ย่อตัวกรอง"><span class="chev" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5l4 4 4-4"/></svg></span></button>
+    <button type="button" class="bar-toggle" id="bar-toggle" aria-controls="filterbar" aria-expanded="true" aria-label="ย่อตัวกรอง" title="ย่อตัวกรอง"><span class="chev" aria-hidden="true">${ICON_CHEVRON}</span></button>
     <div class="type-filter" id="type-filter" role="group" aria-label="กรองตามชนิดกระดาน">
       <button type="button" class="type-btn" data-type="all" aria-pressed="true">ทั้งหมด</button>
       <button type="button" class="type-btn" data-type="excalidraw" aria-pressed="false">Excalidraw</button>
@@ -2265,12 +2268,6 @@ ${authBlock}    </div>
           <span class="bar-label">Tag</span>
           <div class="bar-content">
             <div class="chip-scroll" data-chips="tag"><div id="tag-chips" role="group" aria-label="กรองตาม tag"></div></div>
-          </div>
-        </div>
-        <div class="bar-row bar-type">
-          <span class="bar-label">ชนิด</span>
-          <div class="bar-content">
-            <div class="chip-scroll" data-chips="type"><div id="type-chips" role="group" aria-label="กรองตามชนิดกระดาน"></div></div>
           </div>
         </div>
       </div>

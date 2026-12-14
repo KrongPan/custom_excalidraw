@@ -2884,6 +2884,7 @@ export function boot(CATALOGUE) {
       restoreOpenMenu();
       restoreOpenTagPicker();
       restoreOpenRoomPick();
+      syncKanbanFill();
       return;
     }
     const frag = document.createDocumentFragment();
@@ -3043,60 +3044,31 @@ export function boot(CATALOGUE) {
     paintTagChips();
     renderChips();
     renderTagFilterChips();
-    renderTypeChips();
     restoreOpenMenu();
     restoreOpenTagPicker();
     restoreOpenRoomPick();
+    syncKanbanFill();
+  }
+
+  /* A Kanban column ends at the bottom of the viewport. The header above it
+     changes height with the filter rows and the fold, so measure the space it
+     leaves instead of pinning a number in CSS. The variable is only meaningful
+     in Kanban; every other view drops it so a stale height cannot leak out. */
+  function syncKanbanFill() {
+    const root = document.documentElement;
+    const sections = document.getElementById("sections");
+    if (!sections || document.body.dataset.view !== "kanban") {
+      root.style.removeProperty("--kanban-fill");
+      return;
+    }
+    const top = sections.getBoundingClientRect().top + window.scrollY;
+    root.style.setProperty("--kanban-fill", Math.max(0, Math.round(window.innerHeight - top)) + "px");
   }
 
   function syncChipScroll() {
     for (const scroll of document.querySelectorAll(".chip-scroll")) {
       scroll.dataset.overflow = scroll.scrollWidth > scroll.clientWidth + 1 ? "1" : "0";
     }
-  }
-
-  /* The bar's ชนิด row: the same choice as the header's segmented control,
-     so a bar fold leaves nothing to filter by outside the bar. */
-  const TYPE_CHIPS = [
-    { id: "all", name: "ทั้งหมด" },
-    { id: "excalidraw", name: "Excalidraw" },
-    { id: "drawdb", name: "drawDB" },
-  ];
-
-  function renderTypeChips() {
-    const box = document.getElementById("type-chips");
-    if (!box) return;
-    const frag = document.createDocumentFragment();
-    for (const type of TYPE_CHIPS) {
-      const chip = document.createElement("button");
-      chip.className = "chip";
-      chip.dataset.testid = "type-chip";
-      chip.type = "button";
-      chip.dataset.type = type.id;
-      chip.title = type.name;
-      chip.setAttribute("aria-pressed", activeType === type.id ? "true" : "false");
-      chip.textContent = type.name;
-      frag.appendChild(chip);
-    }
-    box.replaceChildren(frag);
-  }
-
-  const typeChipsEl = document.getElementById("type-chips");
-  if (typeChipsEl) {
-    typeChipsEl.addEventListener("click", (event) => {
-      const chip = event.target.closest(".chip[data-type]");
-      if (!chip) return;
-      const next = chip.dataset.type;
-      activeType = next === "excalidraw" || next === "drawdb" ? next : "all";
-      const typeFilterBox = document.getElementById("type-filter");
-      if (typeFilterBox) {
-        for (const other of typeFilterBox.querySelectorAll(".type-btn")) {
-          other.setAttribute("aria-pressed", other.dataset.type === activeType ? "true" : "false");
-        }
-      }
-      renderTypeChips();
-      applyFilter();
-    });
   }
 
   /* The status filter row: "ทั้งหมด" plus one chip per status and one for
@@ -3853,6 +3825,7 @@ export function boot(CATALOGUE) {
   window.addEventListener("resize", () => {
     clearTimeout(bentoTimer);
     bentoTimer = setTimeout(syncBento, 120);
+    syncKanbanFill();
   });
 
   function fmtSize(bytes) {
@@ -4096,6 +4069,7 @@ export function boot(CATALOGUE) {
       if (barFolded && filtering) toggle.dataset.filter = "1";
       else delete toggle.dataset.filter;
     }
+    syncKanbanFill();
   }
 
   // folded, the bar says what it hides: the view and every filter in force
@@ -4117,6 +4091,15 @@ export function boot(CATALOGUE) {
   const barToggleEl = document.getElementById("bar-toggle");
   if (barToggleEl) {
     barToggleEl.addEventListener("click", () => setBarFolded(!barFolded, true));
+  }
+  // the fold animates the header's height, so the columns follow it frame by
+  // frame once the row transition lands; a reduced-motion fold has none, and
+  // the synchronous call in syncBarFold already measured the final height
+  const barWrapEl = document.querySelector(".bar-wrap");
+  if (barWrapEl) {
+    barWrapEl.addEventListener("transitionend", (event) => {
+      if (event.propertyName === "grid-template-rows") syncKanbanFill();
+    });
   }
 
   function updateGroupByButtons() {
@@ -4330,7 +4313,6 @@ export function boot(CATALOGUE) {
     for (const other of typeFilter.querySelectorAll(".type-btn")) {
       other.setAttribute("aria-pressed", other.dataset.type === activeType ? "true" : "false");
     }
-    renderTypeChips();
     applyFilter();
   });
 
@@ -5859,7 +5841,6 @@ export function boot(CATALOGUE) {
   // loadStatuses only re-render what changed, so the bars start painted
   renderChips();
   renderTagFilterChips();
-  renderTypeChips();
   // every dialog is declared by now; the observers above only fire on change
   syncModals();
   applyFilter();
