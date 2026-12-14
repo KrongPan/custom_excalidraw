@@ -335,11 +335,11 @@ try {
       name: "PUT /api/boards/:id/status",
       can: "editor",
       allowed: 200,
-      run: (who, n) => api(base, `/api/boards/${boardId}/status`, json("PUT", { statusId: n % 2 ? statusId : null }, who)),
+      run: (who) => api(base, `/api/boards/${boardId}/status`, json("PUT", { statusId }, who)),
     },
     {
-      name: "DELETE /api/rooms/:id/statuses/:id (owner only)",
-      can: "owner",
+      name: "DELETE /api/rooms/:id/statuses/:id",
+      can: "editor",
       allowed: 200,
       run: async (who) => {
         const made = await api(base, `/api/rooms/${ownerRoom}/statuses`, json("POST", { name: `ลบขั้น-${Date.now()}-${Math.random().toString(36).slice(2, 7)}` }, OWNER));

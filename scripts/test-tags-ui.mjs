@@ -568,7 +568,9 @@ async function main() {
             return box ? box.querySelector('.card[data-slug="' + slug + '"]') : null;
           },
           chipSlugs: (id) => [...document.querySelectorAll('#tag-chips [data-tag="' + id + '"]')].map((b) => b.dataset.tag),
-          visibleSlugs: () => [...new Set([...document.querySelectorAll(".card:not([hidden])")].map((c) => c.dataset.slug))],
+          // a board counts once however many frames draw it: in the Tag view a
+          // board shows under each of its tags, and every frame is drawn open
+          visibleSlugs: () => [...new Set([...document.querySelectorAll(".card")].filter((c) => !c.hidden && !(c.closest(".board-section") || {}).hidden && c.getClientRects().length > 0).map((c) => c.dataset.slug))],
           drag: (slug, fromSel, toSel) => {
             const from = document.querySelector(fromSel);
             const to = document.querySelector(toSel);
@@ -834,11 +836,13 @@ async function main() {
     await cdp.click(`#groupby [data-groupby="tag"]`);
     await cdp.waitFor(`!document.getElementById("tagbar").hidden`, { label: "tag bar shown" });
     await cdp.click(`#tag-chips .tag-filter-chip[data-tag="${T.core}"]`);
-    await cdp.waitFor(`document.querySelectorAll(".card:not([hidden])").length === 1`, { label: "tag filter applied" });
+    // the Tag view redraws the room, so one board may still show under each of
+    // its tags (and under its status at the top): count boards, not cards
+    await cdp.waitFor(`__t.visibleSlugs().length === 1`, { label: "tag filter applied" });
     const filtered = await cdp.evaluate(`__t.visibleSlugs()`);
     check("filter: a tag narrows the room to the boards that carry it", JSON.stringify(filtered) === JSON.stringify([slugOf.alpha]), JSON.stringify(filtered));
     await cdp.click(`#tag-chips .tag-filter-chip[data-tag="all"]`);
-    await cdp.waitFor(`document.querySelectorAll(".card:not([hidden])").length >= 4`, { label: "filter cleared" });
+    await cdp.waitFor(`__t.visibleSlugs().length >= 4`, { label: "filter cleared" });
 
     // delta is the one board carrying ด่วน here; a second tag gives one more
     // board only when the filter counts what it shows, not every tag
@@ -906,11 +910,13 @@ async function main() {
       JSON.stringify(tagFrames.map((frame) => frame.count)) === JSON.stringify(["1", "2", "0", "1", "1"]),
       JSON.stringify(tagFrames.map((frame) => frame.count)),
     );
-    const alphaCopies = await cdp.evaluate(`[...document.querySelectorAll('.card[data-slug="${slugOf.alpha}"]')].filter((c) => !c.closest(".board-section").hidden).length`);
+    // in Tag mode the status frames stay on top, so the same board is drawn more
+    // than once: it must still sit in exactly one tag frame, the one for its tag
+    const alphaCopies = await cdp.evaluate(`[...document.querySelectorAll('.card[data-slug="${slugOf.alpha}"]')].filter((c) => !c.hidden).map((c) => c.closest(".board-section").dataset.frame)`);
     check(
-      "ดูตาม Tag: a board carrying two tags appears once in each of their frames",
-      alphaCopies === 1,
-      `${alphaCopies} copies`,
+      "ดูตาม Tag: a board sits in its own tag's frame, and the status frames stay above",
+      JSON.stringify(alphaCopies) === JSON.stringify([S.todo, "tag:" + T.core]),
+      JSON.stringify(alphaCopies),
     );
     check(
       "ดูตาม Tag: the choice is remembered separately",
@@ -959,6 +965,13 @@ async function main() {
     await cdp.waitFor(`!document.getElementById("card-menu").hidden`, { label: "card menu open" });
     const rootRows = await cdp.evaluate(`[...document.querySelectorAll('#card-menu [data-action]')].map((row) => row.dataset.action)`);
     check("card menu: the root offers the status, rename and delete", rootRows.join() === "open-status,rename,delete", JSON.stringify(rootRows));
+    // the menu is the same in every view: its status view is the only place the
+    // move happens, so the Tag view carries no separate column action
+    check(
+      "card menu: no separate Kanban column entry",
+      !rootRows.some((action) => action.endsWith("-kanban") || action.startsWith("kanban-") || action === "commit-status"),
+      JSON.stringify(rootRows),
+    );
     await cdp.click(`#card-menu [data-action="open-status"]`);
     await cdp.waitFor(`!document.getElementById("card-menu").hidden && document.querySelector('#card-menu [data-action="commit-status"]') !== null`, { label: "status rows in the card menu" });
     const menuRows = await cdp.evaluate(`[...document.querySelectorAll('#card-menu [data-action="commit-status"]')].map((row) => ({ value: row.dataset.value, checked: row.getAttribute("aria-checked") }))`);

@@ -370,18 +370,19 @@ try {
     assert.doesNotMatch(page.text, /ยังไม่ได้เชื่อมระบบผู้ใช้/);
   });
 
-  await step("a member cannot delete a board, and cannot retire a status", async () => {
+  await step("a member cannot delete a board, but may retire a status", async () => {
     const board = await api(anon.base, "/api/boards/board-a", { method: "DELETE" });
     assert.equal(board.status, 403);
     assert.match(board.body.error, /owner/);
-    // the room's statuses are the room's workflow: a member reads them, an
-    // owner retires them, so the member's delete is the owner's call too
+    // statuses are the room's workflow, and an editor shapes it: retiring one
+    // moves its boards to another status instead of leaving them statusless
     const statuses = (await api(anon.base, `/api/rooms/${OPEN_ROOM}/statuses`)).body.statuses;
     assert.deepEqual(statuses.map((status) => status.name), ["ToDo", "InProgress", "Done"]);
-    assert.equal((await api(anon.base, `/api/rooms/${OPEN_ROOM}/statuses/${statuses[0].id}`, { method: "DELETE" })).status, 403);
-    // nothing was removed
+    const retired = await api(anon.base, `/api/rooms/${OPEN_ROOM}/statuses/${statuses[0].id}`, { method: "DELETE" });
+    assert.equal(retired.status, 200);
+    assert.equal(retired.body.deleted, statuses[0].id);
     assert.deepEqual(await boardIds(anon.base), ["board-a"]);
-    assert.equal((await api(anon.base, `/api/rooms/${OPEN_ROOM}/statuses`)).body.statuses.length, 3);
+    assert.equal((await api(anon.base, `/api/rooms/${OPEN_ROOM}/statuses`)).body.statuses.length, 2);
   });
 
   await step("a member may still create, in a room they are in", async () => {

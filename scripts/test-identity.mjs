@@ -469,7 +469,7 @@ try {
     assert.equal((await api(required.base, "/api/boards")).status, 401);
     assert.equal((await api(required.base, "/api/boards", json("POST", {}))).status, 401);
     assert.equal((await api(required.base, "/api/boards/whatever", json("PUT", sceneOf(1)))).status, 401);
-    assert.equal((await api(required.base, "/api/groups")).status, 401);
+    assert.equal((await api(required.base, "/api/rooms/room_aaaaaaaaaaaaaaaa/statuses")).status, 401);
     assert.deepEqual(await meOf(required.base), { anonymous: true });
     const health = await api(required.base, "/api/health");
     assert.equal(health.status, 200);

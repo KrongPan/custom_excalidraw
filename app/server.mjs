@@ -1468,11 +1468,10 @@ async function apiStatusPatch(res, req, roomId, id) {
 }
 
 async function apiStatusDelete(res, req, roomId, id) {
-  // retiring a status is a decision about the room's workflow, so it is the
-  // owner's call like deleting a board or a tag — a member only uses the steps
-  const room = await enterTagRoom(req, res, roomId);
+  // statuses are part of the room's workflow, so an owner or editor may retire
+  // one; a viewer is refused before the body is even read, like the other routes
+  const room = await enterTagRoomWrite(req, res, roomId);
   if (!room) return;
-  if (roomRole(room, req.user) !== "owner") return fail(res, 403, "only a room owner can delete a status");
   // the boards in the status move to the status the owner picked; with no
   // choice the room's default stands in. The last status of a room gives 409.
   let body = null;
@@ -2355,6 +2354,10 @@ async function renderCatalogue(req, res, { manifest = false } = {}) {
     roomId: room.id,
     tags: await dbStore.listTags(room.id),
     statuses: statusList(await dbStore.listStatuses(room.id)),
+    // where a new board lands, and the preselected target when a status is deleted
+    defaultStatusId: (await dbStore.defaultStatusFor(room.id)) || null,
+    // the room the page's statuses belong to, so a status swap keeps its room
+    statusRoom: room.id,
     // a viewer reads the page: no tag or status editing, no room management,
     // no card menu, nothing draggable
     canEditTags: canWriteRoom(role),

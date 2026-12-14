@@ -437,9 +437,9 @@ ${roomRows}
     })
     .join("\n");
 
-  // The status filter row has one chip per status of the room; with not a
-  // single status there is nothing to filter by, so it ships hidden.
-  const hasStatusHints = statusList.length > 0;
+  // The filter bar always ships open, and the toggle beside the room title is
+  // the only way to fold it: whatever a fold remembered from before does not
+  // hide the bar without a control to bring it back.
 
   return `<!DOCTYPE html>
 <html lang="th">
@@ -637,14 +637,18 @@ try {
   /* One aligned grid: a fixed label column and a content column, so ดูตาม,
      สถานะ and Tag all start on the same x. Rows are 8px apart; the chips are one
      scrolling line instead of a wrapping block. */
-  #groupbar {
+  #filterbar {
     display: grid; grid-template-columns: 64px minmax(0, 1fr);
     align-items: center; gap: 8px 10px;
     margin: 0; padding: 10px 22px 2px; border-top: 1px solid var(--line);
   }
-  #groupbar[hidden] { display: none; }
+  #filterbar[hidden] { display: none; }
+
   .bar-row { display: contents; }
   .bar-row[hidden] { display: none; }
+  /* ชนิด lives inside the fold only: it is the same choice as the header's
+     segmented control, which stays in sight while the bar is folded */
+  .bar-row.bar-type { display: grid; }
   .bar-label {
     grid-column: 1; align-self: center; font-size: 11px; font-weight: 500;
     color: var(--muted); white-space: nowrap; letter-spacing: .01em;
@@ -654,7 +658,7 @@ try {
     min-width: 0; max-width: 100%;
   }
   .bar-content .grow { flex: 1 1 0; min-width: 0; }
-  #groupbar .spacer { flex: 1 1 auto; min-width: 0; }
+  #filterbar .spacer { flex: 1 1 auto; min-width: 0; }
   /* the segmented ดูตาม control: 28px high, flat, one subtle selected fill */
   .viewby {
     display: inline-flex; align-items: center; gap: 1px; padding: 1px; flex: none;
@@ -682,7 +686,7 @@ try {
   .bar-ghost:focus-visible, .tag-manage:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .bar-ghost svg { width: 13px; height: 13px; flex: none; }
   .bar-icon { width: 28px; padding: 0; font-size: 17px; line-height: 1; }
-  .tag-manage[hidden], #tag-manage[hidden] { display: none; }
+  .tag-manage[hidden], #tag-manage[hidden], #status-manage[hidden] { display: none; }
   .kanban-cols { display: inline-flex; }
   .kanban-cols[hidden] { display: none; }
   #tagbar[hidden] { display: none; }
@@ -1010,7 +1014,8 @@ try {
     flex: none; width: 240px; padding: 14px 12px 18px;
     transition: width .18s ease, padding .18s ease;
     position: sticky; top: 0; align-self: flex-start;
-    height: 100vh; max-height: 100vh; overflow: auto; overscroll-behavior: contain;
+    height: 100vh; height: 100dvh; max-height: 100dvh;
+    overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
     background: var(--surface); border-right: 1px solid var(--line);
   }
   .side-brand {
@@ -1386,37 +1391,43 @@ try {
      transition every frame, so the header and the cards under it resize with
      the bar instead of snapping. .bar-clip keeps the chips from spilling out
      of a zero-height row. */
-  .bar-wrap { display: grid; grid-template-rows: 1fr; }
+  .bar-wrap { display: grid; grid-template-rows: 1fr; min-height: 0; }
   .bar-clip { min-height: 0; overflow: hidden; }
   html[data-bar="folded"] .bar-wrap,
   header[data-bar="folded"] .bar-wrap { grid-template-rows: 0fr; }
   /* a folded bar takes no space, no clicks and no Tab stops; the visibility
      flip is delayed to the end of the close (see below) so the fade is seen */
-  html[data-bar="folded"] #groupbar,
-  header[data-bar="folded"] #groupbar { opacity: 0; visibility: hidden; }
+  html[data-bar="folded"] #filterbar,
+  header[data-bar="folded"] #filterbar { opacity: 0; visibility: hidden; pointer-events: none; }
+  /* a :focus-visible rule on a chip or a button outranks the 0,1,0 rule above,
+     so the buttons are named again: a folded bar is out of reach in the gap
+     between the paint and the inert flag */
+  html[data-bar-empty="1"] #filterbar { pointer-events: auto; }
+  html[data-bar="folded"] #filterbar button,
+  header[data-bar="folded"] #filterbar button { visibility: hidden; }
   /* ยังไม่มี tag: the bar holds the only way to create the first tag, so a
      saved fold must not hide it. The preference stays untouched and folds the
      bar again as soon as the first tag exists. */
   html[data-bar-empty="1"] .bar-wrap,
   header[data-bar-empty="1"] .bar-wrap { grid-template-rows: 1fr; }
-  html[data-bar-empty="1"] #groupbar,
-  header[data-bar-empty="1"] #groupbar { opacity: 1; visibility: visible; }
+  html[data-bar-empty="1"] #filterbar,
+  header[data-bar-empty="1"] #filterbar { opacity: 1; visibility: visible; }
   /* transitions arrive only after the first paint (html[data-bar-anim]), so a
      page that boots folded paints folded instead of animating itself shut */
   html[data-bar-anim="1"] .bar-wrap { transition: grid-template-rows .24s ease-out; }
-  html[data-bar-anim="1"] #groupbar {
+  html[data-bar-anim="1"] #filterbar {
     transition: opacity .24s ease-out, visibility 0s linear 0s;
   }
   html[data-bar-anim="1"][data-bar="folded"] .bar-wrap { transition-timing-function: ease-in; }
-  html[data-bar-anim="1"][data-bar="folded"] #groupbar {
+  html[data-bar-anim="1"][data-bar="folded"] #filterbar {
     transition: opacity .24s ease-in, visibility 0s linear .24s;
   }
   @media (prefers-reduced-motion: reduce) {
     .side, html[data-side="collapsed"] .side { transition: none; }
     html[data-bar-anim="1"] .bar-wrap,
-    html[data-bar-anim="1"] #groupbar,
+    html[data-bar-anim="1"] #filterbar,
     html[data-bar-anim="1"][data-bar="folded"] .bar-wrap,
-    html[data-bar-anim="1"][data-bar="folded"] #groupbar,
+    html[data-bar-anim="1"][data-bar="folded"] #filterbar,
     .bar-toggle .chev { transition: none; }
   }
   /* still filtering by a status or tag while the bar is folded: a dot says so */
@@ -1576,7 +1587,7 @@ try {
      header that never leaves the column. */
   body[data-view="kanban"] #boards { padding-bottom: 16px; }
   body[data-view="kanban"] #sections {
-    flex-direction: row; align-items: flex-start; gap: 12px;
+    flex-direction: row; align-items: stretch; gap: 12px;
     overflow-x: auto; overflow-y: hidden;
     padding: 2px 2px 12px;
     scrollbar-width: thin;
@@ -1593,7 +1604,10 @@ try {
      lives in one base rule and the phone rule resets it. */
   body[data-view="kanban"] .board-section {
     flex: 0 0 280px;
-    max-height: calc(100dvh - 190px);
+    /* every column reaches the bottom of the viewport (or the scroll area,
+       when that is taller) so its empty lower half is still a drop zone */
+    height: max(360px, calc(100dvh - 190px));
+    max-height: none;
     display: flex; flex-direction: column;
     border: 1px solid var(--line); border-radius: var(--radius-card);
     background: var(--surface-2);
@@ -1685,7 +1699,7 @@ try {
     body[data-view="kanban"] .board-section {
       /* the base rule's flex shorthand would otherwise pin the width back to 280px */
       flex: 0 0 85vw; width: 85vw; min-width: 0;
-      max-height: calc(100dvh - 235px);
+      height: max(340px, calc(100dvh - 235px));
       scroll-snap-align: start;
     }
   }
@@ -1719,6 +1733,9 @@ try {
       transition: transform .18s ease, visibility .18s ease;
     }
     body[data-drawer="open"] .side { transform: none; visibility: visible; }
+    /* the page behind the open drawer stays put, so the rail's own scroll is
+       the only one; closing restores the reader's place */
+    body[data-drawer="open"] { overflow: hidden; }
     .side-close {
       display: inline-flex; align-items: center; justify-content: center;
       width: 24px; height: 24px; padding: 0; flex: none; cursor: pointer;
@@ -1886,7 +1903,7 @@ try {
     input[type="search"] { background: var(--surface); }
     .main { --gutter: 14px; }
     #boards { padding: 14px var(--gutter) 0; }
-    #groupbar {
+    #filterbar {
       max-width: none; margin: 0 0 18px; padding: 8px 14px;
       border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
       background: var(--surface);
@@ -1981,6 +1998,13 @@ try {
   #del-detail .del-name { margin: 0 0 3px; font-size: 13px; font-weight: 600; color: var(--ink); }
   #del-detail .del-file { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); word-break: break-all; }
   .modal-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+  .status-del-picker { display: block; margin: 12px 0 5px; font-size: 12px; font-weight: 600; color: var(--ink); }
+  .status-del-target {
+    width: 100%; height: 32px; padding: 0 8px; font: inherit; font-size: 12.5px;
+    color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong);
+    border-radius: var(--radius); cursor: pointer;
+  }
+  .status-del-target:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .field { display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px; }
   .field span { font-size: 11.5px; color: var(--muted); }
   .field input {
@@ -2128,7 +2152,7 @@ try {
     .card .actions .iconbtn::before { width: max(100%, 44px); height: max(100%, 44px); }
   }
   @media (max-width: 640px) {
-    #groupbar { grid-template-columns: 56px minmax(0, 1fr); gap: 7px 8px; }
+    #filterbar { grid-template-columns: 56px minmax(0, 1fr); gap: 7px 8px; }
     .viewby-btn { padding: 0 8px; }
     #tag-manage { width: 28px; padding: 0; }
     #tag-manage .ghost-label { display: none; }
@@ -2144,7 +2168,7 @@ try {
   }
 </style>
 </head>
-<body data-view="card">
+<body data-view="card" data-room="${escapeHtml(roomId)}">
 <div id="tag-popover" class="tag-menu floating" role="dialog" aria-label="เลือก tag" hidden></div>
 <div id="card-menu" class="card-menu floating" role="menu" aria-label="ตัวเลือกกระดาน" hidden></div>
 <script>
@@ -2157,7 +2181,13 @@ try {
   document.body.dataset.view = "card";
 }
 try {
-  if (localStorage.getItem("boards-bar") === "folded") {
+  // the fold is saved per room, the same way the view and the sidebar are
+  var savedRoom = document.body.dataset.room;
+  if (
+    savedRoom &&
+    !["all", "starred"].includes(savedRoom) &&
+    localStorage.getItem("boards-bar:" + savedRoom) === "folded"
+  ) {
     document.documentElement.setAttribute("data-bar", "folded");
   }
 } catch (err) {}
@@ -2180,6 +2210,8 @@ ${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
         : ""
     }<button type="button" class="side-search-toggle" id="search-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="เปิดช่องค้นทุกห้อง" title="ค้นทุกห้อง (/)">${ICON_SEARCH}<span class="side-search-toggle-label" aria-hidden="true">ค้นทุกห้อง</span></button><h1 id="room-title" data-testid="room-title">${escapeHtml(roomTitle)}</h1>
     <span class="count" data-testid="board-count" id="count">${entries.length} กระดาน</span>
+    <span class="bar-summary" id="bar-summary" hidden data-testid="bar-summary"><span class="txt"></span></span>
+    <button type="button" class="bar-toggle" id="bar-toggle" aria-controls="filterbar" aria-expanded="true" aria-label="ย่อตัวกรอง" title="ย่อตัวกรอง"><span class="chev" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5l4 4 4-4"/></svg></span></button>
     <div class="type-filter" id="type-filter" role="group" aria-label="กรองตามชนิดกระดาน">
       <button type="button" class="type-btn" data-type="all" aria-pressed="true">ทั้งหมด</button>
       <button type="button" class="type-btn" data-type="excalidraw" aria-pressed="false">Excalidraw</button>
@@ -2198,9 +2230,19 @@ ${roomSidebar}  <div class="layout-scrim" id="side-scrim" hidden></div>
       ${canWriteHere ? `<a class="app-link" id="new-board" href="${newBoardHref}">+ กระดานใหม่</a>` : ""}
 ${authBlock}    </div>
   </div>
-  <div id="filterwrap" class="filter-wrap">
-    <div class="filter-clip">
-      <div id="filterbar"${hasStatusHints ? "" : " hidden"}>
+  <div id="filterwrap" class="bar-wrap">
+    <div class="bar-clip">
+      <!-- The fold only arrives with the script: before it runs the nested
+           rows below keep the bar at its full height, which is what a page
+           without a script shows. -->
+      <script>
+      try {
+        if (document.documentElement.getAttribute("data-bar") === "folded") {
+          document.currentScript.previousElementSibling.inert = true;
+        }
+      } catch (err) {}
+      </script>
+      <div id="filterbar">
         <div class="bar-row bar-view">
           <span class="bar-label" id="viewby-label">มุมมอง</span>
           <div class="bar-content">
@@ -2223,6 +2265,12 @@ ${authBlock}    </div>
           <span class="bar-label">Tag</span>
           <div class="bar-content">
             <div class="chip-scroll" data-chips="tag"><div id="tag-chips" role="group" aria-label="กรองตาม tag"></div></div>
+          </div>
+        </div>
+        <div class="bar-row bar-type">
+          <span class="bar-label">ชนิด</span>
+          <div class="bar-content">
+            <div class="chip-scroll" data-chips="type"><div id="type-chips" role="group" aria-label="กรองตามชนิดกระดาน"></div></div>
           </div>
         </div>
       </div>
@@ -2315,17 +2363,17 @@ ${cards}
         <label class="swatch" title="เทา" style="--sw: var(--g-slate)"><input type="radio" name="status-color" value="slate" aria-label="เทา" checked><span></span></label>
       </fieldset>
       <button class="primary" type="submit" id="status-create">เพิ่มสถานะ</button>
+      <button class="ghost" type="button" id="status-close">ปิด</button>
     </form>
     <p class="modal-note" id="status-note" hidden></p>
-    <div class="modal-actions">
-      <button class="ghost" type="button" id="status-close">ปิด</button>
-    </div>
   </div>
 </div>
 <div class="modal" id="status-del-modal" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="status-del-title" tabindex="-1">
     <h2 id="status-del-title">ลบสถานะนี้?</h2>
     <p id="status-del-detail"></p>
+    <label class="status-del-picker" id="status-del-picker" for="status-del-target">ย้ายกระดานไปที่</label>
+    <select id="status-del-target" class="status-del-target" aria-label="ย้ายกระดานไปสถานะ"></select>
     <div class="modal-actions">
       <button class="ghost" type="button" id="status-del-cancel">ยกเลิก</button>
       <button class="dangerbtn" type="button" id="status-del-confirm">ลบสถานะ</button>

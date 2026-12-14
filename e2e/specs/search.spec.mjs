@@ -7,25 +7,22 @@ import { openCatalog } from "../helpers/ui.mjs";
    between, which changes which hit is first. */
 const unique = (label) => `${label}${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
 
-/* Every suite shares the stack, so each case seeds its own rooms, group and tag
+/* Every suite shares the stack, so each case seeds its own rooms, status and tag
    and searches a word only its boards carry. */
 async function seed(api, page, word) {
   const studio = await api.createRoom({ name: unique("studiobay"), color: "teal" });
   const archive = await api.createRoom({ name: unique("archivebay"), color: "rose" });
-  // (createGroup answers the API envelope, createTag answers the tag itself)
-  const group = (await api.createGroup({ name: unique("searchgroup"), roomId: studio.id, color: "violet" })).group;
-  const tag = await api.createTag(studio.id, { name: unique("searchtag"), color: "amber" });
+  // a status and a tag whose names carry the search word
+  const status = await api.createStatus(studio.id, { name: `st-${word}-${Date.now().toString(36)}`, color: "violet" });
+  const tag = await api.createTag(studio.id, { name: unique(`tg-${word}`), color: "amber" });
 
-  // one board per PATCH: the fixture's request context drops the body of a
-  // second PATCH fired back-to-back on the same board (a helper quirk, not the
-  // server), so the rename is folded into the group write where it is needed
   const make = async (title, roomId) => {
     const board = await api.createBoard({ name: title, roomId });
     await page.waitForLoadState("networkidle");
     return { ...board, title };
   };
   const inGroup = await make(unique(`${word}diagram`), studio.id);
-  await api.call(`/api/boards/${inGroup.id}/meta`, { method: "PATCH", body: { title: inGroup.title, groupId: group.id } });
+  await api.setBoardStatus(inGroup.id, status.id);
   await api.addBoardTag(inGroup.id, tag.id);
 
   const plain = await make(unique(`${word}minutes`), studio.id);
@@ -33,7 +30,7 @@ async function seed(api, page, word) {
   // stamps land in the same millisecond when the suite is warm, which leaves
   // the order to the title; the viewed room's board keeps the better rank
   await api.call(`/api/boards/${plain.id}/meta`, { method: "PATCH", body: { title: plain.title } });
-  return { studio, archive, group, tag, inGroup, plain, far };
+  return { studio, archive, status, tag, inGroup, plain, far };
 }
 
 
@@ -67,10 +64,10 @@ test.describe("cross-room search", () => {
       if (title === seeded.far.title) expect(roomName).toBe(seeded.archive.name);
     }
 
-    // the matched word is marked, and the group and the inherited tag ride along
+    // the matched word is marked, and the board's status and tag ride along
     const grouped = hits(page).filter({ hasText: seeded.inGroup.title }).first();
     await expect(grouped.locator("mark.search-mark").first()).toHaveText(new RegExp(word, "i"));
-    await expect(grouped.locator(".search-hit-group")).toContainText(seeded.group.name);
+    await expect(grouped.locator(".search-hit-status")).toContainText(seeded.status.name);
     await expect(grouped.locator(".search-hit-tag")).toContainText(seeded.tag.name);
 
     await hits(page).filter({ hasText: seeded.plain.title }).first().click();
