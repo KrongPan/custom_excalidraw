@@ -180,11 +180,10 @@ function makeServer(state) {
       if (!status) return json(404, { error: "status missing" });
       if (typeof body.name === "string" && body.name.trim()) status.name = body.name.trim();
       if (typeof body.color === "string") status.color = body.color;
-      const order = state.statuses.map((entry) => entry.id);
-      const at = order.indexOf(status.id);
-      if (Number.isInteger(body.order)) {
-        order.splice(at, 1);
-        order.splice(Math.max(0, Math.min(order.length, body.order)), 0, status.id);
+      if (Array.isArray(body.order)) {
+        const known = state.statuses.map((entry) => entry.id);
+        const order = body.order.filter((id) => known.includes(id));
+        for (const id of known.filter((id) => !order.includes(id)).sort()) order.push(id);
         order.forEach((id, index) => { state.statuses.find((entry) => entry.id === id).order = index; });
       }
       json(200, { status: statusView(status) });
@@ -568,6 +567,38 @@ async function main() {
             delete window.__heldDrag;
             return true;
           },
+          // A real drop lands on whatever is under the pointer, not only on a
+          // column header: this aims at the empty space below the last card.
+          dropAt: (slug, fromSel, toSel, viewportRatio) => {
+            const from = document.querySelector(fromSel);
+            const to = document.querySelector(toSel);
+            if (!from || !to) return { ok: false, why: "column missing" };
+            const card = from.querySelector('.card[data-slug="' + slug + '"]');
+            if (!card) return { ok: false, why: "card missing" };
+            const box = to.getBoundingClientRect();
+            const x = box.left + box.width / 2;
+            const y = Math.round(window.innerHeight * viewportRatio);
+            const hit = document.elementFromPoint(x, y);
+            if (!hit) return { ok: false, why: "nothing at the drop point", x, y };
+            const section = hit.closest(".board-section");
+            const dt = new DataTransfer();
+            card.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
+            hit.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }));
+            const highlighted = Boolean(section && section.classList.contains("drop-target"));
+            hit.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+            card.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: dt }));
+            return {
+              ok: true,
+              x,
+              y,
+              viewport: window.innerHeight,
+              columnBottom: Math.round(box.bottom),
+              columnHeight: Math.round(box.height),
+              column: section ? section.dataset.frame : null,
+              hit: hit.className || hit.tagName,
+              highlighted,
+            };
+          },
           contrast: (selector, backdrop) => {
             const el = document.querySelector(selector);
             const box = backdrop ? document.querySelector(backdrop) : el.parentElement;
@@ -769,6 +800,32 @@ async function main() {
       "order: most recently updated first inside a column",
       JSON.stringify(order) === JSON.stringify([slugOf.delta, slugOf.beta, slugOf.gamma]),
       JSON.stringify(order),
+    );
+
+    // A short/empty column is the hard case: the drop point is 80% down the
+    // viewport, well below the last card, so only a column that is as tall as
+    // the viewport (or the scroll area) can catch it.
+    const doneBox = await cdp.evaluate(`(() => {
+      const box = document.querySelector('.board-section[data-frame="${S.done}"]').getBoundingClientRect();
+      return { top: Math.round(box.top), bottom: Math.round(box.bottom), height: Math.round(box.height), viewport: window.innerHeight };
+    })()`);
+    const bottomDrop = await cdp.evaluate(
+      `__t.dropAt("${slugOf.gamma}", '.board-section[data-frame="${S.doing}"]', '.board-section[data-frame="${S.done}"]', 0.8)`,
+    );
+    await sleep(200);
+    check(
+      "kanban: the empty Done column reaches the bottom of the viewport",
+      doneBox.bottom >= Math.round(doneBox.viewport * 0.8),
+      JSON.stringify(doneBox),
+    );
+    check(
+      "kanban: a drop at 80% viewport height lands in the empty column and writes its status",
+      Boolean(bottomDrop.ok) &&
+        bottomDrop.column === S.done &&
+        bottomDrop.highlighted === true &&
+        state.boards.find((board) => board.slug === slugOf.gamma).statusId === S.done &&
+        log().filter((entry) => entry.method === "PUT" && entry.path === `/api/boards/${slugOf.gamma}/status`).length === 1,
+      JSON.stringify(bottomDrop),
     );
     await cdp.quiet();
     await cdp.screenshot(path.join(OUT, "02-desktop-by-status.png"));
