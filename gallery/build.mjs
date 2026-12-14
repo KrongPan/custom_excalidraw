@@ -573,6 +573,9 @@ async function main() {
   const catalogue = catalogueForRoom(entries);
   const pageEntries = catalogue.room ? entries.filter((entry) => entry.roomId === catalogue.roomId) : entries;
   writeAtomic(join(SITE, "index.html"), renderPage(pageEntries, generatedAt, catalogue.context));
+  // the page is a template plus this module; a static catalogue has to carry
+  // both, because renderPage emits the absolute import "/gallery/boot.js"
+  copyFileSync(join(HERE, "boot.js"), join(SITE, "boot.js"));
   writeAtomic(
     join(SITE, "manifest.json"),
     `${JSON.stringify({ generatedAt, rooms: catalogue.room ? catalogue.rooms : [], boards: entries }, null, 2)}\n`,

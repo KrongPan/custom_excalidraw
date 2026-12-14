@@ -27,9 +27,9 @@ SELECT 'sts_' || substr("r"."id", 6, 8) || '_done', "r"."id", 'Done', 'teal', 2,
 FROM "Room" AS "r"
 WHERE NOT EXISTS (SELECT 1 FROM "Status" AS "s" WHERE "s"."id" = 'sts_' || substr("r"."id", 6, 8) || '_done');
 
--- hand-written: (a3) "Board"."statusId" arrives with this migration, but (a2) and the backfills run
--- before the table rebuild that installs it, so the column is added here first: nullable, and a
--- board that came from a group brings its old status id (status_xxxxxxxx) for (a2) to re-key.
+-- hand-written: (a3) "Board"."statusId" arrives with this migration but the table rebuild that
+-- installs its final shape runs after the backfill, so the column is added here first, nullable.
+-- The second migration (20261212140000_board_status_required) tightens it to NOT NULL.
 ALTER TABLE "Board" ADD COLUMN "statusId" TEXT;
 
 -- hand-written: (a1) a board whose room is missing from the database still needs a room to hold
@@ -44,33 +44,14 @@ UPDATE "Board"
 SET "roomId" = COALESCE("roomId", (SELECT "r"."id" FROM "Room" AS "r" WHERE "r"."everyone" = 1 ORDER BY "r"."createdAt", "r"."id" LIMIT 1))
 WHERE NOT EXISTS (SELECT 1 FROM "Room" AS "r" WHERE "r"."id" = "Board"."roomId");
 
-DELETE FROM "Board" WHERE "roomId" IS NULL;
-
 INSERT INTO "Status" ("id", "roomId", "name", "color", "order", "createdAt", "updatedAt")
 SELECT 'sts_' || substr("r"."id", 6, 8) || '_in_progress', "r"."id", 'InProgress', 'amber', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM "Room" AS "r"
 WHERE NOT EXISTS (SELECT 1 FROM "Status" AS "s" WHERE "s"."id" = 'sts_' || substr("r"."id", 6, 8) || '_in_progress');
 
--- hand-written: (a2) re-key the statuses of a room whose id is not shaped room_XXXXXXXX (the
--- default room used to be a bare hex id), so a board and its status share the same suffix.
-INSERT INTO "Status" ("id", "roomId", "name", "color", "order", "createdAt", "updatedAt")
-SELECT 'sts_' || substr("r"."id", 6, 8) || '_' || substr("s"."id", 18), "r"."id", "s"."name", "s"."color", "s"."order", "s"."createdAt", "s"."updatedAt"
-FROM "Room" AS "r" JOIN "Status" AS "s" ON "s"."roomId" = "r"."id"
-WHERE substr("r"."id", 1, 5) <> 'room_'
-  AND NOT EXISTS (SELECT 1 FROM "Status" AS "t" WHERE "t"."id" = 'sts_' || substr("r"."id", 6, 8) || '_' || substr("s"."id", 18));
-
-UPDATE "Board"
-SET "statusId" = 'sts_' || substr("Board"."roomId", 6, 8) || '_' || substr("Board"."statusId", 18)
-WHERE EXISTS (SELECT 1 FROM "Room" AS "r" WHERE "r"."id" = "Board"."roomId" AND substr("r"."id", 1, 5) <> 'room_');
-
-DELETE FROM "Status"
-WHERE EXISTS (SELECT 1 FROM "Room" AS "r" WHERE "r"."id" = "Status"."roomId" AND substr("r"."id", 1, 5) <> 'room_');
-
 -- hand-written: (b) carry each board's old default tag over to the matching status. A board with
 -- several defaults takes the most advanced one: Done beats InProgress beats ToDo. Every other
 -- board, including the ones that lived in a dropped group, starts at its room's InProgress.
--- a re-keyed status' old id is gone (it was deleted in (a2)), so the pointer is cleared here and
--- the tag pass below files the board by its old default, exactly like a board with no status
 UPDATE "Board"
 SET "statusId" = NULL
 WHERE "statusId" IS NOT NULL
@@ -123,7 +104,7 @@ CREATE TABLE "new_Board" (
     "type" TEXT NOT NULL DEFAULT 'excalidraw',
     "drawdbVersion" INTEGER NOT NULL DEFAULT 0,
     "deletedAt" DATETIME,
-    "statusId" TEXT NOT NULL,
+    "statusId" TEXT,
     CONSTRAINT "Board_statusId_fkey" FOREIGN KEY ("statusId") REFERENCES "Status" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
 INSERT INTO "new_Board" ("createdAt", "createdById", "createdByName", "deletedAt", "drawdbVersion", "id", "roomId", "statusId", "subtitle", "tags", "title", "type", "updatedAt", "updatedById", "updatedByName", "updatedBySoft") SELECT "createdAt", "createdById", "createdByName", "deletedAt", "drawdbVersion", "id", "roomId", "statusId", "subtitle", "tags", "title", "type", "updatedAt", "updatedById", "updatedByName", "updatedBySoft" FROM "Board";
@@ -136,6 +117,30 @@ PRAGMA defer_foreign_keys=OFF;
 
 -- CreateIndex
 CREATE INDEX "Status_roomId_order_idx" ON "Status"("roomId", "order");
+
+-- hand-written: (c) the three default tags became statuses, so they and their board links go.
+-- Any tag somebody created themselves stays, with its links, and keeps working in the Tag view.
+DELETE FROM "BoardTag"
+WHERE EXISTS (
+    SELECT 1 FROM "Tag" AS "t" JOIN "Room" AS "r" ON "r"."id" = "t"."roomId"
+    WHERE "t"."id" = "BoardTag"."tagId"
+      AND "t"."id" IN (
+          'tag_' || substr("r"."id", 6, 8) || '_todo',
+          'tag_' || substr("r"."id", 6, 8) || '_in_progress',
+          'tag_' || substr("r"."id", 6, 8) || '_done'
+      )
+);
+
+DELETE FROM "Tag"
+WHERE EXISTS (
+    SELECT 1 FROM "Room" AS "r"
+    WHERE "r"."id" = "Tag"."roomId"
+      AND "Tag"."id" IN (
+          'tag_' || substr("r"."id", 6, 8) || '_todo',
+          'tag_' || substr("r"."id", 6, 8) || '_in_progress',
+          'tag_' || substr("r"."id", 6, 8) || '_done'
+      )
+);
 
 -- hand-written: (d) groups are gone. Boards that were in a group keep their room and simply have
 -- no group; group-to-tag inheritance goes with them.

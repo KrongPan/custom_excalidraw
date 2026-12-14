@@ -25,7 +25,7 @@ PRAGMA foreign_keys=OFF;
 
 CREATE TABLE "new_Board" (
     "id" TEXT NOT NULL PRIMARY KEY,
-    "roomId" TEXT NOT NULL,
+    "roomId" TEXT,
     "title" TEXT,
     "subtitle" TEXT,
     "tags" JSONB,
