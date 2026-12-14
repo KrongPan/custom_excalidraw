@@ -252,6 +252,64 @@ test.describe("status view", () => {
     await expect(lastRow.locator('[data-status-act="del"]')).toBeDisabled();
   });
 
+  test("the status manager keeps its labels and rows inside the dialog", async ({ alicePage: page, api }) => {
+    const seeded = await roomWith(api, "Manager fit", { boards: 3 });
+    await api.createStatus(seeded.room.id, { name: unique("Waiting client"), color: "rose" });
+
+    for (const viewport of [
+      { width: 1440, height: 900 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await openCatalog(page, { room: seeded.room.id });
+      await page.locator("#status-manage").click();
+      await expect(page.locator("#status-modal")).toBeVisible();
+      await page.waitForTimeout(120);
+
+      const layout = await page.evaluate(() => {
+        const out = [];
+        const modal = document.querySelector("#status-modal .modal-card").getBoundingClientRect();
+        const list = document.querySelector("#status-list");
+        const listBox = list.getBoundingClientRect();
+        if (modal.left < -1 || modal.right > window.innerWidth + 1) out.push(`dialog at ${modal.left}..${modal.right}`);
+        const hint = document.getElementById("status-modal-sub");
+        if (getComputedStyle(hint).textAlign !== "left") out.push("hint is not left aligned");
+        if (hint.scrollWidth > hint.clientWidth + 1) out.push("hint overflows");
+        for (const row of document.querySelectorAll(".status-row-item")) {
+          const rowBox = row.getBoundingClientRect();
+          if (rowBox.right > listBox.right + 1 || rowBox.left < listBox.left - 1) out.push(`row outside list: ${row.textContent.trim()}`);
+          for (const button of row.querySelectorAll("button")) {
+            if (button.scrollWidth > button.clientWidth + 1) out.push(`button clipped: ${button.textContent.trim() || button.getAttribute("aria-label")}`);
+          }
+        }
+        return out;
+      });
+      expect(layout, `manager overflow at ${viewport.width}px`).toEqual([]);
+
+      // the inline editor uses the same word buttons; they must not clip either
+      await page.locator('.status-row-item [data-status-act="edit"]').first().click();
+      const editLayout = await page.evaluate(() => {
+        const out = [];
+        const list = document.getElementById("status-list").getBoundingClientRect();
+        const row = document.querySelector(".status-row-item [data-status-act=save]")?.closest(".status-row-item");
+        if (!row) return ["editor did not open"];
+        const rowBox = row.getBoundingClientRect();
+        if (rowBox.right > list.right + 1 || rowBox.left < list.left - 1) out.push("editor row outside list");
+        for (const button of row.querySelectorAll("button")) {
+          if (button.scrollWidth > button.clientWidth + 1) out.push(`editor button clipped: ${button.textContent.trim()}`);
+        }
+        const save = row.querySelector("[data-status-act=save]")?.getBoundingClientRect();
+        const cancel = row.querySelector("[data-status-act=cancel]")?.getBoundingClientRect();
+        if (save && cancel && Math.abs(save.top - cancel.top) > 1) out.push("save and cancel sit on different rows");
+        return out;
+      });
+      expect(editLayout, `manager editor overflow at ${viewport.width}px`).toEqual([]);
+      await page.keyboard.press("Escape");
+      await expect(page.locator("#status-modal")).toBeHidden();
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+  });
+
   test("Escape closes the status manager and its delete dialog", async ({ alicePage: page, api }) => {
     const seeded = await roomWith(api, "Escape", { boards: 2 });
     await openCatalog(page, { room: seeded.room.id });
@@ -281,6 +339,41 @@ test.describe("status view", () => {
 });
 
 test.describe("the room rail", () => {
+  test("keeps one width across views and snaps back from the phone drawer", async ({ alicePage: page, api }) => {
+    const seeded = await roomWith(api, "Rail width", { boards: 6 });
+    await api.createTag(seeded.room.id, { name: unique("rail tag") });
+    await openCatalog(page, { room: seeded.room.id });
+
+    const rail = page.locator("#sidebar");
+    const width = () => rail.evaluate((node) => Math.round(node.getBoundingClientRect().width));
+    const watchWidthTransitions = () =>
+      rail.evaluate((node) => {
+        window.__railWidthTransitions = [];
+        node.addEventListener("transitionrun", (event) => {
+          if (event.propertyName === "width") window.__railWidthTransitions.push(getComputedStyle(node).width);
+        });
+      });
+    const widthTransitions = () => page.evaluate(() => window.__railWidthTransitions || []);
+
+    expect(await width()).toBe(240);
+    await watchWidthTransitions();
+    await page.locator('[data-groupby="tag"]').click();
+    await expect(page.locator('[data-groupby="tag"]')).toHaveAttribute("aria-checked", "true");
+    await page.waitForTimeout(260);
+    expect(await width()).toBe(240);
+    expect(await widthTransitions()).toEqual([]);
+
+    // crossing the drawer breakpoint and coming back must not make the rail
+    // animate through the drawer width: a capture in that window showed 257px
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(80);
+    expect(await width()).toBe(264);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(80);
+    expect(await width()).toBe(240);
+    expect(await widthTransitions()).toEqual([]);
+  });
+
   test("stays at the top while the catalogue scrolls, expanded and collapsed", async ({ alicePage: page, api }) => {
     const seeded = await roomWith(api, "Rail", { boards: 24 });
     await openCatalog(page, { room: seeded.room.id });

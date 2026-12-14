@@ -1012,12 +1012,15 @@ try {
   .main { flex: 1; min-width: 0; display: flex; flex-direction: column; --gutter: 22px; }
   .side {
     flex: none; width: 240px; padding: 14px 12px 18px;
-    transition: width .18s ease, padding .18s ease;
     position: sticky; top: 0; align-self: flex-start;
     height: 100vh; height: 100dvh; max-height: 100dvh;
     overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
     background: var(--surface); border-right: 1px solid var(--line);
   }
+  /* only a reader folding the rail animates its width; a viewport that crosses
+     the drawer breakpoint snaps, so a screenshot or a resize cannot catch the
+     rail between 240px and the drawer's 264px */
+  html[data-side-anim="1"] .side { transition: width .18s ease, padding .18s ease; }
   .side-brand {
     display: flex; align-items: center; gap: 8px;
     margin: 0 0 14px; padding: 2px 8px 0;
@@ -2061,6 +2064,32 @@ try {
   .tag-row button.tag-row-btn:disabled { opacity: .35; cursor: default; }
   .tag-row button.tag-row-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .tag-row button.tag-row-del:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-bg-hover); }
+  /* the status manager labels its edit/save/cancel controls in words, so those
+     buttons take their text width instead of the tag manager's 26px icon box */
+  .tag-row button.tag-row-edit,
+  .tag-row button.tag-row-save,
+  .tag-row button.tag-row-cancel {
+    width: auto; min-width: 26px; padding: 0 7px; white-space: nowrap;
+  }
+  .status-list { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 14px; max-height: 42vh; overflow: auto; }
+  /* this hint explains the room's status model; it reads as a paragraph, not as
+     a right-aligned footnote, and wraps inside the dialog on a phone */
+  #status-modal .modal-hint {
+    margin: 4px 0 12px !important; text-align: left; overflow-wrap: anywhere;
+  }
+  @media (max-width: 520px) {
+    .status-row-item { flex-wrap: wrap; row-gap: 5px; }
+    .status-row-item .tag-row-title { flex: 1 1 calc(100% - 26px); }
+    .status-row-item .tag-row-count { margin-right: auto; }
+    .status-row-item button.tag-row-btn { height: 28px; }
+    /* the inline editor gets two tidy rows: name, then colour + save + cancel */
+    .status-row-item:has(.tag-row-name) {
+      display: grid; grid-template-columns: minmax(0, 1fr) auto auto;
+      align-items: center; gap: 6px;
+    }
+    .status-row-item:has(.tag-row-name) .tag-row-name { grid-column: 1 / -1; width: 100%; }
+    .status-row-item:has(.tag-row-name) .tag-row-color { width: 100%; min-width: 0; }
+  }
   .tag-row .tag-row-save[data-dirty="1"] { color: var(--accent-text); border-color: var(--accent); }
   .tag-create {
     display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px;

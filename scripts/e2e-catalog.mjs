@@ -1099,7 +1099,7 @@ async function main() {
     };
   });
 
-  await runCheck("the tag view adds the status columns above the tag frames", async () => {
+  await runCheck("the tag view shows one frame per tag and no status copies", async () => {
     const tagButton = '#groupby [data-groupby="tag"]';
     if (!(await cdp.evaluate(`Boolean(document.querySelector(${JSON.stringify(tagButton)}))`))) {
       throw new Error("#groupby has no tag button");
@@ -1115,10 +1115,8 @@ async function main() {
       const sections = [...document.querySelectorAll(".board-section")];
       const status = sections.filter((section) => section.dataset.sectionKind === "status");
       const tags = sections.filter((section) => section.dataset.sectionKind === "tag");
-      const slots = sections.filter((section) => section.dataset.statusSlot === "1");
       return {
         statusNames: status.map((section) => section.dataset.name),
-        slots: slots.map((section) => section.dataset.name),
         tagNames: tags.map((section) => section.dataset.name),
         draggable: [...document.querySelectorAll(".card")].filter((card) => card.draggable).length,
         statusBarHidden: document.getElementById("statusbar")?.hidden,
@@ -1134,13 +1132,13 @@ async function main() {
     );
     return {
       ok:
-        JSON.stringify(state.slots) === JSON.stringify(["ToDo", "InProgress", "Done"]) &&
+        state.statusNames.length === 0 &&
         state.tagNames.length > 0 &&
         state.draggable === 0 &&
         state.statusBarHidden === true &&
         state.tagBarHidden === false &&
         state.statusManageHidden === true,
-      detail: `status columns ${JSON.stringify(state.slots)}, tag frames ${JSON.stringify(state.tagNames)}, draggable cards=${state.draggable}, status bar hidden=${state.statusBarHidden}, tag bar hidden=${state.tagBarHidden}, status manage hidden=${state.statusManageHidden}`,
+      detail: `status frames ${JSON.stringify(state.statusNames)}, tag frames ${JSON.stringify(state.tagNames)}, draggable cards=${state.draggable}, status bar hidden=${state.statusBarHidden}, tag bar hidden=${state.tagBarHidden}, status manage hidden=${state.statusManageHidden}`,
     };
   });
 

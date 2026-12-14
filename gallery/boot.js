@@ -627,9 +627,16 @@ export function boot(CATALOGUE) {
     sideCollapse.title = collapsed ? "ขยายแถบห้อง" : "ย่อแถบห้อง";
     sideCollapse.setAttribute("aria-label", sideCollapse.title);
   }
+  let sideAnimTimer = 0;
   function setSidebarCollapsed(collapsed, remember) {
-    if (collapsed) document.documentElement.setAttribute("data-side", "collapsed");
-    else document.documentElement.removeAttribute("data-side");
+    // width/padding animate only for this reader's own fold, never because a
+    // viewport resize crossed the drawer breakpoint (see html[data-side-anim])
+    const root = document.documentElement;
+    root.dataset.sideAnim = "1";
+    clearTimeout(sideAnimTimer);
+    sideAnimTimer = window.setTimeout(() => delete root.dataset.sideAnim, 220);
+    if (collapsed) root.setAttribute("data-side", "collapsed");
+    else root.removeAttribute("data-side");
     syncSideCollapse();
     if (!remember) return;
     try { window.localStorage.setItem(SIDEBAR_KEY, collapsed ? "collapsed" : "expanded"); } catch (error) { /* private mode */ }
@@ -2843,8 +2850,6 @@ export function boot(CATALOGUE) {
   }
 
   let layoutGen = 0;
-  /* Tag view: the status column sets the frame loop draws before the tag ones */
-  let statusSlots = null;
   function layout() {
     layoutGen += 1;
     if (cardMenuState) {
@@ -2944,43 +2949,6 @@ export function boot(CATALOGUE) {
         boards: buckets.get("tag:" + tag.id) || [],
       }));
       sections.push({ key: "__notag__", tag: null, label: "ไม่มี tag", color: "slate", boards: noTagBoards });
-      // สถานะ stands first, as its own column set: the room's statuses in their
-      // order, with the boards that carry no tag in the status each one sits in,
-      // and a status nobody is in left open so it still says its place.
-      statusSlots = null;
-      if (!kanban && groupBy === "tag") {
-        const byStatus = new Map();
-        for (const slug of slugs) {
-          const own = statusOf(slug) || "";
-          if (!byStatus.has(own)) byStatus.set(own, []);
-          byStatus.get(own).push(slug);
-        }
-        const slotSections = statusColumns().map((column) => ({
-          key: "status:" + column.id,
-          column,
-          boards: byStatus.get(column.id) || [],
-        }));
-        const columnIds = new Set(statusColumns().map((column) => column.id));
-        const stray = [];
-        for (const [own, list] of byStatus) if (!columnIds.has(own)) stray.push(...list);
-        if (stray.length) {
-          const first = slotSections[0];
-          if (first) first.boards = first.boards.concat(stray);
-        }
-        statusSlots = slotSections;
-      }
-      for (const item of statusSlots || []) {
-        const section = statusSectionNode(item.column, item.boards);
-        section.dataset.statusSlot = "1";
-        if (!kanban) {
-          const gridBox = section.querySelector(".grid");
-          for (const slug of newestFirst(item.boards)) {
-            const card = cardCopy(slug, item.key);
-            if (card) gridBox.appendChild(card);
-          }
-        }
-        frag.appendChild(section);
-      }
       for (const item of sections) {
         const section = document.createElement("section");
         section.className = "board-section";

@@ -837,7 +837,7 @@ async function main() {
     await cdp.waitFor(`!document.getElementById("tagbar").hidden`, { label: "tag bar shown" });
     await cdp.click(`#tag-chips .tag-filter-chip[data-tag="${T.core}"]`);
     // the Tag view redraws the room, so one board may still show under each of
-    // its tags (and under its status at the top): count boards, not cards
+    // its tags: count boards, not cards
     await cdp.waitFor(`__t.visibleSlugs().length === 1`, { label: "tag filter applied" });
     const filtered = await cdp.evaluate(`__t.visibleSlugs()`);
     check("filter: a tag narrows the room to the boards that carry it", JSON.stringify(filtered) === JSON.stringify([slugOf.alpha]), JSON.stringify(filtered));
@@ -910,12 +910,12 @@ async function main() {
       JSON.stringify(tagFrames.map((frame) => frame.count)) === JSON.stringify(["1", "2", "0", "1", "1"]),
       JSON.stringify(tagFrames.map((frame) => frame.count)),
     );
-    // in Tag mode the status frames stay on top, so the same board is drawn more
-    // than once: it must still sit in exactly one tag frame, the one for its tag
+    // Tag mode draws tag frames only: a board with one tag sits in exactly one
+    // frame, and no status copy is drawn above it
     const alphaCopies = await cdp.evaluate(`[...document.querySelectorAll('.card[data-slug="${slugOf.alpha}"]')].filter((c) => !c.hidden).map((c) => c.closest(".board-section").dataset.frame)`);
     check(
-      "ดูตาม Tag: a board sits in its own tag's frame, and the status frames stay above",
-      JSON.stringify(alphaCopies) === JSON.stringify([S.todo, "tag:" + T.core]),
+      "ดูตาม Tag: a board sits in its own tag's frame and nowhere else",
+      JSON.stringify(alphaCopies) === JSON.stringify(["tag:" + T.core]),
       JSON.stringify(alphaCopies),
     );
     check(
