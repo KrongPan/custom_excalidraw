@@ -2,7 +2,7 @@
  * db.mjs — the one module that talks to the database.
  *
  * Boards used to keep their metadata in JSON sidecars under DATA_DIR:
- * `.rooms.json`, `.groups.json`, each board's `meta.json`, each board's
+ * `.rooms.json`, each board's `meta.json`, each board's
  * `history/index.json`. Those files are imported once, never written again, so
  * a rollback to the previous image still finds them intact. Every metadata read
  * and write in server.mjs goes through this module; server.mjs never imports
@@ -26,10 +26,11 @@ import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const IMPORT_MARKER = "legacy-json-v1";
+// v2: folders that the v1 import first saw as empty are re-scanned so the
+// boards their scenes produced later reach the catalogue too
+const IMPORT_MARKER = "legacy-json-v2";
 const DEFAULT_ROOM_NAME = "ทั่วไป";
 const ROOM_ID_RE = /^room_[0-9a-f]{8}$/;
-const GROUP_ID_RE = /^grp_[0-9a-f]{8}$/;
 
 const txStore = new AsyncLocalStorage();
 
@@ -62,8 +63,10 @@ function open() {
 async function ensureSchema() {
   try {
     await prisma.$queryRawUnsafe('SELECT 1 FROM "Board" LIMIT 1');
-    // a database written before tags existed has Board but no Tag
+    // a database written before tags existed has Board but no Tag; one written
+    // before statuses has Tag but no Status
     await prisma.$queryRawUnsafe('SELECT 1 FROM "Tag" LIMIT 1');
+    await prisma.$queryRawUnsafe('SELECT 1 FROM "Status" LIMIT 1');
     return;
   } catch {
     /* fresh or older database: fall through to the migration runner */
@@ -234,19 +237,19 @@ const boardRow = (meta) => ({
   type: meta?.type === "drawdb" ? "drawdb" : meta?.type === "excalidraw" ? "excalidraw" : undefined,
 });
 
-/** meta.json's shape, rebuilt from the row and its one category link. */
+/** meta.json's shape, rebuilt from the row. The board's tags live in their own table. */
 export async function getBoardMeta(id) {
   const db = client();
-  const [board, link] = await Promise.all([
-    db.board.findUnique({ where: { id } }),
-    db.boardCategory.findFirst({ where: { boardId: id }, orderBy: { createdAt: "asc" } }),
-  ]);
+  const board = await db.board.findUnique({ where: { id } });
   if (!board) return {};
   const meta = {};
   if (board.title) meta.title = board.title;
   if (board.subtitle) meta.subtitle = board.subtitle;
   if (Array.isArray(board.tags) && board.tags.length) meta.tags = board.tags;
   if (board.roomId) meta.roomId = board.roomId;
+  // the room and the status are what every board has, not annotations a clear
+  // can drop: the meta always names them
+  meta.statusId = board.statusId;
   if (board.createdById || board.createdByName) {
     meta.createdBy = { id: board.createdById || null, name: board.createdByName || null };
   }
@@ -257,7 +260,6 @@ export async function getBoardMeta(id) {
       ...(board.updatedBySoft ? { soft: true } : {}),
     };
   }
-  if (link) meta.groupId = link.categoryId;
   // the column is non-null with an excalidraw default, so every legacy row reads
   // back as an Excalidraw board without a data migration
   meta.type = board.type === "drawdb" ? "drawdb" : "excalidraw";
@@ -270,42 +272,69 @@ export async function getDrawdbVersion(id) {
   return board?.drawdbVersion ?? 0;
 }
 
+/**
+ * The open room every board without one is filed in. A database with no room at
+ * all (a store used before the boot created one) gets the open default room on
+ * the spot: a board always belongs somewhere.
+ */
+async function defaultRoomId(db = txStore.getStore() || client()) {
+  const open = await db.room.findFirst({ where: { everyone: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true } });
+  if (open) return open.id;
+  const first = await db.room.findFirst({ orderBy: [{ createdAt: "asc" }, { id: "asc" }], select: { id: true } });
+  if (first) return first.id;
+  const now = new Date();
+  const room = { id: `room_${randomBytes(4).toString("hex")}`, name: DEFAULT_ROOM_NAME, color: "violet", everyone: true, createdAt: now, updatedAt: now };
+  await db.room.create({ data: roomRow(room) });
+  return room.id;
+}
+
 export async function setDrawdbVersion(id, version) {
   if (!Number.isInteger(version) || version < 0) throw new Error(`invalid drawDB version: ${version}`);
   await client().board.update({ where: { id }, data: { drawdbVersion: version } });
 }
 
-/**
- * Write the metadata sidecar's contents. The category link is kept in the join
- * table; an id whose category does not exist is dropped rather than refusing
- * the save (the file sidecar behaved the same: a dangling group simply read as
- * "no category").
- */
+/** Write the metadata sidecar's contents (board status and tags are separate calls). */
 export async function putBoardMeta(id, meta) {
-  return transaction(async () => {
-    const db = client();
+  return transaction(async (tx) => {
+    const db = tx || client();
     const row = boardRow(meta);
+    const before = await db.board.findUnique({ where: { id }, select: { roomId: true, statusId: true } });
+    // a board always has a status in its own room, so the status is part of the
+    // same write: a brand-new board starts at its room's default, and a board
+    // that moved into another room takes the new room's default, because the old
+    // room's steps mean nothing there (see defaultStatusFor)
+    let statusId = before?.statusId || null;
+    const room = text(row.roomId, 200) || "";
+    const moved = Boolean(before) && before.roomId !== room;
+    if (room && (!before || moved || !statusId)) {
+      statusId = await defaultStatusOrSeed(room, db);
+    }
+    // a board always belongs in a room. A write that names none leaves an
+    // existing board where it is; a board that is new to the database joins the
+    // open default room, exactly where the legacy import files such a board
+    let roomId = room;
+    if (!roomId) roomId = (before && before.roomId) || (await defaultRoomId(db)) || "";
+    // whichever room the board ended up in has to give it a status
+    if (!statusId && roomId) statusId = await defaultStatusOrSeed(roomId, db);
+    // a board moved into another room carries nothing the old room defined: its
+    // status became the new room's default above, and its tags stay behind
+    const tags = moved ? undefined : row.tags;
     await db.board.upsert({
       where: { id },
-      create: { id, ...row, createdAt: new Date(), updatedAt: new Date() },
-      update: { ...row, updatedAt: new Date() },
+      create: { id, ...row, roomId, tags, createdAt: new Date(), updatedAt: new Date(), statusId },
+      update: { ...row, roomId, tags, updatedAt: new Date(), statusId },
     });
-    const groupId = text(meta?.groupId, 200);
-    await db.boardCategory.deleteMany({ where: { boardId: id } });
-    if (groupId && GROUP_ID_RE.test(groupId)) {
-      const category = await db.category.findUnique({ where: { id: groupId } });
-      if (category) await db.boardCategory.create({ data: { boardId: id, categoryId: groupId } });
-    }
-    const saved = await db.board.findUnique({ where: { id }, select: { roomId: true } });
-    await pruneBoardTags(id, saved?.roomId);
+    await pruneBoardTags(id, before?.roomId);
   });
 }
 
-/** Blank a board's sidecar but keep the row (and its history annotations). */
+/**
+ * Blank a board's sidecar but keep the row (and its history annotations). The
+ * room and the status are what the board is, not annotations, so they stay.
+ */
 export async function clearBoardMeta(id) {
   return transaction(async () => {
     const db = client();
-    await db.boardCategory.deleteMany({ where: { boardId: id } });
     await db.boardTag.deleteMany({ where: { boardId: id } });
     await db.board.updateMany({
       where: { id },
@@ -313,7 +342,6 @@ export async function clearBoardMeta(id) {
         title: null,
         subtitle: null,
         tags: null,
-        roomId: null,
         createdById: null,
         createdByName: null,
         updatedById: null,
@@ -324,13 +352,14 @@ export async function clearBoardMeta(id) {
   });
 }
 
-/** Remove a board's metadata row and every link that names it. */
+/** Remove a board's metadata row and every link that names it; answers its status id. */
 export async function deleteBoardMeta(id) {
   return transaction(async () => {
     const db = client();
-    await db.boardCategory.deleteMany({ where: { boardId: id } });
+    const before = await db.board.findUnique({ where: { id }, select: { statusId: true } });
     await db.historyNote.deleteMany({ where: { boardId: id } });
     await db.board.deleteMany({ where: { id } });
+    return before ? before.statusId : null;
   });
 }
 
@@ -338,67 +367,299 @@ export async function listBoardIdsFromDb() {
   return (await client().board.findMany({ select: { id: true } })).map((row) => row.id);
 }
 
-/* -------------------------------------------------------------- categories */
+/* -------------------------------------------------------------- statuses */
 
-const categoryView = (row) => ({
-  id: row.id,
-  name: row.name,
-  color: row.color,
-  roomId: row.roomId,
-  createdAt: row.createdAt.toISOString(),
-  updatedAt: row.updatedAt.toISOString(),
-  ...(readActor(row.createdBy) ? { createdBy: readActor(row.createdBy) } : {}),
-  ...(readActor(row.updatedBy) ? { updatedBy: readActor(row.updatedBy) } : {}),
-});
+/**
+ * The statuses every new room starts with, in order. Their ids derive from the
+ * room id, exactly like the ones the room_status migration seeds, so a room
+ * created before or after the migration reads the same.
+ */
+export const STARTER_STATUSES = [
+  { key: "todo", name: "ToDo", color: "slate" },
+  { key: "in_progress", name: "InProgress", color: "amber" },
+  { key: "done", name: "Done", color: "teal" },
+];
 
-export async function getGroupStore() {
-  const rows = await client().category.findMany({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
-  return { version: 1, groups: rows.map(categoryView) };
+const roomSuffix = (roomId) => String(roomId || "").slice(5, 13);
+
+export const starterStatusId = (roomId, key) => `sts_${roomSuffix(roomId)}_${key}`;
+
+/**
+ * The room's default status: the seeded InProgress. A room whose InProgress was
+ * deleted (or renamed, or never seeded) falls back to its first status by
+ * order. This is the one place that decides where a board lands when nothing
+ * says otherwise: a new board, an imported one, a board moved into the room,
+ * and the boards of a status somebody deletes.
+ */
+export const DEFAULT_STATUS_NAME = "InProgress";
+export const DEFAULT_STATUS_KEY = "in_progress";
+
+export async function defaultStatusFor(roomId, db = txStore.getStore() || client()) {
+  const room = text(roomId, 200);
+  if (!room) return null;
+  // a status is a workflow step of a room that exists; an orphaned board (its
+  // room row is gone, which only a hand-edited database can produce) has no
+  // step to be in
+  if (!(await db.room.findUnique({ where: { id: room }, select: { id: true } }))) return null;
+  const byKey = await db.status.findFirst({
+    where: { roomId: room, id: starterStatusId(room, DEFAULT_STATUS_KEY) },
+    select: { id: true },
+  });
+  if (byKey) return byKey.id;
+  const byName = await db.status.findFirst({
+    where: { roomId: room, name: DEFAULT_STATUS_NAME },
+    orderBy: [{ order: "asc" }, { id: "asc" }],
+    select: { id: true },
+  });
+  if (byName) return byName.id;
+  const first = await db.status.findFirst({
+    where: { roomId: room },
+    orderBy: [{ order: "asc" }, { id: "asc" }],
+    select: { id: true },
+  });
+  return first ? first.id : null;
 }
 
-/** Replace the category set atomically: upsert what is listed, drop the rest. */
-export async function putGroupStore(groups) {
-  return transaction(async () => {
-    const db = client();
-    const ids = groups.map((group) => group.id);
-    const removed = ids.length
-      ? await db.category.findMany({ where: { id: { notIn: ids } }, select: { id: true } })
-      : await db.category.findMany({ select: { id: true } });
-    if (removed.length) {
-      const gone = removed.map((row) => row.id);
-      await db.boardCategory.deleteMany({ where: { categoryId: { in: gone } } });
-      await db.category.deleteMany({ where: { id: { in: gone } } });
-    }
-    for (const group of groups) {
-      const row = {
-        roomId: text(group.roomId, 200) || "",
-        name: text(group.name, 40) || "",
-        color: text(group.color, 20) || "violet",
-        createdBy: jsonText(group.createdBy),
-        updatedBy: jsonText(group.updatedBy),
-      };
-      const createdAt = iso(group.createdAt) || new Date();
-      const updatedAt = iso(group.updatedAt) || createdAt;
-      await db.category.upsert({
-        where: { id: group.id },
-        create: { id: group.id, ...row, createdAt, updatedAt },
-        // a write that did not touch this category must not move its timestamp
-        update: { ...row, updatedAt },
-      });
-      await pruneGroupTags(group.id, row.roomId);
-    }
+/** The room's default status, seeded on the spot if the room somehow has none. */
+export async function defaultStatusOrSeed(roomId, db = txStore.getStore() || client()) {
+  const room = text(roomId, 200);
+  if (!room) return null;
+  const found = await defaultStatusFor(room, db);
+  if (found) return found;
+  for (let order = 0; order < STARTER_STATUSES.length; order += 1) {
+    const spec = STARTER_STATUSES[order];
+    await db.status.upsert({
+      where: { id: starterStatusId(room, spec.key) },
+      create: { id: starterStatusId(room, spec.key), roomId: room, name: spec.name, color: spec.color, order },
+      update: {},
+    });
+  }
+  return defaultStatusFor(room, db);
+}
+
+/**
+ * A refusal the API turns into a status code: `code` 409 when the request is
+ * well-formed but impossible (the last status of a room), else 400.
+ */
+export class StoreError extends Error {
+  // `reason` is the machine-readable half: the UI keys its copy off it, and a
+  // bare 409 would make every refusal look like "belongs to another room"
+  reason = "";
+  constructor(message, code = 400, reason = "") {
+    super(message);
+    this.code = code;
+    this.reason = reason;
+  }
+}
+
+export const statusView = (row) => ({
+  id: row.id,
+  roomId: row.roomId,
+  name: row.name,
+  color: row.color,
+  order: row.order,
+});
+
+function statusName(value) {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (!name) throw new Error("status name is required");
+  if (name.length > 40) throw new Error("status name is at most 40 characters");
+  return name;
+}
+
+function statusColor(value) {
+  const color = text(value, 20) || "slate";
+  if (!/^[a-z]{2,20}$/.test(color)) throw new Error(`invalid status colour: ${color}`);
+  return color;
+}
+
+/** Give a room the three starter statuses; a room that already has any status keeps them. */
+export async function seedStarterStatuses(roomId) {
+  // inside a transaction the queried client would queue behind the open one and
+  // time out, so every query here goes through the transaction's own client
+  const db = txStore.getStore() || client();
+  const room = text(roomId, 200);
+  if (!room) throw new Error("roomId is required");
+  if (!(await db.room.findUnique({ where: { id: room }, select: { id: true } }))) return 0;
+  const have = await db.status.count({ where: { roomId: room } });
+  if (have > 0) return have;
+  for (let order = 0; order < STARTER_STATUSES.length; order += 1) {
+    const spec = STARTER_STATUSES[order];
+    await db.status.upsert({
+      where: { id: starterStatusId(room, spec.key) },
+      create: { id: starterStatusId(room, spec.key), roomId: room, name: spec.name, color: spec.color, order },
+      update: {},
+    });
+  }
+  return STARTER_STATUSES.length;
+}
+
+export async function listStatuses(roomId) {
+  const rows = await client().status.findMany({
+    where: { roomId: text(roomId, 200) || "" },
+    orderBy: [{ order: "asc" }, { id: "asc" }],
+  });
+  return rows.map(statusView);
+}
+
+export async function getStatus(roomId, id) {
+  const status = text(id, 200);
+  if (!status) return null;
+  const row = await client().status.findUnique({ where: { id: status } });
+  return row && row.roomId === text(roomId, 200) ? statusView(row) : null;
+}
+
+function newStatusId(roomId, taken) {
+  for (let tries = 0; tries < 20; tries += 1) {
+    const id = starterStatusId(roomId, `x${randomBytes(5).toString("hex")}`);
+    if (!taken.has(id)) return id;
+  }
+  throw new Error("could not allocate a status id");
+}
+
+/** Append a status to the end of the room's list. */
+export async function createStatus(roomId, input = {}) {
+  const room = text(roomId, 200) || "";
+  if (!room) throw new Error("roomId is required");
+  const name = statusName(input.name);
+  const color = statusColor(input.color);
+  return transaction(async (tx) => {
+    const db = tx || client();
+    if (!(await db.room.findUnique({ where: { id: room }, select: { id: true } }))) throw new Error(`unknown room ${room}`);
+    const rows = await db.status.findMany({ where: { roomId: room }, select: { id: true, order: true } });
+    const taken = new Set(rows.map((row) => row.id));
+    const order = rows.reduce((max, row) => Math.max(max, row.order + 1), 0);
+    const id = newStatusId(room, taken);
+    const row = await db.status.create({ data: { id, roomId: room, name, color, order } });
+    return statusView(row);
   });
 }
 
-/* --------------------------------------------------------------------- tags */
+/**
+ * Rename, recolour or move a status. An explicit `order` list reorders the
+ * room's statuses by position; statuses the list omits keep their relative
+ * order after the ones it names.
+ */
+export async function updateStatus(roomId, id, patch = {}) {
+  const room = text(roomId, 200) || "";
+  const status = text(id, 200);
+  if (!room || !status) throw new Error("roomId and statusId are required");
+  const name = Object.hasOwn(patch, "name") ? statusName(patch.name) : null;
+  const color = Object.hasOwn(patch, "color") ? statusColor(patch.color) : null;
+  let order = null;
+  if (Object.hasOwn(patch, "order")) {
+    order = Array.isArray(patch.order) ? patch.order.map((value) => text(value, 200)).filter(Boolean) : null;
+    if (!order || !order.includes(status)) throw new Error("order must list this status");
+  }
+  return transaction(async (tx) => {
+    const db = tx || client();
+    const row = await db.status.findUnique({ where: { id: status } });
+    if (!row || row.roomId !== room) throw new Error(`unknown status ${status}`);
+    if (order) {
+      const siblings = await db.status.findMany({ where: { roomId: room }, select: { id: true } });
+      const known = siblings.map((entry) => entry.id);
+      const ordered = order.filter((entry) => known.includes(entry));
+      for (const entry of known.filter((entry) => !ordered.includes(entry)).sort()) ordered.push(entry);
+      for (let index = 0; index < ordered.length; index += 1) {
+        await db.status.update({ where: { id: ordered[index] }, data: { order: index } });
+      }
+    }
+    if (name === null && color === null) return statusView(await db.status.findUnique({ where: { id: status } }));
+    const data = { updatedAt: new Date() };
+    if (name !== null) data.name = name;
+    if (color !== null) data.color = color;
+    return statusView(await db.status.update({ where: { id: status }, data }));
+  });
+}
 
-/* The three tags every room starts with. They are ordinary rows: rename,
- * recolour, reorder or delete them like any later tag. */
-const DEFAULT_TAGS = [
-  { key: "todo", name: "ToDo", color: "slate", kanban: true },
-  { key: "in_progress", name: "InProgress", color: "amber", kanban: true },
-  { key: "done", name: "Done", color: "teal", kanban: true },
-];
+/**
+ * Remove a status after moving its boards onto `moveTo` (default: the room's
+ * default status) in the same transaction, so no board is ever statusless and a
+ * failure puts everything back. The room's last status cannot be deleted: its
+ * boards would have nowhere to go (StoreError 409).
+ */
+export async function deleteStatus(roomId, id, moveTo = null) {
+  const room = text(roomId, 200) || "";
+  const status = text(id, 200);
+  if (!room || !status) throw new Error("roomId and statusId are required");
+  return transaction(async (tx) => {
+    const db = tx || client();
+    const row = await db.status.findUnique({ where: { id: status } });
+    if (!row || row.roomId !== room) throw new Error(`unknown status ${status}`);
+    const others = await db.status.findMany({ where: { roomId: room, id: { not: status } }, select: { id: true } });
+    if (!others.length) throw new StoreError("a room keeps at least one status", 409, "last-status");
+    const target = moveTo ? text(moveTo, 200) : await defaultStatusFor(room, db);
+    if (!target || !others.some((entry) => entry.id === target)) {
+      throw new StoreError("the status to move the boards to must be another status in this room");
+    }
+    const moved = await db.board.updateMany({ where: { statusId: status }, data: { statusId: target } });
+    await db.status.delete({ where: { id: status } });
+    return { status: statusView(row), moved: moved.count, moveTo: target };
+  });
+}
+
+/** Set one board's status; the status must be in the board's room. A board always has one. */
+export async function setBoardStatus(boardId, statusId) {
+  const board = text(boardId, 200);
+  if (!board) throw new Error("boardId is required");
+  if (statusId === null || statusId === undefined || statusId === "") {
+    throw new StoreError("a board must keep a status");
+  }
+  const next = text(statusId, 200);
+  return transaction(async (tx) => {
+    const db = tx || client();
+    const row = await db.board.findFirst({ where: { id: board, deletedAt: null }, select: { id: true, roomId: true } });
+    if (!row) throw new Error(`unknown board ${board}`);
+    const status = await db.status.findUnique({ where: { id: next } });
+    if (!status) throw new Error(`unknown status ${next}`);
+    if (!row.roomId || status.roomId !== row.roomId) throw new Error(`status ${next} belongs to another room`);
+    const saved = await db.board.update({ where: { id: board }, data: { statusId: next }, select: { statusId: true } });
+    return saved.statusId;
+  });
+}
+
+/** The boards a status holds, for the delete confirmation. */
+export async function boardsOfStatus(roomId, id) {
+  const room = text(roomId, 200) || "";
+  const status = text(id, 200);
+  if (!room || !status) return [];
+  const rows = await client().board.findMany({
+    where: { statusId: status, deletedAt: null, roomId: room },
+    select: { id: true },
+    orderBy: { id: "asc" },
+  });
+  return rows.map((row) => row.id);
+}
+
+/** Board id -> status id for the boards that have one. */
+export async function statusesForBoards(boardIds = []) {
+  const ids = [...new Set(boardIds.map((id) => text(id, 200)).filter(Boolean))];
+  if (!ids.length) return {};
+  const rows = await client().board.findMany({ where: { id: { in: ids } }, select: { id: true, statusId: true } });
+  const result = {};
+  for (const row of rows) result[row.id] = row.statusId || null;
+  return result;
+}
+
+/** How many boards carry each status in a room (delete confirmation). */
+export async function countStatusUsage(roomId) {
+  const db = client();
+  const room = text(roomId, 200) || "";
+  const statuses = await db.status.findMany({ where: { roomId: room }, select: { id: true } });
+  const usage = {};
+  for (const status of statuses) usage[status.id] = 0;
+  if (statuses.length) {
+    const rows = await db.board.groupBy({
+      by: ["statusId"],
+      where: { statusId: { in: statuses.map((status) => status.id) }, deletedAt: null },
+      _count: { _all: true },
+    });
+    for (const row of rows) if (row.statusId in usage) usage[row.statusId] = row._count._all;
+  }
+  return usage;
+}
+
+/* --------------------------------------------------------------------- tags */
 
 const tagView = (row) => ({
   id: row.id,
@@ -413,13 +674,6 @@ const tagView = (row) => ({
 
 const TAG_ORDER = [{ order: "asc" }, { createdAt: "asc" }, { id: "asc" }];
 
-/** Deterministic ids let the migration and the import seed the same rows. */
-function defaultTagId(roomId, key) {
-  const match = /^room_([0-9a-f]{8})$/.exec(roomId);
-  const suffix = match ? match[1] : randomBytes(4).toString("hex");
-  return `tag_${suffix}_${key}`;
-}
-
 const newTagId = () => `tag_${randomBytes(4).toString("hex")}`;
 const tagName = (value) => {
   if (typeof value !== "string") return null;
@@ -432,26 +686,7 @@ const tagColor = (value) => {
   return color || null;
 };
 
-/**
- * Create any missing default tags for one room. Called when a room is created
- * (store write or legacy import); calling it twice keeps the rows it already
- * finds, so a rename or a deleted default is never resurrected.
- */
-async function seedDefaultTags(roomId) {
-  const room = text(roomId, 200);
-  if (!room) return;
-  const db = client();
-  for (let order = 0; order < DEFAULT_TAGS.length; order += 1) {
-    const spec = DEFAULT_TAGS[order];
-    const id = defaultTagId(room, spec.key);
-    if (await db.tag.findUnique({ where: { id }, select: { id: true } })) continue;
-    await db.tag.create({
-      data: { id, roomId: room, name: spec.name, color: spec.color, order, kanban: spec.kanban === true },
-    });
-  }
-}
-
-/** Drop tag links that no longer belong to the board/group's room. */
+/** Drop tag links whose tag no longer lives in the board's room. */
 async function prunedLinkWhere(db, roomId) {
   if (!roomId) return {};
   const valid = await db.tag.findMany({ where: { roomId }, select: { id: true } });
@@ -462,12 +697,6 @@ async function pruneBoardTags(boardId, roomId) {
   const db = client();
   const extra = await prunedLinkWhere(db, roomId);
   await db.boardTag.deleteMany({ where: { boardId, ...extra } });
-}
-
-async function pruneGroupTags(groupId, roomId) {
-  const db = client();
-  const extra = await prunedLinkWhere(db, roomId);
-  await db.groupTag.deleteMany({ where: { groupId, ...extra } });
 }
 
 const byTagOrder = (a, b) =>
@@ -568,8 +797,8 @@ export async function updateTag(roomId, id, patch = {}) {
 }
 
 /**
- * Remove a tag. Its board and group links go with it (ON DELETE CASCADE);
- * counting them first lets the caller tell whether anything was in use.
+ * Remove a tag. Its board links go with it (ON DELETE CASCADE); counting them
+ * first lets the caller tell whether anything was in use.
  */
 export async function deleteTag(roomId, id) {
   const room = text(roomId, 200);
@@ -579,16 +808,13 @@ export async function deleteTag(roomId, id) {
     const db = client();
     const row = await db.tag.findFirst({ where: { id: tagId, roomId: room } });
     if (!row) throw new Error(`unknown tag ${tagId}`);
-    const [boardLinks, groupLinks] = await Promise.all([
-      db.boardTag.count({ where: { tagId } }),
-      db.groupTag.count({ where: { tagId } }),
-    ]);
+    const boardLinks = await db.boardTag.count({ where: { tagId } });
     await db.tag.delete({ where: { id: tagId } });
     const remaining = await db.tag.findMany({ where: { roomId: room }, orderBy: TAG_ORDER });
     for (let at = 0; at < remaining.length; at += 1) {
       await db.tag.update({ where: { id: remaining[at].id }, data: { order: at } });
     }
-    return { tag: tagView(row), removedBoardLinks: boardLinks, removedGroupLinks: groupLinks };
+    return { tag: tagView(row), removedBoardLinks: boardLinks };
   });
 }
 
@@ -632,62 +858,9 @@ export async function removeBoardTag(boardId, tagId) {
   });
 }
 
-/** Put one of the room's tags on a group; a tag may only join its own room. */
-export async function addGroupTag(groupId, tagId) {
-  const group = text(groupId, 200);
-  const tag = text(tagId, 200);
-  if (!group || !tag) throw new Error("groupId and tagId are required");
-  return transaction(async () => {
-    const db = client();
-    const category = await db.category.findUnique({ where: { id: group }, select: { id: true, roomId: true } });
-    if (!category) throw new Error(`unknown group ${group}`);
-    const found = await db.tag.findUnique({ where: { id: tag } });
-    if (!found) throw new Error(`unknown tag ${tag}`);
-    if (!category.roomId || found.roomId !== category.roomId) throw new Error(`tag ${tag} belongs to another room`);
-    await db.groupTag.upsert({
-      where: { groupId_tagId: { groupId: group, tagId: tag } },
-      create: { groupId: group, tagId: tag },
-      update: {},
-    });
-    return tagView(found);
-  });
-}
-
-/** Remove one tag from a group; removing a missing link is a no-op. */
-export async function removeGroupTag(groupId, tagId) {
-  const group = text(groupId, 200);
-  const tag = text(tagId, 200);
-  if (!group || !tag) throw new Error("groupId and tagId are required");
-  return transaction(async () => {
-    const db = client();
-    if (!(await db.category.findUnique({ where: { id: group }, select: { id: true } }))) {
-      throw new Error(`unknown group ${group}`);
-    }
-    return (await db.groupTag.deleteMany({ where: { groupId: group, tagId: tag } })).count > 0;
-  });
-}
-
 /**
- * The tags a batch of groups carries themselves, as a map id -> tag list.
- * Each entry is marked `source: "group"` so a board's inherited chip and a
- * group header's own chip share one shape.
+ * How many boards in a room carry each tag (delete confirmation).
  */
-export async function groupTagsForGroups(groupIds = []) {
-  const ids = [...new Set(groupIds.map((id) => text(id, 200)).filter(Boolean))];
-  if (!ids.length) return {};
-  const db = client();
-  const links = await db.groupTag.findMany({ where: { groupId: { in: ids } }, include: { tag: true } });
-  const result = {};
-  for (const groupId of ids) result[groupId] = [];
-  for (const link of links) {
-    if (!result[link.groupId]) continue;
-    result[link.groupId].push({ ...tagView(link.tag), source: "group", sourceId: link.groupId });
-  }
-  for (const groupId of ids) result[groupId].sort(byTagOrder);
-  return result;
-}
-
-/** How many boards and groups in a room carry each tag (delete confirmation). */
 export async function countTagUsage(roomId) {
   const room = text(roomId, 200);
   if (!room) return {};
@@ -695,21 +868,16 @@ export async function countTagUsage(roomId) {
   const tags = await db.tag.findMany({ where: { roomId: room }, select: { id: true } });
   if (!tags.length) return {};
   const ids = tags.map((row) => row.id);
-  const [boardLinks, groupLinks] = await Promise.all([
-    db.boardTag.findMany({ where: { tagId: { in: ids } }, select: { tagId: true } }),
-    db.groupTag.findMany({ where: { tagId: { in: ids } }, select: { tagId: true } }),
-  ]);
+  const boardLinks = await db.boardTag.findMany({ where: { tagId: { in: ids } }, select: { tagId: true } });
   const usage = {};
-  for (const id of ids) usage[id] = { boards: 0, groups: 0 };
+  for (const id of ids) usage[id] = { boards: 0 };
   for (const link of boardLinks) usage[link.tagId].boards += 1;
-  for (const link of groupLinks) usage[link.tagId].groups += 1;
   return usage;
 }
 
 /**
- * Effective tags for a batch of boards: own tags first, then tags inherited
- * from the board's group(s), each entry carrying `source` and `sourceId`.
- * A tag already owned by the board is not repeated as inherited.
+ * Tags for a batch of boards, each entry carrying `source: "board"`. Tags are
+ * only ever set on a board directly; nothing is inherited any more.
  */
 export async function effectiveTagsForBoards(boardIds = []) {
   const ids = [...new Set(boardIds.map((id) => text(id, 200)).filter(Boolean))];
@@ -717,25 +885,6 @@ export async function effectiveTagsForBoards(boardIds = []) {
   const db = client();
   const boards = await db.board.findMany({ where: { id: { in: ids } }, select: { id: true, roomId: true } });
   const ownLinks = await db.boardTag.findMany({ where: { boardId: { in: ids } }, include: { tag: true } });
-  const groupLinks = await db.boardCategory.findMany({
-    where: { boardId: { in: ids } },
-    select: { boardId: true, categoryId: true },
-  });
-  const groupIds = [...new Set(groupLinks.map((link) => link.categoryId))];
-  const groupTags = groupIds.length
-    ? await db.groupTag.findMany({ where: { groupId: { in: groupIds } }, include: { tag: true } })
-    : [];
-  const groupTagsByGroup = new Map();
-  for (const link of groupTags) {
-    if (!groupTagsByGroup.has(link.groupId)) groupTagsByGroup.set(link.groupId, []);
-    groupTagsByGroup.get(link.groupId).push(link.tag);
-  }
-  const groupsByBoard = new Map();
-  for (const link of groupLinks) {
-    if (!groupsByBoard.has(link.boardId)) groupsByBoard.set(link.boardId, []);
-    groupsByBoard.get(link.boardId).push(link.categoryId);
-  }
-
   const result = {};
   for (const board of boards) {
     const roomId = board.roomId;
@@ -745,18 +894,12 @@ export async function effectiveTagsForBoards(boardIds = []) {
       if (!roomId || link.tag.roomId !== roomId) continue;
       tags.set(link.tag.id, { ...tagView(link.tag), source: "board", sourceId: board.id });
     }
-    for (const groupId of groupsByBoard.get(board.id) || []) {
-      for (const tag of groupTagsByGroup.get(groupId) || []) {
-        if (!roomId || tag.roomId !== roomId || tags.has(tag.id)) continue;
-        tags.set(tag.id, { ...tagView(tag), source: "group", sourceId: groupId });
-      }
-    }
     result[board.id] = [...tags.values()].sort(byTagOrder);
   }
   return result;
 }
 
-/** The board's own tags plus the tags inherited from its group(s). */
+/** One board's tags. */
 export async function getEffectiveTags(boardId) {
   const id = text(boardId, 200);
   if (!id) return [];
@@ -764,11 +907,7 @@ export async function getEffectiveTags(boardId) {
   return all[id] || [];
 }
 
-/**
- * Swap one of a board's own tags for another tag in one transaction. An
- * inherited tag is deliberately not swappable: changing the board would lie
- * about the group, so the caller is told to edit the group instead.
- */
+/** Swap one of a board's tags for another tag in one transaction. */
 export async function swapBoardTag(boardId, fromTagId, toTagId) {
   const board = text(boardId, 200);
   const from = text(fromTagId, 200);
@@ -779,11 +918,7 @@ export async function swapBoardTag(boardId, fromTagId, toTagId) {
     const db = client();
     await requireBoardTagRoom(db, board, to);
     const own = await db.boardTag.findUnique({ where: { boardId_tagId: { boardId: board, tagId: from } } });
-    if (!own) {
-      const inherited = (await getEffectiveTags(board)).find((tag) => tag.id === from && tag.source === "group");
-      if (inherited) throw new Error(`cannot swap inherited tag ${from}: it belongs to group ${inherited.sourceId}`);
-      throw new Error(`tag ${from} is not on the board`);
-    }
+    if (!own) throw new Error(`tag ${from} is not on the board`);
     await db.boardTag.delete({ where: { boardId_tagId: { boardId: board, tagId: from } } });
     await db.boardTag.upsert({
       where: { boardId_tagId: { boardId: board, tagId: to } },
@@ -832,23 +967,27 @@ export async function putRoomStore(rooms) {
   return transaction(async () => {
     const db = client();
     const ids = rooms.map((room) => room.id);
-    // which ids already exist decides who gets starter tags: a room that is
-    // merely being renamed must not get a deliberately deleted tag back
+    // which ids already exist decides who gets the starter statuses: a room that
+    // is merely being renamed must not get a deliberately deleted status back
     const existing = new Set(
       ids.length
         ? (await db.room.findMany({ where: { id: { in: ids } }, select: { id: true } })).map((room) => room.id)
         : [],
     );
-    if (ids.length) {
-      await db.roomMember.deleteMany({ where: { roomId: { notIn: ids } } });
-      await db.room.deleteMany({ where: { id: { notIn: ids } } });
-      await db.tag.deleteMany({ where: { roomId: { notIn: ids } } });
-    } else {
-      await db.roomMember.deleteMany({});
-      await db.room.deleteMany({});
-      await db.tag.deleteMany({});
-    }
-    for (const id of ids) if (!existing.has(id)) await seedDefaultTags(id);
+    // a status is a room's workflow step, so it lives and dies with its room.
+    // The boards die with it too, and they go first: a board points at its
+    // status, so the status cannot be deleted while the board is still there
+    const goneRooms = ids.length ? { roomId: { notIn: ids } } : {};
+    await db.roomMember.deleteMany({ where: goneRooms });
+    await db.boardTag.deleteMany({
+      where: ids.length
+        ? { OR: [{ board: { roomId: { notIn: ids } } }, { tag: { roomId: { notIn: ids } } }] }
+        : {},
+    });
+    await db.board.deleteMany({ where: goneRooms });
+    await db.tag.deleteMany({ where: goneRooms });
+    await db.status.deleteMany({ where: goneRooms });
+    await db.room.deleteMany(ids.length ? { where: { id: { notIn: ids } } } : {});
     if (!ids.length) return;
     await db.roomMember.deleteMany({ where: { roomId: { in: ids } } });
     for (const room of rooms) {
@@ -866,6 +1005,10 @@ export async function putRoomStore(rooms) {
         create: { id: room.id, ...row, createdAt, updatedAt },
         update: { ...row, updatedAt },
       });
+      // a brand-new room gets its starter statuses; one that already existed
+      // keeps exactly the statuses it has, including none. Seeding after the
+      // room row exists, because a status row points at its room.
+      if (!existing.has(room.id)) await seedStarterStatuses(room.id);
       const members = Array.isArray(room.members) ? room.members : [];
       // one row per user: the API never returns a duplicate, so a caller that
       // sends one twice still gets one row (createMany's skipDuplicates is not
@@ -976,104 +1119,11 @@ const roomRow = (room) => ({
   updatedBy: jsonText(room.updatedBy),
 });
 
-const categoryRow = (group) => ({
-  id: group.id,
-  roomId: text(group.roomId, 200) || "",
-  name: typeof group.name === "string" ? group.name : "",
-  color: typeof group.color === "string" ? group.color : "violet",
-  createdAt: iso(group.createdAt) || new Date(),
-  updatedAt: iso(group.updatedAt) || new Date(),
-  createdBy: jsonText(group.createdBy),
-  updatedBy: jsonText(group.updatedBy),
-});
-
-const sameName = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
-
 /**
- * File each global category in the room whose boards use it, copying it into
- * every other such room. This is the logic the old boot migration ran; doing it
- * inside the import transaction means the database is already in the shape the
- * sidebar branch produces before the first request.
- */
-async function scopeCategories() {
-  const db = client();
-  const rooms = await db.room.findMany({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
-  if (!rooms.length) return;
-  const roomIds = new Set(rooms.map((room) => room.id));
-  const groups = await db.category.findMany({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
-  if (!groups.length) return;
-  const pending = groups.filter((group) => !roomIds.has(group.roomId));
-  if (!pending.length) return;
-
-  const defaultRoom = rooms.find((room) => room.everyone) || rooms[0];
-  const order = new Map(rooms.map((room, at) => [room.id, at]));
-  const byOrder = (a, b) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9);
-  const boards = await db.board.findMany();
-  const links = await db.boardCategory.findMany();
-  const linkOf = new Map(links.map((link) => [link.boardId, link.categoryId]));
-  const pendingIds = new Set(pending.map((group) => group.id));
-
-  const used = new Map();
-  for (const board of boards) {
-    const categoryId = linkOf.get(board.id);
-    if (!categoryId || !pendingIds.has(categoryId)) continue;
-    const room = roomIds.has(board.roomId) ? rooms.find((entry) => entry.id === board.roomId) : defaultRoom;
-    if (!room) continue;
-    const list = used.get(categoryId) || [];
-    list.push({ id: board.id, roomId: room.id });
-    used.set(categoryId, list);
-  }
-
-  const now = new Date();
-  const all = groups.map((group) => ({ ...group }));
-  const copies = [];
-  const moves = [];
-  for (const group of pending) {
-    const linksFor = used.get(group.id) || [];
-    const inUse = [...new Set(linksFor.map((link) => link.roomId))].sort(byOrder);
-    const homeId = inUse.includes(defaultRoom.id) ? defaultRoom.id : inUse[0] || defaultRoom.id;
-    for (const roomId of inUse) {
-      if (roomId === homeId) continue;
-      let target = all.find((entry) => entry.roomId === roomId && sameName(entry.name, group.name));
-      if (!target) {
-        let id;
-        do {
-          id = `grp_${Math.random().toString(16).slice(2, 10).padEnd(8, "0").slice(0, 8)}`;
-        } while (all.some((entry) => entry.id === id));
-        target = {
-          ...group,
-          id: GROUP_ID_RE.test(id) ? id : `grp_${Date.now().toString(16).slice(-8)}`,
-          roomId,
-          createdAt: now,
-          updatedAt: now,
-        };
-        all.push(target);
-        copies.push(target);
-      }
-      for (const link of linksFor.filter((entry) => entry.roomId === roomId)) {
-        moves.push({ boardId: link.id, from: group.id, to: target.id });
-      }
-    }
-    group.roomId = homeId;
-  }
-
-  for (const copy of copies) {
-    await db.category.create({ data: categoryRow(copy) });
-  }
-  for (const group of pending) {
-    await db.category.update({ where: { id: group.id }, data: { roomId: group.roomId, updatedAt: new Date() } });
-  }
-  for (const move of moves) {
-    await db.boardCategory.deleteMany({ where: { boardId: move.boardId, categoryId: move.from } });
-    await db.boardCategory.create({ data: { boardId: move.boardId, categoryId: move.to } });
-  }
-}
-
-/**
- * Import the legacy JSON layout once. Everything — rooms, members, categories,
- * board metadata, category links, history annotations, then the old room and
- * category migration logic — happens in one transaction, and the marker row is
- * written in it. A second start finds the marker and touches nothing.
+ * Import the legacy JSON layout once. Everything — rooms, members, board
+ * metadata, history annotations — happens in one transaction, and the marker
+ * row is written in it. A second start finds the marker and touches nothing.
+ * The old `.groups.json` file is ignored: groups no longer exist.
  * The JSON files themselves are only read.
  *
  * Returns true when this call imported, false when it was already done.
@@ -1084,12 +1134,16 @@ export async function importLegacy(dataDir) {
   return transaction(async () => {
     const db = client();
     if (await db.importMarker.findUnique({ where: { id: IMPORT_MARKER } })) return false;
+    /** Board inserts held back until every board has a room and a status. */
+    const deferred = [];
 
     const roomFile = await readJson(join(dataDir, ".rooms.json"));
     const roomList = Array.isArray(roomFile?.rooms) ? roomFile.rooms.filter((room) => ROOM_ID_RE.test(String(room?.id || ""))) : [];
-    const groupFile = await readJson(join(dataDir, ".groups.json"));
-    const groupList = Array.isArray(groupFile?.groups) ? groupFile.groups.filter((group) => GROUP_ID_RE.test(String(group?.id || ""))) : [];
-    const boardIds = await scanBoardIds(dataDir);
+    // a board may already be here: the sidecars and the scenes of the legacy
+    // layout appear as files, and the server's first boot can import before the
+    // folder holds one
+    const known = new Set((await db.board.findMany({ select: { id: true } })).map((row) => row.id));
+    const boardIds = (await scanBoardIds(dataDir)).filter((id) => !known.has(id));
 
     for (const room of roomList) {
       await db.room.create({ data: roomRow(room) });
@@ -1108,31 +1162,26 @@ export async function importLegacy(dataDir) {
       }
     }
 
-    const liveGroups = new Set(groupList.map((group) => group.id));
-    for (const group of groupList) await db.category.create({ data: categoryRow(group) });
-
     for (const id of boardIds) {
       const folder = join(dataDir, id);
       const meta =
         (await readJson(join(folder, "meta.json"))) ||
         (await readJson(join(dataDir, `${id}.meta.json`))) ||
         {};
-      const legacyIds = Array.isArray(meta.groupIds) ? meta.groupIds.filter((value) => liveGroups.has(value)) : [];
-      const single = liveGroups.has(meta.groupId) ? meta.groupId : null;
-      const groupId = legacyIds[0] || single;
       const diagram = await readJson(join(folder, "drawdb.json"));
       const isDrawdb = existsSync(join(folder, "drawdb.json"));
-      await db.board.create({
-        data: {
-          id,
-          ...boardRow({ ...meta, groupId: undefined }),
-          type: isDrawdb ? "drawdb" : "excalidraw",
-          drawdbVersion: isDrawdb && Number.isInteger(diagram?.version) && diagram.version > 0 ? diagram.version : 0,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        },
-      });
-      if (groupId) await db.boardCategory.create({ data: { boardId: id, categoryId: groupId } });
+      const board = {
+        id,
+        ...boardRow(meta),
+        type: isDrawdb ? "drawdb" : "excalidraw",
+        drawdbVersion: isDrawdb && Number.isInteger(diagram?.version) && diagram.version > 0 ? diagram.version : 0,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      // a board always carries a status, but the room it belongs in may only be
+      // created or settled further down this transaction, so the insert waits
+      // until every room has its statuses
+      deferred.push(board);
       const index = await readJson(join(folder, "history", "index.json"));
       const files = index?.files && typeof index.files === "object" ? index.files : {};
       for (const [name, entry] of Object.entries(files)) {
@@ -1154,7 +1203,7 @@ export async function importLegacy(dataDir) {
     const rooms = await db.room.findMany({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
     if (!rooms.length && !roomFile) {
       // No rooms file at all: the old boot migration created the open default
-      // room and filed every board and category in it. Do the same here.
+      // room and filed every board in it. Do the same here.
       const now = new Date();
       const room = {
         id: `room_${Math.random().toString(16).slice(2, 10).padEnd(8, "0").slice(0, 8)}`,
@@ -1166,14 +1215,27 @@ export async function importLegacy(dataDir) {
       };
       await db.room.create({ data: roomRow(room) });
       await db.board.updateMany({ data: { roomId: room.id } });
-      await db.category.updateMany({ data: { roomId: room.id } });
+      for (const board of deferred) if (!board.roomId) board.roomId = room.id;
     } else if (rooms.length) {
       const home = rooms.find((room) => room.everyone) || rooms[0];
       await db.board.updateMany({ where: { OR: [{ roomId: null }, { roomId: "" }] }, data: { roomId: home.id } });
+      for (const board of deferred) if (!board.roomId) board.roomId = home.id;
     }
-    await scopeCategories();
-    // existing boards get no tags on import; the rooms still get their starters
-    for (const room of await db.room.findMany({ select: { id: true } })) await seedDefaultTags(room.id);
+    // every room gets the starter statuses so the catalogue has something to
+    // group by, and every imported board starts at its room's default
+    for (const room of await db.room.findMany({ select: { id: true } })) await seedStarterStatuses(room.id);
+    for (const room of await db.room.findMany({ select: { id: true } })) {
+      const statusId = await defaultStatusFor(room.id, db);
+      if (statusId) await db.board.updateMany({ where: { roomId: room.id }, data: { statusId } });
+    }
+    // a board is written once its room has a status to give it; a board whose
+    // room row is missing (a hand-edited data folder) has no workflow step to be
+    // in, so it is left unimported rather than half-filed
+    for (const board of deferred) {
+      const statusId = await defaultStatusFor(board.roomId, db);
+      if (!statusId) continue;
+      await db.board.create({ data: { ...board, statusId } });
+    }
     await db.importMarker.create({ data: { id: IMPORT_MARKER } });
     return true;
   });

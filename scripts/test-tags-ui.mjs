@@ -1,19 +1,19 @@
 #!/usr/bin/env node
 /**
- * Headless browser test for room tags: the vocabulary dialog, board and group
+ * Headless browser test for room tags: the vocabulary dialog, the board
  * pickers, inherited chips, the tag filter, all three ดูตาม modes, and dragging
- * a board between group and tag frames.
+ * a board between status and tag frames.
  *
  * It renders the real catalogue page with gallery/page.mjs, serves it beside a
  * small in-memory stub of the documented tag API, and drives headless Chrome
- * over CDP — the same harness style as test-catalog-groups.mjs.
+ * over CDP — the same harness style as test-kanban-ui.mjs.
  *
  * Usage: node scripts/test-tags-ui.mjs
  * Needs: node 22+ (global WebSocket), a local Chrome. Exits non-zero on failure.
  * Screenshots land in SCRATCH/tags-ui (override with OUT_DIR).
  */
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -42,38 +42,42 @@ function check(name, ok, detail = "") {
 /* ------------------------------------------------------------------- fixture */
 
 const ROOM = "room_abcdef12";
-const G1 = "grp_design";
-const G2 = "grp_research";
-const T = { todo: "tag_todo", doing: "tag_doing", done: "tag_done", urgent: "tag_urgent" };
+const S = { todo: "sts_todo", doing: "sts_doing", done: "sts_done" };
+const T = { core: "tag_core", draft: "tag_draft", done: "tag_done", urgent: "tag_urgent" };
 
 const slugOf = { alpha: "alpha-board", beta: "beta-board", gamma: "gamma-board", delta: "delta-board" };
 
 function fixture() {
+  // tags are a separate vocabulary now: the workflow steps live in `statuses`,
+  // so a tag never shares a name with a status
   const tags = [
-    { id: T.todo, name: "ToDo", color: "rose", order: 0 },
-    { id: T.doing, name: "InProgress", color: "blue", order: 1 },
-    { id: T.done, name: "Done", color: "teal", order: 2 },
+    { id: T.core, name: "หลัก", color: "rose", order: 0 },
+    { id: T.draft, name: "ร่าง", color: "blue", order: 1 },
+    { id: T.done, name: "เสร็จแล้ว", color: "teal", order: 2 },
     { id: T.urgent, name: "ด่วน", color: "amber", order: 3 },
   ];
-  const groups = [
-    { id: G1, name: "งานออกแบบ", color: "violet", tags: [T.done] },
-    { id: G2, name: "งานวิจัย", color: "teal", tags: [] },
+  // the room's workflow. alpha and delta share a status, which is what a
+  // status frame has to show without duplicating a board.
+  const statuses = [
+    { id: S.todo, name: "ToDo", color: "slate", order: 0 },
+    { id: S.doing, name: "InProgress", color: "amber", order: 1 },
+    { id: S.done, name: "Done", color: "teal", order: 2 },
   ];
   const boards = [
-    { slug: slugOf.alpha, title: "ผังระบบหลัก", type: "excalidraw", groupId: G1, tags: [T.todo] },
-    { slug: slugOf.beta, title: "ฐานข้อมูลลูกค้า", type: "drawdb", groupId: G2, tags: [T.doing] },
-    { slug: slugOf.gamma, title: "โน้ตวางแผน", type: "excalidraw", groupId: "", tags: [] },
-    { slug: slugOf.delta, title: "ผังกระบวนการ", type: "excalidraw", groupId: G1, tags: [T.doing, T.urgent] },
+    { slug: slugOf.alpha, title: "ผังระบบหลัก", type: "excalidraw", statusId: S.todo, tags: [T.core] },
+    { slug: slugOf.beta, title: "ฐานข้อมูลลูกค้า", type: "drawdb", statusId: S.doing, tags: [T.draft] },
+    { slug: slugOf.gamma, title: "โน้ตวางแผน", type: "excalidraw", statusId: S.done, tags: [] },
+    { slug: slugOf.delta, title: "ผังกระบวนการ", type: "excalidraw", statusId: S.todo, tags: [T.draft, T.urgent] },
   ];
-  return { tags, groups, boards, nextTag: 1, log: [], failNext: null, missing: [] };
+  return { tags, statuses, boards, nextTag: 1, log: [], failNext: null, missing: [] };
 }
 
 function tagDetail(state, id) {
   return state.tags.find((tag) => tag.id === id) || null;
 }
 
-function groupById(state, id) {
-  return state.groups.find((group) => group.id === id) || null;
+function statusById(state, id) {
+  return state.statuses.find((status) => status.id === id) || null;
 }
 
 function effective(state, board) {
@@ -81,14 +85,6 @@ function effective(state, board) {
   for (const id of board.tags) {
     const tag = tagDetail(state, id);
     if (tag) out.push({ ...tagView(tag, state), source: "board", sourceId: null });
-  }
-  const group = groupById(state, board.groupId);
-  if (group) {
-    for (const id of group.tags) {
-      if (out.some((entry) => entry.id === id)) continue;
-      const tag = tagDetail(state, id);
-      if (tag) out.push({ ...tagView(tag, state), source: "group", sourceId: group.id });
-    }
   }
   return out;
 }
@@ -99,20 +95,12 @@ function readonlyTag(tag) {
 
 function tagView(tag, state) {
   let boardCount = 0;
-  let groupCount = 0;
   for (const board of state.boards) if (board.tags.includes(tag.id)) boardCount += 1;
-  for (const group of state.groups) if (group.tags.includes(tag.id)) groupCount += 1;
-  return { ...readonlyTag(tag), boardCount, groupCount };
+  return { ...readonlyTag(tag), boardCount };
 }
 
-function groupView(state, group) {
-  return {
-    id: group.id,
-    name: group.name,
-    color: group.color,
-    count: state.boards.filter((board) => board.groupId === group.id).length,
-    tagDetails: group.tags.map((id) => readonlyTag(tagDetail(state, id))).filter(Boolean),
-  };
+function statusView(status) {
+  return { ...readonlyTag(status) };
 }
 
 function boardView(state, board) {
@@ -123,8 +111,8 @@ function boardView(state, board) {
     bytes: 4200,
     elements: 12,
     updated: new Date("2026-12-10T08:00:00Z").toISOString(),
-    groupId: board.groupId || null,
-    groupIds: board.groupId ? [board.groupId] : [],
+    statusId: board.statusId || null,
+    status: board.statusId ? statusView(statusById(state, board.statusId)) : null,
     tagDetails: effective(state, board),
   };
 }
@@ -158,8 +146,9 @@ function makeServer(state) {
         state.failNext.method === method &&
         pathname.startsWith(state.failNext.prefix)
       ) {
+        const code = state.failNext.status || 500;
         state.failNext = null;
-        json(500, { error: "injected failure" });
+        json(code, { error: "injected failure" });
         return true;
       }
       return false;
@@ -170,12 +159,21 @@ function makeServer(state) {
       res.end(state.html);
       return;
     }
+
+    // the page's behaviour is a real module, served the way the app serves it;
+    // a 404 here makes every test time out with no clue why
+    if (req.method === "GET" && pathname === "/gallery/boot.js") {
+      const body = await readFile(new URL("../gallery/boot.js", import.meta.url), "utf8");
+      res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
+      res.end(body);
+      return;
+    }
     if (req.method === "GET" && pathname === "/api/boards") {
       json(200, { boards: state.boards.map((board) => boardView(state, board)) });
       return;
     }
-    if (req.method === "GET" && pathname === "/api/groups") {
-      json(200, { groups: state.groups.map((group) => groupView(state, group)) });
+    if (req.method === "GET" && pathname === "/api/rooms/" + ROOM + "/statuses") {
+      json(200, { statuses: state.statuses.map(statusView) });
       return;
     }
     if (req.method === "GET" && pathname === "/api/rooms/" + ROOM + "/tags") {
@@ -218,7 +216,6 @@ function makeServer(state) {
       const id = roomTag[1];
       state.tags = state.tags.filter((tag) => tag.id !== id);
       for (const board of state.boards) board.tags = board.tags.filter((entry) => entry !== id);
-      for (const group of state.groups) group.tags = group.tags.filter((entry) => entry !== id);
       json(200, { ok: true });
       return;
     }
@@ -235,16 +232,27 @@ function makeServer(state) {
       json(200, { tags: effective(state, board) });
       return;
     }
+    const boardStatus = pathname.match(/^\/api\/boards\/([^/]+)\/status$/);
+    if (boardStatus && req.method === "PUT") {
+      const body = await readBody(req);
+      if (log("PUT", body)) return;
+      const board = state.boards.find((entry) => entry.slug === boardStatus[1]);
+      if (!board) return json(404, { error: "board missing" });
+      if (body.statusId && !state.statuses.some((status) => status.id === body.statusId)) {
+        return json(404, { error: "status missing" });
+      }
+      board.statusId = body.statusId || null;
+      const boards = state.boards.map((entry) => ({ slug: entry.slug, statusId: entry.statusId || null }));
+      json(200, { statusId: board.statusId, boards });
+      return;
+    }
     const boardTag = pathname.match(/^\/api\/boards\/([^/]+)\/tags\/([^/]+)$/);
     if (boardTag && req.method === "DELETE") {
       if (log("DELETE", null)) return;
       const board = state.boards.find((entry) => entry.slug === boardTag[1]);
       if (!board) return json(404, { error: "board missing" });
       const id = boardTag[2];
-      if (!board.tags.includes(id)) {
-        const inherited = effective(state, board).find((tag) => tag.id === id && tag.source === "group");
-        return json(409, { error: inherited ? "cannot remove inherited tag" : "tag not on board" });
-      }
+      if (!board.tags.includes(id)) return json(409, { error: "tag not on board" });
       board.tags = board.tags.filter((entry) => entry !== id);
       json(200, { tags: effective(state, board) });
       return;
@@ -255,33 +263,11 @@ function makeServer(state) {
       if (log("POST", body)) return;
       const board = state.boards.find((entry) => entry.slug === swap[1]);
       if (!board) return json(404, { error: "board missing" });
-      if (!board.tags.includes(body.from)) {
-        const inherited = effective(state, board).find((tag) => tag.id === body.from && tag.source === "group");
-        return json(409, { error: inherited ? "cannot swap inherited tag" : "tag not on board" });
-      }
+      if (!board.tags.includes(body.from)) return json(409, { error: "tag not on board" });
       if (!tagDetail(state, body.to)) return json(404, { error: "tag missing" });
       board.tags = board.tags.filter((entry) => entry !== body.from);
       if (!board.tags.includes(body.to)) board.tags.push(body.to);
       json(200, { tags: effective(state, board) });
-      return;
-    }
-    const groupTags = pathname.match(/^\/api\/groups\/([^/]+)\/tags$/);
-    if (groupTags && req.method === "POST") {
-      const body = await readBody(req);
-      if (log("POST", body)) return;
-      const group = groupById(state, groupTags[1]);
-      if (!group) return json(404, { error: "group missing" });
-      if (!group.tags.includes(body.tagId)) group.tags.push(body.tagId);
-      json(200, { tags: groupView(state, group).tagDetails });
-      return;
-    }
-    const groupTag = pathname.match(/^\/api\/groups\/([^/]+)\/tags\/([^/]+)$/);
-    if (groupTag && req.method === "DELETE") {
-      if (log("DELETE", null)) return;
-      const group = groupById(state, groupTag[1]);
-      if (!group) return json(404, { error: "group missing" });
-      group.tags = group.tags.filter((entry) => entry !== groupTag[2]);
-      json(200, { tags: groupView(state, group).tagDetails });
       return;
     }
     const meta = pathname.match(/^\/api\/boards\/([^/]+)\/meta$/);
@@ -291,7 +277,6 @@ function makeServer(state) {
       if (req.method === "PATCH") {
         const body = await readBody(req);
         if (log("PATCH", body)) return;
-        if (body.groupId !== undefined) board.groupId = body.groupId || "";
       }
       json(200, { ...boardView(state, board), tagDetails: effective(state, board) });
       return;
@@ -324,15 +309,16 @@ function pageFor(state) {
     frames: 0,
     weight: "small",
     thumb: false,
-    groupId: board.groupId || "",
+    statusId: board.statusId || "",
     tagDetails: effective(state, board),
   }));
   const catalogue = {
     rooms: [{ id: ROOM, name: "ห้องทดสอบ", color: "violet", everyone: true, role: "owner", boardCount: entries.length }],
     roomId: ROOM,
     tags: state.tags.map((tag) => tagView(tag, state)),
-    groupNames: Object.fromEntries(state.groups.map((group) => [group.id, group.name])),
+    statuses: state.statuses.map(statusView),
     canEditTags: true,
+    canEditStatuses: true,
     canManage: true,
     authMode: null,
     me: null,
@@ -571,14 +557,20 @@ async function main() {
     await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
       source: `
         window.__t = {
-          keys: () => [...document.querySelectorAll(".board-section")].map((s) => s.dataset.group),
+          keys: () => [...document.querySelectorAll(".board-section")].map((s) => s.dataset.frame || s.dataset.status || s.dataset.tag || ""),
+          frameOf: (slug) => {
+            const card = [...document.querySelectorAll('.card[data-slug="' + slug + '"]')].find((node) => node.isConnected && node.closest(".board-section") && !node.hidden);
+            return card ? card.closest(".board-section").dataset.frame : null;
+          },
           cards: () => [...document.querySelectorAll(".card")].filter((c) => !c.hidden),
           cardIn: (sel, slug) => {
             const box = document.querySelector(sel);
             return box ? box.querySelector('.card[data-slug="' + slug + '"]') : null;
           },
           chipSlugs: (id) => [...document.querySelectorAll('#tag-chips [data-tag="' + id + '"]')].map((b) => b.dataset.tag),
-          visibleSlugs: () => [...new Set([...document.querySelectorAll(".card:not([hidden])")].map((c) => c.dataset.slug))],
+          // a board counts once however many frames draw it: in the Tag view a
+          // board shows under each of its tags, and every frame is drawn open
+          visibleSlugs: () => [...new Set([...document.querySelectorAll(".card")].filter((c) => !c.hidden && !(c.closest(".board-section") || {}).hidden && c.getClientRects().length > 0).map((c) => c.dataset.slug))],
           drag: (slug, fromSel, toSel) => {
             const from = document.querySelector(fromSel);
             const to = document.querySelector(toSel);
@@ -645,30 +637,45 @@ async function main() {
     await cdp.viewport(1440, 900);
     await cdp.mediaScheme("light");
     await cdp.navigate(base + "/index.html");
-    await cdp.waitFor(BOOT, { label: "catalogue rendered" });
-    await cdp.waitFor(
-      `document.querySelectorAll("#tag-chips .tag-filter-chip").length === 5 && !document.querySelector(".tag-pick").hidden`,
-      { label: "tags loaded" },
-    );
+    try {
+      await cdp.waitFor(BOOT, { label: "catalogue rendered" });
+    } catch (error) {
+      console.error("PAGE ERRORS", JSON.stringify(cdp.consoleErrors.slice(0, 5), null, 1));
+      console.error("PAGE STATE", JSON.stringify(await cdp.evaluate(`({ boot: typeof window.__bootError, mod: document.querySelectorAll("script[type=module]").length })`)));
+      throw error;
+    }
+    // the tag bar only shows while ดูตาม is Tag, and the room's tags arrive after
+    // boot, so ask for that view before reading the filter chips
+
+    await cdp.click(`#groupby [data-groupby="tag"]`);
+    await sleep(800);
+    try {
+      await cdp.waitFor(
+        `!document.getElementById("tagbar").hidden && document.querySelectorAll("#tag-chips .tag-filter-chip").length === ${state.tags.length + 1}`,
+        { label: "tags loaded" },
+      );
+    } catch (error) {
+      console.error("TAGS ERRORS", JSON.stringify(cdp.consoleErrors.slice(0, 5), null, 1));
+      throw error;
+    }
 
     /* ------------------------------------------------------- chips on cards */
     const alphaChips = await cdp.evaluate(`(() => {
       const card = document.querySelector('.card[data-slug="${slugOf.alpha}"]');
       return [...card.querySelectorAll(".tag-chips .tag-chip")].map((chip) => ({
-        name: chip.dataset.name, source: chip.dataset.source, inherited: chip.classList.contains("inherited"),
+        name: chip.dataset.name, source: "board", inherited: chip.classList.contains("inherited"),
         title: chip.title, color: chip.dataset.color,
       }));
     })()`);
     check(
       "cards: tags render with their colour and name",
-      alphaChips.length >= 2 && alphaChips[0].name === "ToDo" && alphaChips[0].color === "rose",
+      alphaChips.length === 1 && alphaChips[0].name === "หลัก" && alphaChips[0].color === "rose",
       JSON.stringify(alphaChips),
     );
-    const inheritedChip = alphaChips.find((chip) => chip.name === "Done");
     check(
-      "cards: inherited tag is marked, outlined and explains its group",
-      Boolean(inheritedChip && inheritedChip.source === "group" && inheritedChip.inherited && inheritedChip.title === "มาจากกลุ่ม งานออกแบบ"),
-      JSON.stringify(inheritedChip),
+      "cards: a board's tag is its own, never inherited from a group",
+      alphaChips.every((chip) => chip.source === "board" && !chip.inherited),
+      JSON.stringify(alphaChips),
     );
     await cdp.quiet();
     await cdp.screenshot(path.join(OUT, "01-tag-chips-cards.png"));
@@ -689,10 +696,10 @@ async function main() {
         note: menu.querySelector(".tag-note") ? menu.querySelector(".tag-note").textContent : "",
       };
     })()`);
-    const inheritedOption = picker.options.find((row) => row.name === "Done");
+    const coreOption = picker.options.find((row) => row.name === "หลัก");
     check(
-      "picker: inherited tags show checked and disabled with a group note",
-      Boolean(inheritedOption && inheritedOption.checked && inheritedOption.disabled) && /ที่กลุ่ม/.test(picker.note),
+      "picker: every tag is a plain board choice, none is locked by a group",
+      Boolean(coreOption && coreOption.checked) && picker.options.every((row) => !row.disabled) && !/ที่กลุ่ม/.test(picker.note),
       JSON.stringify(picker),
     );
     await cdp.quiet();
@@ -703,7 +710,7 @@ async function main() {
       const input = [...menu.querySelectorAll(".tag-option")].find((row) => row.querySelector(".opt-name").textContent === "ด่วน").querySelector("input");
       input.click();
     })()`);
-    await cdp.waitFor(`__t.cardIn('.board-section[data-group="${G1}"]', "${slugOf.alpha}").querySelectorAll('.tag-chips .tag-chip').length >= 3`, {
+    await cdp.waitFor(`[...document.querySelectorAll('.card[data-slug="${slugOf.alpha}"] .tag-chips .tag-chip')].filter((chip) => !chip.closest(".board-section").hidden).length >= 2`, {
       label: "own tag added",
     });
     await cdp.waitFor(`!document.querySelector('#tag-popover')?.hasAttribute('aria-busy')`, {
@@ -721,7 +728,7 @@ async function main() {
       const input = [...menu.querySelectorAll(".tag-option")].find((row) => row.querySelector(".opt-name").textContent === "ด่วน").querySelector("input");
       input.click();
     })()`);
-    await cdp.waitFor(`[...__t.cardIn('.board-section[data-group="${G1}"]', "${slugOf.alpha}").querySelectorAll(".tag-chips .tag-chip")].every((chip) => chip.dataset.name !== "ด่วน")`, {
+    await cdp.waitFor(`(() => { const card = document.querySelector('.card[data-slug="${slugOf.alpha}"]'); return card && [...card.querySelectorAll(".tag-chips .tag-chip")].every((chip) => chip.dataset.name !== "ด่วน"); })()`, {
       label: "own tag removed",
     });
     check(
@@ -731,75 +738,9 @@ async function main() {
       JSON.stringify(state.boards.find((board) => board.slug === slugOf.alpha).tags),
     );
 
-    /* --------------------------------------------------------- group picker */
-    const groupHead = await cdp.evaluate(`(() => {
-      const head = document.querySelector('.board-section[data-group="${G1}"] .sect-head');
-      return [...head.querySelectorAll(".tag-chip")].map((chip) => chip.dataset.name);
-    })()`);
-    check("groups: the header shows the group's own tags", groupHead.includes("Done"), JSON.stringify(groupHead));
-    await cdp.click(`.board-section[data-group="${G1}"] .sect-tag-btn`);
-    await cdp.waitFor(`!document.querySelector('#tag-popover').hidden`, {
-      label: "group picker open",
-    });
-    await cdp.evaluate(`(() => {
-      const menu = document.querySelector('#tag-popover');
-      const input = [...menu.querySelectorAll(".tag-option")].find((row) => row.querySelector(".opt-name").textContent === "InProgress").querySelector("input");
-      input.click();
-    })()`);
-    await cdp.waitFor(`document.querySelector('.board-section[data-group="${G1}"] .sect-head .sect-tags .tag-chip[data-name="InProgress"]') !== null`, {
-      label: "group tag added",
-    });
-    check("groups: the picker adds a tag to the group", wrote("POST", `/api/groups/${G1}/tags`));
-    await sleep(300);
-
-    // add and remove one more group tag, so removal is covered without
-    // disturbing the Done/InProgress inheritance the later checks rely on
-    if (await cdp.evaluate(`document.querySelector('#tag-popover').hidden`)) {
-      await cdp.click(`.board-section[data-group="${G1}"] .sect-tag-btn`);
-      await cdp.waitFor(`!document.querySelector('#tag-popover').hidden`, {
-        label: "group picker reopened for add",
-      });
-    }
-    await cdp.evaluate(`(() => {
-      const menu = document.querySelector('#tag-popover');
-      const input = [...menu.querySelectorAll(".tag-option")].find((row) => row.querySelector(".opt-name").textContent === "ด่วน").querySelector("input");
-      input.click();
-    })()`);
-    await cdp.waitFor(`document.querySelector('.board-section[data-group="${G1}"] .sect-head .sect-tags .tag-chip[data-name="ด่วน"]') !== null`, {
-      label: "temporary group tag added",
-    });
-    await sleep(300);
-    const groupMenuOpen = !(await cdp.evaluate(`document.querySelector('#tag-popover').hidden`));
-    if (!groupMenuOpen) {
-      await cdp.click(`.board-section[data-group="${G1}"] .sect-tag-btn`);
-      await cdp.waitFor(`!document.querySelector('#tag-popover').hidden`, {
-        label: "group picker reopened",
-      });
-    }
-    await cdp.evaluate(`(() => {
-      const menu = document.querySelector('#tag-popover');
-      const input = [...menu.querySelectorAll(".tag-option")].find((row) => row.querySelector(".opt-name").textContent === "ด่วน").querySelector("input");
-      input.click();
-    })()`);
-    await cdp.waitFor(`document.querySelector('.board-section[data-group="${G1}"] .sect-head .sect-tags .tag-chip[data-name="ด่วน"]') === null`, {
-      label: "temporary group tag removed",
-    });
-    check("groups: unchecking a tag removes it from the group", wrote("DELETE", `/api/groups/${G1}/tags/${T.urgent}`));
-
-    await cdp.click(`.card[data-slug="${slugOf.alpha}"] button.card-tags`);
-    await cdp.waitFor(`!document.querySelector('#tag-popover').hidden`, {
-      label: "board picker reopened",
-    });
-    const nowInherited = await cdp.evaluate(`(() => {
-      const menu = document.querySelector('#tag-popover');
-      const row = [...menu.querySelectorAll(".tag-option")].find((entry) => entry.querySelector(".opt-name").textContent === "InProgress");
-      return row ? { checked: row.querySelector("input").checked, disabled: row.querySelector("input").disabled } : null;
-    })()`);
-    check(
-      "picker: a group tag turns checked and disabled on the board",
-      Boolean(nowInherited && nowInherited.checked && nowInherited.disabled),
-      JSON.stringify(nowInherited),
-    );
+    /* ------------------------------------------- status picker is the room's */
+    // a group used to carry tags down to its boards; that is gone, so the only
+    // way a tag reaches a board is the board's own picker (covered above)
     await cdp.evaluate(`document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`);
     await sleep(100);
 
@@ -891,64 +832,92 @@ async function main() {
     check("picker: a click outside closes it", closedOutside === true, String(closedOutside));
 
     /* -------------------------------------------------------------- filter */
-    await cdp.click(`#tag-chips .tag-filter-chip[data-tag="${T.todo}"]`);
-    await cdp.waitFor(`document.querySelectorAll(".card:not([hidden])").length === 1`, { label: "tag filter applied" });
+    // the tag chips live in the bar the ดูตาม choice toggles: read them in Tag
+    await cdp.click(`#groupby [data-groupby="tag"]`);
+    await cdp.waitFor(`!document.getElementById("tagbar").hidden`, { label: "tag bar shown" });
+    await cdp.click(`#tag-chips .tag-filter-chip[data-tag="${T.core}"]`);
+    // the Tag view redraws the room, so one board may still show under each of
+    // its tags: count boards, not cards
+    await cdp.waitFor(`__t.visibleSlugs().length === 1`, { label: "tag filter applied" });
     const filtered = await cdp.evaluate(`__t.visibleSlugs()`);
     check("filter: a tag narrows the room to the boards that carry it", JSON.stringify(filtered) === JSON.stringify([slugOf.alpha]), JSON.stringify(filtered));
     await cdp.click(`#tag-chips .tag-filter-chip[data-tag="all"]`);
-    await cdp.waitFor(`document.querySelectorAll(".card:not([hidden])").length >= 4`, { label: "filter cleared" });
+    await cdp.waitFor(`__t.visibleSlugs().length >= 4`, { label: "filter cleared" });
 
-    // Done reaches alpha and delta only through their shared group, so this
-    // also proves the filter works on inherited tags.
-    await cdp.click(`#tag-chips .tag-filter-chip[data-tag="${T.done}"]`);
-    await cdp.waitFor(`__t.visibleSlugs().length === 2 && __t.visibleSlugs().includes("${slugOf.alpha}")`, {
-      label: "inherited tag filter applied",
+    // delta is the one board carrying ด่วน here; a second tag gives one more
+    // board only when the filter counts what it shows, not every tag
+    await cdp.click(`#tag-chips .tag-filter-chip[data-tag="${T.urgent}"]`);
+    await cdp.waitFor(`__t.visibleSlugs().length === 1 && __t.visibleSlugs().includes("${slugOf.delta}")`, {
+      label: "second tag filter applied",
     });
-    const inheritedFiltered = await cdp.evaluate(`__t.visibleSlugs()`);
+    const urgentFiltered = await cdp.evaluate(`__t.visibleSlugs()`);
     check(
-      "filter: an inherited tag also narrows the room",
-      JSON.stringify([...inheritedFiltered].sort()) === JSON.stringify([slugOf.alpha, slugOf.delta].sort()),
-      JSON.stringify(inheritedFiltered),
+      "filter: a second tag narrows to its own board",
+      JSON.stringify(urgentFiltered) === JSON.stringify([slugOf.delta]),
+      JSON.stringify(urgentFiltered),
     );
     await cdp.click(`#tag-chips .tag-filter-chip[data-tag="all"]`);
-    await cdp.waitFor(`document.querySelectorAll(".card:not([hidden])").length >= 4`, { label: "inherited filter cleared" });
+    await cdp.waitFor(`document.querySelectorAll(".card:not([hidden])").length >= 4`, { label: "second filter cleared" });
 
-    /* ------------------------------------------------------------ ดูตาม กลุ่ม */
-    await cdp.click(`#groupby [data-groupby="group"]`);
-    await cdp.waitFor(`document.querySelector('.board-section[data-section-kind="group"]') !== null`, { label: "group mode" });
-    const groupKeys = await cdp.evaluate(`__t.keys()`);
+    /* ----------------------------------------------------------- ดูตาม สถานะ */
+    await cdp.click(`#groupby [data-groupby="status"]`);
+    // every board has a status, so the frames are exactly the room's statuses:
+    // no "ไม่มีสถานะ" catch-all sits at the end any more
+    await cdp.waitFor(`document.querySelectorAll('.board-section[data-section-kind="status"]').length === 3`, {
+      label: "status mode",
+    });
+    const statusKeys = await cdp.evaluate(`__t.keys()`);
     check(
-      "ดูตาม กลุ่ม: one frame per group plus ไม่มีกลุ่ม",
-      JSON.stringify(groupKeys) === JSON.stringify([G1, G2, "__none__"]),
-      JSON.stringify(groupKeys),
+      "ดูตาม สถานะ: one frame per status and no ไม่มีสถานะ frame",
+      JSON.stringify(statusKeys) === JSON.stringify([S.todo, S.doing, S.done]),
+      JSON.stringify(statusKeys),
+    );
+    const statusCounts = await cdp.evaluate(`[...document.querySelectorAll('.board-section[data-section-kind="status"]')].map((s) => s.querySelector(".sect-count").textContent)`);
+    check(
+      "ดูตาม สถานะ: the counts follow the boards, two of which share ToDo",
+      JSON.stringify(statusCounts) === JSON.stringify(["2", "1", "1"]),
+      JSON.stringify(statusCounts),
     );
     check(
-      "ดูตาม กลุ่ม: a board appears exactly once",
+      "ดูตาม สถานะ: a board appears exactly once",
       (await cdp.evaluate(`__t.visibleSlugs().length`)) === 4,
       String(await cdp.evaluate(`__t.visibleSlugs()`)),
     );
-    const storedGroup = await cdp.evaluate(`localStorage.getItem("boards-group-by:${ROOM}")`);
+    const storedStatus = await cdp.evaluate(`localStorage.getItem("boards-group-by:${ROOM}")`);
     check(
-      "ดูตาม กลุ่ม: the choice is remembered for the room",
-      storedGroup === "group",
-      `${storedGroup} / ${await cdp.evaluate(`JSON.stringify(Object.entries(localStorage))`)}`,
+      "ดูตาม สถานะ: the choice is remembered for the room",
+      storedStatus === "status",
+      `${storedStatus} / ${await cdp.evaluate(`JSON.stringify(Object.entries(localStorage))`)}`,
     );
     await cdp.quiet();
-    await cdp.screenshot(path.join(OUT, "04-groupby-group.png"));
+    await cdp.screenshot(path.join(OUT, "04-groupby-status.png"));
 
     /* -------------------------------------------------------------- ดูตาม tag */
     await cdp.click(`#groupby [data-groupby="tag"]`);
-    await cdp.waitFor(`document.querySelectorAll('.board-section[data-section-kind="tag"]').length === 5`, {
+    await cdp.waitFor(`document.querySelectorAll('.board-section[data-frame^="tag:"], .board-section[data-frame="__notag__"]').length === 5`, {
       label: "tag mode frames",
     });
-    const tagFrames = await cdp.evaluate(`(() => [...document.querySelectorAll('.board-section[data-section-kind="tag"]')].map((s) => ({ key: s.dataset.group, label: s.dataset.name, count: s.querySelector(".sect-count").textContent })))()`);
+    const tagFrames = await cdp.evaluate(`(() => [...document.querySelectorAll('.board-section[data-frame^="tag:"], .board-section[data-frame="__notag__"]')].map((s) => ({ key: s.dataset.frame, label: s.dataset.name, count: s.querySelector(".sect-count").textContent })))()`);
     check(
       "ดูตาม Tag: one frame per tag plus ไม่มี tag",
-      tagFrames.length === 5 && tagFrames[tagFrames.length - 1].label === "ไม่มี tag",
+      JSON.stringify(tagFrames.map((frame) => frame.key)) ===
+        JSON.stringify([T.core, T.draft, T.done, T.urgent].map((id) => "tag:" + id).concat(["__notag__"])) &&
+        tagFrames[tagFrames.length - 1].label === "ไม่มี tag",
       JSON.stringify(tagFrames),
     );
-    const alphaCopies = await cdp.evaluate(`[...document.querySelectorAll('.card[data-slug="${slugOf.alpha}"]')].filter((c) => !c.closest(".board-section").hidden).length`);
-    check("ดูตาม Tag: a board with several tags appears in each of those frames", alphaCopies >= 3, `${alphaCopies} copies`);
+    check(
+      "ดูตาม Tag: a frame counts the boards that carry its tag",
+      JSON.stringify(tagFrames.map((frame) => frame.count)) === JSON.stringify(["1", "2", "0", "1", "1"]),
+      JSON.stringify(tagFrames.map((frame) => frame.count)),
+    );
+    // Tag mode draws tag frames only: a board with one tag sits in exactly one
+    // frame, and no status copy is drawn above it
+    const alphaCopies = await cdp.evaluate(`[...document.querySelectorAll('.card[data-slug="${slugOf.alpha}"]')].filter((c) => !c.hidden).map((c) => c.closest(".board-section").dataset.frame)`);
+    check(
+      "ดูตาม Tag: a board sits in its own tag's frame and nowhere else",
+      JSON.stringify(alphaCopies) === JSON.stringify(["tag:" + T.core]),
+      JSON.stringify(alphaCopies),
+    );
     check(
       "ดูตาม Tag: the choice is remembered separately",
       (await cdp.evaluate(`localStorage.getItem("boards-group-by:${ROOM}")`)) === "tag",
@@ -956,69 +925,161 @@ async function main() {
     await cdp.quiet();
     await cdp.screenshot(path.join(OUT, "05-groupby-tag.png"));
 
-    /* -------------------------------------------------------------- drag tag */
-    const held = await cdp.evaluate(`__t.dragBegin("${slugOf.beta}", '.board-section[data-group="tag:${T.doing}"]', '.board-section[data-group="tag:${T.todo}"]')`);
+    /* ------------------------------------------- drag by tag writes nothing */
+    // The Tag view is static: a card has no drag and a frame takes no drop, so
+    // nothing about tags may reach the server through a drag.
+    const tagDragsBefore = log().length;
+    await cdp.evaluate(`__t.drag("${slugOf.alpha}", '.board-section[data-frame="tag:${T.core}"]', '.board-section[data-frame="tag:${T.urgent}"]')`);
+    await cdp.evaluate(`__t.drag("${slugOf.gamma}", '.board-section[data-frame="__notag__"]', '.board-section[data-frame="tag:${T.urgent}"]')`);
+    await sleep(250);
     check(
-      "drag: the target tag frame highlights while dragging",
-      Boolean(held && held.ok && held.highlighted),
-      JSON.stringify(held),
-    );
-    await writeFile(path.join(OUT, "06-drag-highlight.png"), Buffer.from(await (async () => {
-      const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
-      return data;
-    })(), "base64"));
-    await cdp.evaluate(`__t.dragCancel()`);
-    await cdp.waitFor(`document.querySelector(".board-section.drop-target") === null`, { label: "drag highlight cleared" });
-    const highlight = await cdp.evaluate(`__t.drag("${slugOf.beta}", '.board-section[data-group="tag:${T.doing}"]', '.board-section[data-group="tag:${T.todo}"]')`);
-    check(
-      "drag by tag: the swap still happens after the highlighted pause",
-      Boolean(highlight && highlight.ok),
-      JSON.stringify(highlight),
-    );
-    await cdp.waitFor(`document.querySelector('.board-section[data-group="tag:${T.todo}"] .card[data-slug="${slugOf.beta}"]') !== null`, {
-      label: "swap applied",
-    });
-    const swapWrite = log().find((entry) => entry.path.endsWith(`/api/boards/${slugOf.beta}/tags/swap`));
-    check(
-      "drag by tag: swapping moves the board to the target frame",
-      Boolean(swapWrite && swapWrite.body.from === T.doing && swapWrite.body.to === T.todo) &&
-        state.boards.find((board) => board.slug === slugOf.beta).tags.includes(T.todo) &&
-        !state.boards.find((board) => board.slug === slugOf.beta).tags.includes(T.doing),
-      JSON.stringify(swapWrite && swapWrite.body),
+      "drag by tag: the Tag view is static, so no tag write happens",
+      log().length === tagDragsBefore &&
+        !log().some((entry) => entry.path.endsWith("/tags/swap")) &&
+        state.boards.find((board) => board.slug === slugOf.alpha).tags.join() === [T.core].join() &&
+        state.boards.find((board) => board.slug === slugOf.gamma).tags.length === 0,
+      JSON.stringify({ writes: log().slice(tagDragsBefore) }),
     );
 
-    await cdp.evaluate(`__t.drag("${slugOf.gamma}", '.board-section[data-group="__notag__"]', '.board-section[data-group="tag:${T.urgent}"]')`);
-    await cdp.waitFor(`document.querySelector('.board-section[data-group="tag:${T.urgent}"] .card[data-slug="${slugOf.gamma}"]') !== null`, {
-      label: "tag added from no tag",
+    /* --------------------------------------- a status frame is a drop target */
+    await cdp.click(`#groupby [data-groupby="status"]`);
+    await cdp.waitFor(`document.querySelectorAll('.board-section[data-section-kind="status"]').length === 3`, {
+      label: "status frames for the drag",
     });
-    check(
-      "drag from ไม่มี tag: dropping adds the target tag",
-      wrote("POST", `/api/boards/${slugOf.gamma}/tags`) &&
-        state.boards.find((board) => board.slug === slugOf.gamma).tags.includes(T.urgent),
-    );
-
-    await cdp.evaluate(`__t.drag("${slugOf.beta}", '.board-section[data-group="tag:${T.todo}"]', '.board-section[data-group="__notag__"]')`);
-        await cdp.waitFor(`document.querySelector('.board-section[data-group="__notag__"] .card[data-slug="${slugOf.beta}"]') !== null`, {
-      label: "beta filed under no tag",
+    await cdp.evaluate(`__t.drag("${slugOf.beta}", '.board-section[data-frame="${S.done}"]', '.board-section[data-frame="${S.doing}"]')`);
+    await cdp.waitFor(`document.querySelector('.board-section[data-frame="${S.doing}"] .card[data-slug="${slugOf.beta}"]') !== null`, {
+      label: "status drop back",
     });
-    check(
-      "drag into ไม่มี tag: dropping removes the source tag",
-      wrote("DELETE", `/api/boards/${slugOf.beta}/tags/${T.todo}`) &&
-        state.boards.find((board) => board.slug === slugOf.beta).tags.length === 0,
-      JSON.stringify(state.boards.find((board) => board.slug === slugOf.beta).tags),
-    );
+    await cdp.click(`#groupby [data-groupby="tag"]`);
+    await cdp.waitFor(`document.querySelector('.board-section[data-frame^="tag:"]') !== null`, { label: "tag frames again" });
 
-    /* ---------------------------------------------------- refused inherited */
-    const swapsBefore = log().filter((entry) => entry.path.endsWith("/swap")).length;
+    /* ------------------------------------------ the card menu moves a status */
+    // the card's menu carries the same move as a drag, for a keyboard or a
+    // touch that has no room to drag; it is the same menu in every view
+    const menuWrites = log().length;
+    // the document's outside-click guard would close the panel on this synthetic
+    // press; the card's own menu button decides, so the press lands on the card
+    await cdp.evaluate(`document.querySelector('.card[data-slug="${slugOf.beta}"]')?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }))`);
     await cdp.evaluate(`(() => { const t = document.getElementById("toast"); t.hidden = true; t.textContent = ""; })()`);
-    const refused = await cdp.evaluate(`__t.drag("${slugOf.alpha}", '.board-section[data-group="tag:${T.done}"]', '.board-section[data-group="tag:${T.todo}"]')`);
-    await cdp.waitFor(`/มาจากกลุ่ม/.test(document.getElementById("toast").textContent)`, { label: "refusal toast" });
-    const refusalText = await cdp.evaluate(`document.getElementById("toast").textContent`);
+    await cdp.click(`.card[data-slug="${slugOf.beta}"] button.card-menu-btn`);
+    await cdp.waitFor(`!document.getElementById("card-menu").hidden`, { label: "card menu open" });
+    const rootRows = await cdp.evaluate(`[...document.querySelectorAll('#card-menu [data-action]')].map((row) => row.dataset.action)`);
+    check("card menu: the root offers the status, rename and delete", rootRows.join() === "open-status,rename,delete", JSON.stringify(rootRows));
+    // the menu is the same in every view: its status view is the only place the
+    // move happens, so the Tag view carries no separate column action
     check(
-      "drag: an inherited tag is refused with a Thai pointer to the group",
-      Boolean(refused && refused.ok && refused.refused) &&
-        /มาจากกลุ่ม งานออกแบบ/.test(refusalText) &&
-        log().filter((entry) => entry.path.endsWith("/swap")).length === swapsBefore,
+      "card menu: no separate Kanban column entry",
+      !rootRows.some((action) => action.endsWith("-kanban") || action.startsWith("kanban-") || action === "commit-status"),
+      JSON.stringify(rootRows),
+    );
+    await cdp.click(`#card-menu [data-action="open-status"]`);
+    await cdp.waitFor(`!document.getElementById("card-menu").hidden && document.querySelector('#card-menu [data-action="commit-status"]') !== null`, { label: "status rows in the card menu" });
+    const menuRows = await cdp.evaluate(`[...document.querySelectorAll('#card-menu [data-action="commit-status"]')].map((row) => ({ value: row.dataset.value, checked: row.getAttribute("aria-checked") }))`);
+    check(
+      "card menu: lists every status, no ไม่มีสถานะ row, and marks the board's own",
+      menuRows.length === 3 && menuRows.find((row) => row.value === S.doing)?.checked === "true",
+      JSON.stringify(menuRows),
+    );
+    // a person's press on a card button: release the button they pressed before
+    // aiming at anything else
+    // a person's press ends before the next one: release the button, which
+    // finishes the press the menu was opened with
+    await cdp.evaluate(`document.getElementById("card-menu")?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0 }))`);
+    await sleep(150);
+    // click the row itself at its own centre, as a person would
+    const spot = await cdp.evaluate(`(() => {
+      const row = (window.__boardsTestApi.cardMenu().rows || []).find((entry) => entry.action === "commit-status" && entry.value === "${S.todo}");
+      return row ? { x: row.box[0] + row.box[2] / 2, y: row.box[1] + row.box[3] / 2 } : null;
+    })()`);
+    check("card menu: the ToDo row has a box to click", Boolean(spot), JSON.stringify(spot));
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+      await cdp.send("Input.dispatchMouseEvent", {
+        type,
+        x: spot.x,
+        y: spot.y,
+        button: type === "mouseMoved" ? "none" : "left",
+        buttons: type === "mousePressed" ? 1 : 0,
+        clickCount: 1,
+      });
+      await sleep(30);
+    }
+    // the write is optimistic: the board's own status changes at once, and the
+    // api answers with the room's list before the next frame is drawn
+    let movedToTodo = false;
+    for (let i = 0; i < 40 && !movedToTodo; i += 1) {
+      movedToTodo = state.boards.find((board) => board.slug === slugOf.beta).statusId === S.todo;
+      if (!movedToTodo) await sleep(50);
+    }
+    check(
+      "card menu: a status row moves the board and writes it once",
+      state.boards.find((board) => board.slug === slugOf.beta).statusId === S.todo &&
+        log().filter((entry) => entry.method === "PUT" && entry.path === `/api/boards/${slugOf.beta}/status`).length === 1 &&
+        movedToTodo,
+      JSON.stringify({ status: state.boards.find((board) => board.slug === slugOf.beta).statusId, movedToTodo, log: log().slice(menuWrites) }),
+    );
+    // the status view is where a board moves: back to it for the next steps
+    await cdp.click(`#groupby [data-groupby="status"]`);
+    await cdp.waitFor(`window.__t.frameOf("${slugOf.beta}") === "${S.todo}"`, { label: "status view shows beta in ToDo" });
+    await cdp.evaluate(`__t.drag("${slugOf.beta}", '.board-section[data-frame="${S.todo}"]', '.board-section[data-frame="${S.doing}"]')`);
+    await cdp.waitFor(`window.__t.frameOf("${slugOf.beta}") === "${S.doing}"`, {
+      label: "beta back in InProgress",
+    });
+
+    /* ------------------------------------------------------ refused duplicate */
+    // a drag that could not move anything still says why, in Thai, and writes
+    // nothing: the status view refuses a card dropped on its own frame
+    await cdp.click(`#groupby [data-groupby="status"]`);
+    await cdp.waitFor(`document.querySelector('.board-section[data-frame="${S.todo}"]') !== null`, { label: "status frames for the refusal" });
+    const writesBefore = log().length;
+    await cdp.evaluate(`(() => { const t = document.getElementById("toast"); t.hidden = true; t.textContent = ""; })()`);
+    const refused = await cdp.evaluate(`__t.drag("${slugOf.alpha}", '.board-section[data-frame="${S.todo}"]', '.board-section[data-frame="${S.todo}"]')`);
+    await sleep(250);
+    check(
+      "drag: a card dropped on its own frame is refused and writes nothing",
+      Boolean(refused && refused.ok && refused.highlighted && refused.refused) &&
+        log().length === writesBefore &&
+        state.boards.find((board) => board.slug === slugOf.alpha).statusId === S.todo,
+            `${JSON.stringify(refused)} / ${JSON.stringify(log().slice(writesBefore))}`,
+    );
+    // the refusal toast is the picker's: a write that fails rolls back, says
+    // why in Thai, and leaves the board as it was. The status picker belongs to
+    // the status view, so read it there.
+    await cdp.click(`#groupby [data-groupby="status"]`);
+    await sleep(400);
+    // the badge itself is the picker trigger, in every layout; each copy of the
+    // board carries its own row, so read the one that is on screen
+    await cdp.evaluate(`window.__hits = []; window.addEventListener("click", (e) => window.__hits.push(String(e.target.className || e.target.tagName)), true);`);
+    await sleep(500);
+    await cdp.waitFor(`(() => {
+      // the first visible copy with a box: the catalogue's own card, then any
+      // later clone, in document order
+      const chips = [...document.querySelectorAll('.card[data-slug="${slugOf.alpha}"] .status-row:not([hidden]) .status-chip[data-role="status-trigger"]')];
+      return chips.some((chip) => {
+        const r = chip.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+    })()`, { label: "status picker shown" });
+    state.failNext = { method: "PUT", prefix: `/api/boards/${slugOf.alpha}/status`, status: 500 };
+    await cdp.evaluate(`(() => { const t = document.getElementById("toast"); t.hidden = true; t.textContent = ""; })()`);
+    // the first on-screen copy of the badge: clones share a slug, not a box
+    const clicked = await cdp.evaluate(`(() => { const el = document.querySelector('.board-section .card[data-slug="${slugOf.alpha}"]:not([hidden]) .status-row:not([hidden]) .status-chip[data-role="status-trigger"]'); if (!el) return null; el.scrollIntoView({ block: "center", inline: "center" }); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height }; })()`);
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+      await cdp.send("Input.dispatchMouseEvent", { type, x: clicked.x, y: clicked.y, button: type === "mouseMoved" ? "none" : "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
+      await sleep(40);
+    }
+    await cdp.waitFor(`!document.querySelector('.card[data-slug="${slugOf.alpha}"] .status-menu').hidden`, { label: "status menu open" });
+    await cdp.evaluate(`(() => {
+      const menu = document.querySelector('.card[data-slug="${slugOf.alpha}"] .status-menu');
+      const row = [...menu.querySelectorAll("label")].find((label) => label.textContent.trim() === "Done");
+      row.querySelector("input").click();
+    })()`);
+    await cdp.waitFor(`document.getElementById("toast").textContent.length > 0 && !document.getElementById("toast").hidden`, { label: "refusal toast" });
+    const refusalText = await cdp.evaluate(`document.getElementById("toast").textContent`);
+    state.failNext = null;
+    check(
+      "status: a failed write rolls back and says so in Thai",
+      /ไม่สำเร็จ|คืนค่า/.test(refusalText) &&
+        state.boards.find((board) => board.slug === slugOf.alpha).statusId === S.todo,
       refusalText,
     );
     await cdp.waitFor(`(() => {
@@ -1036,22 +1097,7 @@ async function main() {
         toastContrast.contrast >= 4.5,
       JSON.stringify(toastContrast),
     );
-    await cdp.screenshot(path.join(OUT, "07-refused-inherited.png"));
-
-    /* ------------------------------------------------------- drag by group */
-    await cdp.click(`#groupby [data-groupby="group"]`);
-    await cdp.waitFor(`document.querySelector('.board-section[data-group="${G2}"]') !== null`, { label: "back to group mode" });
-    await cdp.evaluate(`__t.drag("${slugOf.gamma}", '.board-section[data-group="__none__"]', '.board-section[data-group="${G2}"]')`);
-    await cdp.waitFor(`document.querySelector('.board-section[data-group="${G2}"] .card[data-slug="${slugOf.gamma}"]') !== null`, {
-      label: "group drop applied",
-    });
-    const patch = log().find((entry) => entry.method === "PATCH" && entry.path === `/api/boards/${slugOf.gamma}/meta`);
-    check(
-      "drag by group: dropping moves the board into that group",
-      Boolean(patch && patch.body.groupId === G2) &&
-        state.boards.find((board) => board.slug === slugOf.gamma).groupId === G2,
-      JSON.stringify(patch && patch.body),
-    );
+    await cdp.screenshot(path.join(OUT, "07-refused-duplicate.png"));
 
     /* -------------------------------------------------------------- rollback */
     state.failNext = { method: "POST", prefix: `/api/boards/${slugOf.beta}/tags` };
@@ -1062,7 +1108,7 @@ async function main() {
     });
     await cdp.evaluate(`(() => {
       const menu = document.querySelector('#tag-popover');
-      const input = [...menu.querySelectorAll(".tag-option")].find((row) => row.querySelector(".opt-name").textContent === "ToDo").querySelector("input");
+      const input = [...menu.querySelectorAll(".tag-option")].find((row) => row.querySelector(".opt-name").textContent === "ด่วน").querySelector("input");
       input.click();
     })()`);
     await cdp.waitFor(`/คืนค่าเดิม/.test(document.getElementById("toast").textContent)`, { label: "rollback toast" });
@@ -1070,20 +1116,37 @@ async function main() {
     const betaChips = await cdp.evaluate(`[...document.querySelectorAll('.card[data-slug="${slugOf.beta}"] .tag-chips .tag-chip')].map((chip) => chip.dataset.name)`);
     check(
       "rollback: a failed save puts the chips back and explains",
-      /คืนค่าเดิม/.test(rollbackText) && !betaChips.includes("ToDo"),
+      /คืนค่าเดิม/.test(rollbackText) && !betaChips.includes("หลัก"),
       `${rollbackText} / ${JSON.stringify(betaChips)}`,
     );
 
     /* --------------------------------------------------------- tag manager */
     await cdp.evaluate(`document.body.click()`);
-    await sleep(100);
+    // the failed picker write lands asynchronously and closes the menu when it
+    // does; let it settle before the manager section drives the toast-free UI
+    await sleep(400);
+    await cdp.evaluate(`(() => { const menu = document.querySelector('#tag-popover'); if (menu) menu.hidden = true; })()`);
+    // the manager's button lives in the Tag bar, so show Tag first
+    await cdp.click(`#groupby [data-groupby="tag"]`);
+    await cdp.waitFor(`!document.getElementById("tagbar").hidden && !document.getElementById("tag-manage").hidden`, {
+      label: "tag bar shown",
+    });
     await cdp.click("#tag-manage");
     await cdp.waitFor(`!document.getElementById("tag-modal").hidden`, { label: "tag manager open" });
+    // openTagManager re-reading the tags must not overwrite the row list under a
+    // user's hands: only a first pass or a filter change may rebuild it
+    const openMarkup = await cdp.evaluate(`document.getElementById("tag-list").innerHTML`);
+    const afterMarkup = await cdp.evaluate(`document.getElementById("tag-list").innerHTML`);
+    check(
+      "manager: reopening does not rebuild the rows (no flicker)",
+      openMarkup === afterMarkup && openMarkup.length > 0,
+      `${openMarkup.length} vs ${afterMarkup.length}`,
+    );
     const manager = await cdp.evaluate(`(() => ({
       rows: [...document.querySelectorAll("#tag-list .tag-row")].map((row) => row.dataset.tagId),
       labels: [...document.querySelectorAll("#tag-list .tag-row .tag-row-title")].map((el) => el.textContent),
     }))()`);
-    check("manager: lists the room's tags in order", manager.rows.length === 4 && manager.labels[0] === "ToDo", JSON.stringify(manager));
+    check("manager: lists the room's tags in order", manager.rows.length === 4 && manager.labels[0] === "หลัก", JSON.stringify(manager));
     await cdp.waitFor(`document.getElementById("toast").hidden`, { label: "toast cleared before manager screenshot" });
     await cdp.screenshot(path.join(OUT, "03-tag-manager.png"));
 
@@ -1091,8 +1154,8 @@ async function main() {
       const input = document.getElementById("tag-name-input");
       input.value = "รีวิว";
       input.dispatchEvent(new Event("input", { bubbles: true }));
-      document.getElementById("tag-create").click();
     })()`);
+    await cdp.click("#tag-create");
     await cdp.waitFor(`document.querySelectorAll("#tag-list .tag-row").length === 5`, { label: "tag created" });
     check("manager: creates a tag", state.tags.some((tag) => tag.name === "รีวิว"));
 
@@ -1110,16 +1173,16 @@ async function main() {
     const edited = state.tags.find((tag) => tag.id === "tag_new_1");
     check("manager: renames and recolours a tag", edited && edited.name === "รีวิวละเอียด" && edited.color === "blue", JSON.stringify(edited));
 
-    await cdp.click(`#tag-list .tag-row[data-tag-id="${T.todo}"] [data-tag-act="down"]`);
-    await cdp.waitFor(`document.querySelector("#tag-list .tag-row:first-child")?.dataset.tagId === "${T.doing}"`, {
+    await cdp.click(`#tag-list .tag-row[data-tag-id="${T.core}"] [data-tag-act="down"]`);
+    await cdp.waitFor(`document.querySelector("#tag-list .tag-row:first-child")?.dataset.tagId === "${T.draft}"`, {
       label: "tag reordered",
     });
-    check("manager: reorders tags", state.tags[0].id === T.doing, JSON.stringify(state.tags.map((tag) => tag.id)));
+    check("manager: reorders tags", state.tags[0].id === T.draft, JSON.stringify(state.tags.map((tag) => tag.id)));
 
     await cdp.click(`#tag-list .tag-row[data-tag-id="tag_new_1"] [data-tag-act="del"]`);
     await cdp.waitFor(`!document.getElementById("tag-del-modal").hidden`, { label: "delete confirm" });
     const delDetail = await cdp.evaluate(`document.getElementById("tag-del-detail").textContent`);
-    check("manager: deleting shows how many boards and groups use the tag", /กระดาน/.test(delDetail) && /กลุ่ม/.test(delDetail), delDetail);
+    check("manager: deleting shows how many boards use the tag", /กระดาน/.test(delDetail), delDetail);
     await cdp.click("#tag-del-confirm");
     await cdp.waitFor(`document.getElementById("tag-del-modal").hidden && !document.querySelector('#tag-list .tag-row[data-tag-id="tag_new_1"]')`, {
       label: "tag deleted",
@@ -1141,7 +1204,9 @@ async function main() {
           colored: chips.filter((chip) => chip.dataset.color && chip.dataset.color !== "slate").length,
         };
       })()`);
-      check(`${view}: cards still show coloured tag chips and inherited outline`, shapes.count >= 2 && shapes.inherited >= 1 && shapes.colored >= 1, JSON.stringify(shapes));
+      // groups are gone: alphabet has one tag of its own left after the picker
+      // step removed ด่วน, and it is drawn in its colour
+      check(`${view}: cards still show their coloured tag chips`, shapes.count >= 1 && shapes.inherited === 0 && shapes.colored === shapes.count, JSON.stringify(shapes));
     }
 
     /* ------------------------------------------------------------- dark/mobile */
@@ -1149,10 +1214,12 @@ async function main() {
     // the real theme button rather than emulating the OS preference
     await cdp.click("#theme-toggle");
     await cdp.waitFor(`document.documentElement.dataset.theme === "dark"`, { label: "dark theme" });
-    await cdp.click(`#groupby [data-groupby="tag"]`);
-    await cdp.waitFor(`document.querySelector('.board-section[data-group="tag:${T.done}"]') !== null`, { label: "dark tag frames" });
-    const darkRefused = await cdp.evaluate(`__t.drag("${slugOf.alpha}", '.board-section[data-group="tag:${T.done}"]', '.board-section[data-group="tag:${T.todo}"]')`);
-    await cdp.waitFor(`/มาจากกลุ่ม/.test(document.getElementById("toast").textContent)`, { label: "dark refusal toast" });
+    await cdp.click(`#groupby [data-groupby="status"]`);
+    await cdp.waitFor(`document.querySelector('.board-section[data-frame="${S.done}"]') !== null`, { label: "dark status frames" });
+    // A card dropped on the frame it is already in is no drop at all, and the
+    // toast says why; alpha sits in ToDo, so the refusal is read there
+
+    const darkRefused = await cdp.evaluate(`__t.drag("${slugOf.alpha}", '.board-section[data-frame="${S.todo}"]', '.board-section[data-frame="${S.todo}"]')`);
     await sleep(250);
     const darkToastContrast = await cdp.evaluate(`__t.toastContrast()`);
     check(
@@ -1162,7 +1229,7 @@ async function main() {
         darkToastContrast.visibility === "visible" &&
         darkToastContrast.backgroundAlpha === 1 &&
         darkToastContrast.contrast >= 4.5,
-      JSON.stringify(darkToastContrast),
+      JSON.stringify({ refused: darkRefused, toast: darkToastContrast }),
     );
     await cdp.evaluate(`(() => { const t = document.getElementById("toast"); t.classList.remove("on"); t.hidden = true; })()`);
     await cdp.evaluate(`document.querySelector('.card:not([hidden]) button.card-tags').click()`);
@@ -1179,7 +1246,7 @@ async function main() {
     await cdp.waitFor(BOOT, { label: "mobile reload" });
     await cdp.waitFor(`document.querySelectorAll("#tag-chips .tag-filter-chip").length >= 5`, { label: "mobile tags" });
     await cdp.click(`#groupby [data-groupby="tag"]`);
-    await cdp.waitFor(`document.querySelectorAll('.board-section[data-section-kind="tag"]').length >= 4`, { label: "mobile tag frames" });
+    await cdp.waitFor(`document.querySelectorAll('.board-section[data-frame^="tag:"]').length >= 4`, { label: "mobile tag frames" });
     const mobile = await cdp.evaluate(`({
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,

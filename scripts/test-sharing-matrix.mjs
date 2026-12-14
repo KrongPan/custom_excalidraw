@@ -245,7 +245,7 @@ try {
   let scratchRoom = "";
   let boardId = "";
   let drawdbId = "";
-  let groupId = "";
+  let statusId = "";
   let tagId = "";
   let secondTagId = "";
 
@@ -269,9 +269,9 @@ try {
     const diagram = await api(base, "/api/boards", json("POST", { name: "ไดอะแกรม", roomId: ownerRoom, type: "drawdb" }, OWNER));
     assert.equal(diagram.status, 201, diagram.text);
     drawdbId = diagram.body.id;
-    const group = await api(base, "/api/groups", json("POST", { name: "กลุ่ม", roomId: ownerRoom }, OWNER));
-    assert.equal(group.status, 201, group.text);
-    groupId = group.body.group.id;
+    const status = await api(base, `/api/rooms/${ownerRoom}/statuses`, json("POST", { name: "ตรวจงาน" }, OWNER));
+    assert.equal(status.status, 201, status.text);
+    statusId = status.body.status.id;
     const tag = await api(base, `/api/rooms/${ownerRoom}/tags`, json("POST", { name: "งานด่วน" }, OWNER));
     assert.equal(tag.status, 201, tag.text);
     tagId = tag.body.tag.id;
@@ -320,25 +320,31 @@ try {
       },
     },
     {
-      name: "POST /api/groups",
+      name: "POST /api/rooms/:id/statuses",
       can: "editor",
       allowed: 201,
-      run: (who) => api(base, "/api/groups", json("POST", { name: `กลุ่ม-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, roomId: ownerRoom }, who)),
+      run: (who) => api(base, `/api/rooms/${ownerRoom}/statuses`, json("POST", { name: `ขั้น-${Date.now()}-${Math.random().toString(36).slice(2, 7)}` }, who)),
     },
     {
-      name: "PATCH /api/groups/:id",
+      name: "PATCH /api/rooms/:id/statuses/:id",
       can: "editor",
       allowed: 200,
-      run: (who, n) => api(base, `/api/groups/${groupId}`, json("PATCH", { color: n % 2 ? "amber" : "teal" }, who)),
+      run: (who, n) => api(base, `/api/rooms/${ownerRoom}/statuses/${statusId}`, json("PATCH", { color: n % 2 ? "amber" : "teal" }, who)),
     },
     {
-      name: "DELETE /api/groups/:id (owner only)",
-      can: "owner",
+      name: "PUT /api/boards/:id/status",
+      can: "editor",
+      allowed: 200,
+      run: (who) => api(base, `/api/boards/${boardId}/status`, json("PUT", { statusId }, who)),
+    },
+    {
+      name: "DELETE /api/rooms/:id/statuses/:id",
+      can: "editor",
       allowed: 200,
       run: async (who) => {
-        const made = await api(base, "/api/groups", json("POST", { name: `ลบกลุ่ม-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, roomId: ownerRoom }, OWNER));
+        const made = await api(base, `/api/rooms/${ownerRoom}/statuses`, json("POST", { name: `ลบขั้น-${Date.now()}-${Math.random().toString(36).slice(2, 7)}` }, OWNER));
         assert.equal(made.status, 201, made.text);
-        return api(base, `/api/groups/${made.body.group.id}`, { method: "DELETE", headers: who });
+        return api(base, `/api/rooms/${ownerRoom}/statuses/${made.body.status.id}`, { method: "DELETE", headers: who });
       },
     },
     {
@@ -386,18 +392,7 @@ try {
       },
       run: (who) => api(base, `/api/boards/${boardId}/tags/swap`, json("POST", { from: tagId, to: secondTagId }, who)),
     },
-    {
-      name: "POST /api/groups/:id/tags",
-      can: "editor",
-      allowed: 200,
-      run: (who, n) => api(base, `/api/groups/${groupId}/tags`, json("POST", { tagId: n % 2 ? secondTagId : tagId }, who)),
-    },
-    {
-      name: "DELETE /api/groups/:id/tags/:tagId",
-      can: "editor",
-      allowed: 200,
-      run: (who) => api(base, `/api/groups/${groupId}/tags/${tagId}`, { method: "DELETE", headers: who }),
-    },
+
     {
       name: "PATCH /api/rooms/:id (owner only)",
       can: "owner",

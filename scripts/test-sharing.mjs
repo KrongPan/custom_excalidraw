@@ -339,7 +339,7 @@ try {
       ["PATCH", `/api/boards/${boardId}/meta`, { title: "เปลี่ยนชื่อ" }],
       ["PATCH", `/api/boards/${boardId}/meta`, { roomId }],
       ["DELETE", `/api/boards/${boardId}`],
-      ["POST", "/api/groups", { name: "ห้ามกลุ่ม", roomId }],
+      ["POST", `/api/rooms/${roomId}/statuses`, { name: "ห้ามสถานะ", roomId }],
       ["PATCH", `/api/rooms/${roomId}/tags/${tagId}`, { name: "ห้ามแก้แท็ก" }],
       ["DELETE", `/api/rooms/${roomId}/tags/${tagId}`],
       ["POST", `/api/boards/${boardId}/tags`, { tagId }],
@@ -379,8 +379,8 @@ try {
     assert.equal(promoted.body.member.role, "editor");
     const saved = await api(base, `/api/boards/${boardId}`, json("PUT", scene([el("editor", 1)]), VIEWER));
     assert.equal(saved.status, 200, saved.text);
-    const group = await api(base, "/api/groups", json("POST", { name: "กลุ่มของเอดิเตอร์", roomId }, VIEWER));
-    assert.equal(group.status, 201, group.text);
+    const status = await api(base, `/api/rooms/${roomId}/statuses`, json("POST", { name: "ของเอดิเตอร์" }, VIEWER));
+    assert.equal(status.status, 201, status.text);
 
     const tab = connect(base, boardId, VIEWER);
     await tab.open;

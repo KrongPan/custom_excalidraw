@@ -100,12 +100,12 @@ test.describe("room sharing", () => {
     const card = boardCard(page, "Read only board");
     await expect(card).toBeVisible();
     await expect(card).toHaveAttribute("draggable", "false");
-    await expect(page.locator("#group-new")).toBeHidden();
+    await expect(page.locator("#status-manage")).toBeHidden();
     await expect(page.locator("#tag-manage")).toBeHidden();
 
     const menu = await openBoardMenu(page, "Read only board");
     await expect(menu.locator(".card-menu-note")).toContainText("ดูอย่างเดียว");
-    for (const action of ["open-group", "open-room", "open-kanban", "rename", "delete", "kanban-move"]) {
+    for (const action of ["open-status", "open-room", "open-kanban", "rename", "delete", "kanban-move"]) {
       await expect(menu.locator(`[data-action="${action}"]`)).toHaveCount(0);
     }
     await page.keyboard.press("Escape");
@@ -165,21 +165,17 @@ test.describe("room sharing", () => {
  * API and the viewer's open page has to notice.
  * ------------------------------------------------------------------------- */
 
-/** Owner-side fixture: a room with tags (three of them Kanban columns), a
- *  group, and one board in the group carrying a tag. */
+/** Owner-side fixture: a room with its three seeded statuses, a custom tag,
+ *  and one board carrying a status and the tag. */
 async function sharedRoom(api, label) {
   const room = await api.createRoom({ name: unique(label), color: "rose" });
   const tag = await api.createTag(room.id, { name: unique("ด่วน"), color: "amber" });
-  const kToDo = await api.createTag(room.id, { name: "ToDo", color: "slate" });
-  const kDoing = await api.createTag(room.id, { name: "InProgress", color: "blue" });
-  const kDone = await api.createTag(room.id, { name: "Done", color: "teal" });
-  for (const one of [kToDo, kDoing, kDone]) await api.updateTag(room.id, one.id, { kanban: true });
-  const group = (await api.createGroup({ name: unique("ทีม"), roomId: room.id, color: "teal" })).group;
+  const statuses = await api.statuses(room.id);
   const board = await api.createBoard({ name: unique("board"), roomId: room.id });
   await api.renameBoard(board.id, "กระดานในห้อง");
-  await api.setGroup(board.id, group.id);
+  await api.setBoardStatus(board.id, statuses.statuses[0].id);
   await api.addBoardTag(board.id, tag.id);
-  return { room, tag, group, board, kanban: [kToDo, kDoing, kDone] };
+  return { room, tag, board, statuses };
 }
 
 async function addMemberApi(api, roomId, userId, role) {
@@ -187,12 +183,9 @@ async function addMemberApi(api, roomId, userId, role) {
   expect(response.status).toBe(201);
 }
 
-const groupSection = (page, id) =>
-  page.locator(`section.board-section[data-section-kind="group"][data-group="${id}"]`);
-
 test.describe("a viewer inside a living room", () => {
   test("the catalogue offers the viewer no tag, group or board writes", async ({ bobPage: page, api, bobApi }) => {
-    const { room, group, board, kanban: [kToDo] } = await sharedRoom(api, "Viewer room");
+    const { room, board, statuses } = await sharedRoom(api, "Viewer room");
     await addMemberApi(api, room.id, "bob", "viewer");
     await openCatalog(page, { room: room.id });
 
@@ -212,24 +205,19 @@ test.describe("a viewer inside a living room", () => {
     await expect(card.locator(".picks button:visible")).toHaveCount(0);
     await expect(card.locator("button.rename")).toHaveCount(0);
     await expect(page.locator("#new-board")).toHaveCount(0);
-    await expect(page.locator("#group-new")).toBeHidden();
+    await expect(page.locator("#status-manage")).toBeHidden();
     await expect(page.locator("#tag-manage")).toBeHidden();
-    // the group's own header still names it; only its actions are gone
-    await expect(groupSection(page, group.id)).toContainText(group.name);
-
-    // Kanban: the board still shows, but no card can be dragged into a column
+    // Kanban: the board still shows in its status column, but no card may move
     await page.locator('.view-btn[data-view="kanban"]').click();
     await expect(page.locator("body")).toHaveAttribute("data-view", "kanban");
-    // the bar hides the "see by tag" switch from a viewer, so here the columns
-    // are simply absent and the boards stay in the flat no-group column
-    await expect(page.locator(`section.board-section[data-section-kind="tag"][data-tag="${kToDo.id}"]`)).toHaveCount(0);
+    expect(await page.locator("section.board-section[data-section-kind='status']").count()).toBe(statuses.statuses.length);
     await expect(page.locator("section.board-section").first()).toBeVisible();
     expect(await page.locator('.board-section .card[draggable="true"]').count()).toBe(0);
 
     // a real drag attempt over another column leaves the board where it is
     const source = page.locator(`.card[data-slug="${board.id}"]`).first();
     await expect(source).toBeVisible();
-    const before = (await api.call(`/api/boards`)).data.boards.find((one) => one.id === board.id);
+    const before = (await api.call(`/api/boards/${board.id}/meta`)).data;
     const columns = page.locator("section.board-section");
     const count = await columns.count();
     for (let index = 0; index < count; index += 1) {
@@ -239,14 +227,14 @@ test.describe("a viewer inside a living room", () => {
       break;
     }
     await page.waitForTimeout(500);
-    const after = (await api.call(`/api/boards`)).data.boards.find((one) => one.id === board.id);
-    expect(after.groupId).toBe(before.groupId);
+    const after = (await api.call(`/api/boards/${board.id}/meta`)).data;
+    expect(after.statusId).toBe(before.statusId);
     expect(after.title).toBe(before.title);
     expect(await page.locator(`.card[data-slug="${board.id}"]`).count()).toBe(1);
 
     // and no menu path to a move either
     const menu = await openBoardMenu(page, "กระดานในห้อง");
-    for (const action of ["open-kanban", "kanban-move", "rename", "delete"]) {
+    for (const action of ["open-status", "open-kanban", "kanban-move", "rename", "delete"]) {
       await expect(menu.locator(`[data-action="${action}"]`)).toHaveCount(0);
     }
     await page.keyboard.press("Escape");
@@ -296,9 +284,7 @@ test.describe("a viewer inside a living room", () => {
     await addMemberApi(api, room.id, "carol", "owner");
     await setRole(api, room.id, "alice", "editor");
     await openCatalog(page, { room: room.id });
-    await expect(page.locator("#group-new")).toBeVisible();
-    // this room holds no group, so the visible write control is "new group";
-    // a group header would carry a .sect-tag-btn instead
+    await expect(page.locator("#status-manage")).toBeVisible();
     await expect(page.locator("#new-board")).toBeVisible();
 
     // Carol owns the room now, so only she may demote Alice
@@ -307,8 +293,7 @@ test.describe("a viewer inside a living room", () => {
 
     // the next page load tells the truth; nothing on it writes
     await openCatalog(page, { room: room.id });
-    await expect(page.locator("#group-new")).toBeHidden();
-    await expect(page.locator(".sect-tag-btn")).toHaveCount(0);
+    await expect(page.locator("#status-manage")).toBeHidden();
     await expect(page.locator("#tag-manage")).toBeHidden();
   });
 });

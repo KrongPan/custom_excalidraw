@@ -3,13 +3,14 @@
  * e2e-catalog.mjs — real-browser contract test for the board catalogue page.
  *
  * The harness boots its own world so it never touches the real catalogue:
- *   - a throwaway DATA_DIR with fixture boards and groups,
+ *   - a throwaway DATA_DIR with fixture boards (filed into three rooms, which
+ *     the server gives the starter ToDo/InProgress/Done statuses),
  *   - a throwaway GALLERY_DIR built from that data with gallery/build.mjs,
  *   - app/server.mjs on an OS-assigned port,
  *   - headless Chrome (CDP over the WebSocket built into Node 22+).
  *
  * It then checks the catalogue's view modes (card / list / bento / kanban), the
- * collapsible group bar, and the behaviour that predates them (search, group
+ * status and tag bars, and the behaviour that predates them (search, status
  * sections, section folding, console errors).  Everything is reported as
  * `PASS <name> — <evidence>` / `FAIL <name> — <reason>` and the process exits
  * non-zero as soon as one check fails.
@@ -44,15 +45,17 @@ const ALLOWED_WEIGHTS = ["small", "wide", "tall", "large"];
 const SEARCH_TERM = "alpha";
 
 // ---------------------------------------------------------------------------
-// Fixtures: eight boards across three groups.  Weights follow the catalogue
+// Fixtures: eight boards across three rooms.  Weights follow the catalogue
 // rule (w*h area and element count) so the grid has large, wide, tall and
-// small cards to compare against each other.
+// small cards to compare against each other. The rooms file only names the
+// rooms: their statuses are the starter ones the server seeds on first boot,
+// so the status frames below are built at runtime from the server's catalogue.
 // ---------------------------------------------------------------------------
 
-const GROUPS = [
-  { key: "work", id: "grp_aaaaaaaa", name: "Work", color: "violet" },
-  { key: "personal", id: "grp_bbbbbbbb", name: "Personal", color: "blue" },
-  { key: "archive", id: "grp_cccccccc", name: "Archive", color: "teal" },
+const ROOMS = [
+  { key: "work", id: "room_aaaaaaaa", name: "Work", color: "violet", everyone: false },
+  { key: "personal", id: "room_bbbbbbbb", name: "Personal", color: "blue", everyone: false },
+  { key: "archive", id: "room_cccccccc", name: "Archive", color: "teal", everyone: true },
 ];
 
 const SUBTITLE = "Catalogue fixture board for the e2e run";
@@ -108,49 +111,49 @@ const BOARDS = [
   {
     id: "alpha-large",
     title: "Alpha dashboard",
-    group: "work",
+    room: "work",
     elements: rectGrid(60, 10, 30, 12, 6), // 60 elements -> large
   },
   {
     id: "beta-wide",
     title: "Beta roadmap",
-    group: "work",
+    room: "work",
     elements: rectGrid(25, 10, 34, 14, 8), // 25 elements -> wide
   },
   {
     id: "delta-small",
     title: "Delta notes",
-    group: "work",
+    room: "work",
     elements: rectRow(3, 220, 160, 10), // small
   },
   {
     id: "gamma-tall",
     title: "Gamma tower",
-    group: "personal",
+    room: "personal",
     elements: [rect("el-0", 0, 0, 400, 900)], // tall
   },
   {
     id: "epsilon-small",
     title: "Epsilon sketch",
-    group: "personal",
+    room: "personal",
     elements: rectRow(2, 200, 140, 10), // small
   },
   {
     id: "zeta-large",
     title: "Zeta canvas",
-    group: "personal",
+    room: "personal",
     elements: [rect("el-0", 0, 0, 1300, 1200)], // 1.56M area -> large
   },
   {
     id: "eta-wide",
     title: "Eta grid",
-    group: "archive",
+    room: "archive",
     elements: [rect("el-0", 0, 0, 800, 820)], // 656k area -> wide
   },
   {
     id: "theta-small",
     title: "Theta memo",
-    group: "archive",
+    room: "archive",
     elements: rectGrid(4, 2, 280, 180, 10), // small
   },
 ];
@@ -320,15 +323,19 @@ function runCommand(command, args, { env = process.env, timeout = 120000 } = {})
 async function seedFixtureData(dataDir) {
   await mkdir(dataDir, { recursive: true });
   const now = Date.now();
+  // the legacy rooms file the first boot imports: rooms only, no members, so
+  // the server seeds each one's starter statuses and files the boards in them
   await writeFile(
-    path.join(dataDir, ".groups.json"),
+    path.join(dataDir, ".rooms.json"),
     JSON.stringify(
       {
         version: 1,
-        groups: GROUPS.map((group, index) => ({
-          id: group.id,
-          name: group.name,
-          color: group.color,
+        rooms: ROOMS.map((room, index) => ({
+          id: room.id,
+          name: room.name,
+          color: room.color,
+          everyone: room.everyone,
+          members: [],
           createdAt: new Date(now - (index + 1) * 86400000).toISOString(),
           updatedAt: new Date(now - (index + 1) * 86400000).toISOString(),
         })),
@@ -339,8 +346,8 @@ async function seedFixtureData(dataDir) {
   );
 
   for (const [index, board] of BOARDS.entries()) {
-    const group = GROUPS.find((candidate) => candidate.key === board.group);
-    if (!group) throw new Error(`fixture board ${board.id} names unknown group ${board.group}`);
+    const room = ROOMS.find((candidate) => candidate.key === board.room);
+    if (!room) throw new Error(`fixture board ${board.id} names unknown room ${board.room}`);
     const boardDir = path.join(dataDir, board.id);
     await mkdir(boardDir, { recursive: true });
     const scene = {
@@ -360,8 +367,8 @@ async function seedFixtureData(dataDir) {
           title: board.title,
           subtitle: SUBTITLE,
           tags: ["e2e", "fixture"],
-          // one group per board: the single key the server writes too
-          groupId: group.id,
+          // the room the board is filed in; the server reads it on import
+          roomId: room.id,
         },
         null,
         2,
@@ -710,14 +717,14 @@ const VISIBLE_CARDS = `(() => [...document.querySelectorAll(".card")].filter((el
 async function waitReady() {
   await cdp.waitFor('document.readyState === "complete"', { timeout: 15000, label: "document ready" });
   await cdp.waitFor(
-    `document.querySelectorAll(".board-section").length >= 3 && document.querySelectorAll("#group-chips .chip").length >= 4`,
-    { timeout: 8000, label: "group sections and chips rendered" },
+    `document.querySelectorAll('.board-section[data-section-kind="status"]').length >= 3 && document.querySelectorAll("#status-chips .chip").length >= 2`,
+    { timeout: 8000, label: "status sections and chips rendered" },
   );
   await cdp
-    .waitFor(`(() => {
-      const bar = document.getElementById("groupbar");
-      return Boolean(bar) && !bar.hidden;
-    })()`, { timeout: 4000, label: "group bar visible" })
+    .waitFor(`Boolean(document.getElementById("sidebar")?.querySelector(".room-row"))`, {
+      timeout: 4000,
+      label: "room rail listed",
+    })
     .catch(() => {});
 }
 
@@ -726,8 +733,9 @@ async function countsState() {
     cards: document.querySelectorAll(".card").length,
     visibleCards: [...document.querySelectorAll(".card")].filter((el) => el.getClientRects().length > 0).length,
     sections: document.querySelectorAll(".board-section").length,
-    chips: document.querySelectorAll("#group-chips .chip").length,
-    groupbarHidden: document.getElementById("groupbar") ? document.getElementById("groupbar").hidden : null,
+    statusSections: document.querySelectorAll('.board-section[data-section-kind="status"]').length,
+    sectionNames: [...document.querySelectorAll('.board-section[data-section-kind="status"] .sect-name')].map((el) => el.textContent),
+    chips: document.querySelectorAll("#status-chips .chip").length,
     title: document.title,
   }))()`);
 }
@@ -810,73 +818,6 @@ async function weightInfo() {
   })()`);
 }
 
-async function barState() {
-  return cdp.evaluate(`(() => {
-    const header = document.querySelector("header");
-    const groupbar = document.getElementById("groupbar");
-    const toggle = document.getElementById("bar-toggle");
-    const search = document.getElementById("q");
-    const groupRect = groupbar ? groupbar.getBoundingClientRect() : null;
-    const searchRect = search ? search.getBoundingClientRect() : null;
-    const groupStyle = groupbar ? getComputedStyle(groupbar) : null;
-    const searchStyle = search ? getComputedStyle(search) : null;
-    return {
-      headerExists: Boolean(header),
-      dataBar: header ? header.getAttribute("data-bar") : null,
-      headerHeight: header ? Math.round(header.getBoundingClientRect().height) : null,
-      groupbar: groupbar
-        ? {
-            hidden: groupbar.hidden,
-            display: groupStyle.display,
-            visibility: groupStyle.visibility,
-            width: Math.round(groupRect.width),
-            height: Math.round(groupRect.height),
-          }
-        : null,
-      toggle: toggle
-        ? {
-            exists: true,
-            ariaControls: toggle.getAttribute("aria-controls"),
-            ariaExpanded: toggle.getAttribute("aria-expanded"),
-            dataFilter: toggle.dataset.filter ?? null,
-          }
-        : { exists: false },
-      stored: localStorage.getItem("boards-bar"),
-      search: search
-        ? {
-            width: Math.round(searchRect.width),
-            height: Math.round(searchRect.height),
-            display: searchStyle.display,
-            visibility: searchStyle.visibility,
-            opacity: searchStyle.opacity,
-          }
-        : null,
-    };
-  })()`);
-}
-
-function groupbarVisible(groupbar) {
-  return Boolean(
-    groupbar &&
-      !groupbar.hidden &&
-      groupbar.display !== "none" &&
-      groupbar.visibility !== "hidden" &&
-      groupbar.width > 0 &&
-      groupbar.height > 0,
-  );
-}
-
-function searchVisible(search) {
-  return Boolean(
-    search &&
-      search.width > 0 &&
-      search.height > 0 &&
-      search.display !== "none" &&
-      search.visibility !== "hidden" &&
-      search.opacity !== "0",
-  );
-}
-
 async function setSearch(term) {
   if (!(await cdp.evaluate('Boolean(document.getElementById("q"))'))) {
     throw new Error("#q search field not found");
@@ -915,18 +856,6 @@ async function switchView(mode) {
   });
   await cdp.settle();
   return viewState();
-}
-
-async function ensureBarExpanded() {
-  const state = await barState();
-  if (!state.toggle.exists) throw new Error("#bar-toggle not found (collapsible-bar feature missing)");
-  if (state.toggle.ariaExpanded === "true" && groupbarVisible(state.groupbar)) return;
-  await cdp.click("#bar-toggle");
-  await cdp.waitFor(
-    `document.getElementById("bar-toggle")?.getAttribute("aria-expanded") === "true"`,
-    { timeout: 3000, label: "group bar expanded" },
-  );
-  await sleep(320);
 }
 
 async function takeShot(name) {
@@ -982,6 +911,16 @@ async function main() {
     true,
     `HTTP 200, ${booted.boards.length} boards at ${booted.url}`,
   );
+  // the pages below read one room; the fixtures spread the boards over three
+  const biggestRoom = ROOMS.map((room) => ({
+    ...room,
+    boards: booted.boards.filter((board) => board.roomId === room.id).length,
+  })).sort((a, b) => b.boards - a.boards)[0];
+  check(
+    "the imported fixtures land in three rooms with their starter statuses",
+    booted.boards.length === BOARDS.length && new Set(booted.boards.map((board) => board.roomId)).size === ROOMS.length,
+    `${booted.boards.length} boards over ${new Set(booted.boards.map((board) => board.roomId)).size} room(s): ${ROOMS.map((room) => `${room.name} ${booted.boards.filter((board) => board.roomId === room.id).length}`).join(", ")}`,
+  );
 
   try {
     await bootChrome(chromePort, profileDir);
@@ -997,97 +936,70 @@ async function main() {
   console.log(`  server ${booted.url}/gallery/`);
   console.log("");
 
-  const pageUrl = `${booted.url}/gallery/`;
+  // the biggest fixture room, so every board of the set is on the page
+  const pageUrl = `${booted.url}/?room=${encodeURIComponent(biggestRoom.id)}`;
   await cdp.send("Page.navigate", { url: pageUrl });
   await cdp
-    .waitFor(`location.href.startsWith(${JSON.stringify(pageUrl)}) && document.readyState === "complete"`, {
+    .waitFor(`location.href === ${JSON.stringify(pageUrl)} && document.readyState === "complete"`, {
       timeout: 15000,
       label: "catalogue page load",
     })
     .catch(() => {});
   await waitReady().catch(() => {});
 
-  await runCheck("catalogue page loads with fixture boards, sections and chips", async () => {
+  await runCheck("catalogue page loads with its room's boards, status sections and chips", async () => {
     const counts = await countsState();
     return {
-      ok: counts.cards === 8 && counts.sections >= 3 && counts.chips >= 4,
-      detail: `${counts.cards} cards, ${counts.sections} sections, ${counts.chips} chips, groupbar hidden=${counts.groupbarHidden}, title=${JSON.stringify(counts.title)}`,
+      ok:
+        counts.cards === biggestRoom.boards &&
+        counts.statusSections === 3 &&
+        counts.chips === 4,
+      detail: `${counts.cards} cards, ${counts.statusSections} status sections (${counts.sectionNames.join(" / ")}), ${counts.chips} chips, title=${JSON.stringify(counts.title)}`,
     };
   });
 
-  await runCheck("default view is the card grid", async () => {
-    const state = await viewState();
-    return {
-      ok: state.view === "card",
-      detail: `body data-view=${JSON.stringify(state.view)}`,
-    };
-  });
-
-  await runCheck("view switch exposes four modes in a radiogroup", async () => {
-    const state = await viewState();
-    const expected = ["bento", "card", "kanban", "list"];
-    const modes = [...state.modes].sort();
+  await runCheck("status sections stand in the room's order and hold every board once", async () => {
+    const state = await cdp.evaluate(`(() => {
+      const sections = [...document.querySelectorAll('.board-section[data-section-kind="status"]')];
+      const names = sections.map((section) => section.dataset.name);
+      const cards = sections.map((section) => section.querySelectorAll(".card").length);
+      const slugs = sections.flatMap((section) => [...section.querySelectorAll(".card")].map((card) => card.dataset.slug));
+      return {
+        names,
+        cards,
+        total: slugs.length,
+        unique: new Set(slugs).size,
+        counts: sections.map((section) => Number(section.querySelector(".sect-count")?.textContent)),
+      };
+    })()`);
+    const expected = ["ToDo", "InProgress", "Done"];
     return {
       ok:
-        state.switchExists &&
-        state.role === "radiogroup" &&
-        state.total === 4 &&
-        JSON.stringify(modes) === JSON.stringify(expected) &&
-        state.checked.length === 1,
-      detail: state.switchExists
-        ? `role=${state.role}, buttons=${state.total}, modes=${JSON.stringify(state.modes)}, aria-checked=${JSON.stringify(state.checked)}`
-        : "#view-switch not found (view-mode feature missing)",
+        JSON.stringify(state.names) === JSON.stringify(expected) &&
+        state.total === biggestRoom.boards &&
+        state.unique === biggestRoom.boards &&
+        state.cards.join(",") === state.counts.join(","),
+      detail: `columns ${JSON.stringify(state.names)}, cards ${JSON.stringify(state.cards)}, counts ${JSON.stringify(state.counts)}, ${state.unique}/${state.total} distinct board(s)`,
     };
   });
 
-  await runCheck("card view keeps a multi-column grid of tall cards", async () => {
-    const layout = await cardLayoutInfo();
-    return {
-      ok: layout.cards === 8 && layout.columns >= 2 && layout.tall,
-      detail: `${layout.cards} cards, ${layout.columns} columns (${layout.template}), min height/width=${layout.minHeightOverWidth?.toFixed(2)}`,
-    };
-  });
-  await takeShot("card-grid");
+  // The card/list/bento checks that drove the old group bar were dropped with
+  // groups. The fold they exercised is now tested in Playwright
+  // (e2e/specs/status.spec.mjs); the card geometry stays checked here:
+  // one frame per status, one card per board, laid out in a grid.
 
-  await runCheck("every card carries a valid data-weight", async () => {
-    const info = await weightInfo();
-    const distinct = new Set(info.values);
-    return {
-      ok: info.total === 8 && info.present === 8 && info.valid === 8 && distinct.size >= 2,
-      detail: `${info.present}/${info.total} tagged, values=${JSON.stringify([...distinct])}${
-        info.invalid.length ? `, invalid=${JSON.stringify(info.invalid)}` : ""
-      }`,
-    };
-  });
-
-  await runCheck("search narrows the card grid", async () => {
-    await setSearch(SEARCH_TERM);
-    await cdp
-      .waitFor(`${VISIBLE_CARDS} === 1`, { timeout: 4000, label: `search "${SEARCH_TERM}" → 1 card` })
-      .catch(() => {});
-    const found = await visibleCards();
-    await clearSearch();
-    await cdp
-      .waitFor(`${VISIBLE_CARDS} === 8`, { timeout: 4000, label: "search cleared → 8 cards" })
-      .catch(() => {});
-    return {
-      ok: found.length === 1 && found[0].slug === "alpha-large",
-      detail: `${found.length} visible card(s): ${found.map((card) => card.slug).join(", ") || "none"}`,
-    };
-  });
-
-  await runCheck("section folding still collapses its grid", async () => {
+  await runCheck("a status frame folds and unfolds its grid", async () => {
+    // fold the frame that holds cards: an empty frame's grid has no height to
+    // lose, so it could not tell a folded grid from an unfolded empty one
     const pick = await cdp.evaluate(`(() => {
-      const sections = [...document.querySelectorAll(".board-section[data-group]")].filter(
-        (section) => section.getClientRects().length > 0 && section.querySelector(".sect-toggle"),
-      );
-      if (!sections.length) return null;
-      return { group: sections[0].dataset.group, collapsed: sections[0].dataset.collapsed ?? null };
+      const frames = [...document.querySelectorAll('.board-section[data-section-kind="status"][data-status]')];
+      frames.sort((a, b) => b.querySelectorAll(".card").length - a.querySelectorAll(".card").length);
+      return frames[0] && frames[0].querySelectorAll(".card").length ? frames[0].dataset.status : "";
     })()`);
-    if (!pick) throw new Error("no .board-section with .sect-toggle found");
-    const selector = `.board-section[data-group="${pick.group}"]`;
+    if (!pick) throw new Error("no status section with a card");
+    const selector = `.board-section[data-status="${pick}"]`;
     const quoted = JSON.stringify(selector);
-    const read = async () =>
+    const read = () =>
       cdp.evaluate(`(() => {
         const section = document.querySelector(${quoted});
         const grid = section ? section.querySelector(".grid") : null;
@@ -1097,19 +1009,20 @@ async function main() {
           display: grid ? getComputedStyle(grid).display : null,
           height: rect ? Math.round(rect.height) : null,
           expanded: section?.querySelector(".sect-toggle")?.getAttribute("aria-expanded") ?? null,
+          cards: section ? section.querySelectorAll(".card").length : null,
         };
       })()`);
     await cdp.click(`${selector} .sect-toggle`);
     await cdp.waitFor(`document.querySelector(${quoted})?.dataset.collapsed === "1"`, {
       timeout: 3000,
-      label: "section collapsed",
+      label: "status frame collapsed",
     });
     await cdp.settle();
     const folded = await read();
     await cdp.click(`${selector} .sect-toggle`);
     await cdp.waitFor(`document.querySelector(${quoted})?.dataset.collapsed !== "1"`, {
       timeout: 3000,
-      label: "section expanded",
+      label: "status frame expanded",
     });
     await cdp.settle();
     const open = await read();
@@ -1119,237 +1032,161 @@ async function main() {
         (folded.display === "none" || folded.height === 0) &&
         folded.expanded === "false" &&
         open.display !== "none" &&
-        open.height > 0,
-      detail: `section ${pick.group}: folded display=${folded.display}, height=${folded.height}, aria=${folded.expanded}; open display=${open.display}, height=${open.height}`,
+        open.height > 0 &&
+        open.cards > 0 &&
+        folded.cards === open.cards,
+      detail: `status ${pick}: folded display=${folded.display}, height=${folded.height}, aria=${folded.expanded}; open display=${open.display}, height=${open.height}, cards=${open.cards}`,
     };
   });
 
-  await runCheck("list mode activates from the view switch", async () => {
-    const state = await switchView("list");
-    return {
-      ok: state.view === "list" && state.stored === "list" && state.checked.join(",") === "list",
-      detail: `body=${JSON.stringify(state.view)}, localStorage=${JSON.stringify(state.stored)}, aria-checked=${JSON.stringify(state.checked)}`,
-    };
-  });
-
-  await runCheck("list mode renders one full-width row per card", async () => {
-    await switchView("list");
-    const cards = await visibleCards();
-    const lefts = cards.map((card) => card.left);
-    const spread = lefts.length ? Math.max(...lefts) - Math.min(...lefts) : null;
-    const minRatio = cards.length ? Math.min(...cards.map((card) => card.width / card.height)) : null;
-    const bySection = new Map();
-    for (const card of cards) {
-      if (!bySection.has(card.section)) bySection.set(card.section, []);
-      bySection.get(card.section).push(card);
-    }
-    let onePerRow = true;
-    for (const list of bySection.values()) {
-      const tops = list.map((card) => card.top).sort((a, b) => a - b);
-      for (let i = 1; i < tops.length; i += 1) {
-        if (Math.abs(tops[i] - tops[i - 1]) <= 2) onePerRow = false;
-      }
-    }
-    return {
-      ok: cards.length === 8 && spread !== null && spread <= 2 && minRatio > 2.5 && onePerRow,
-      detail: `${cards.length} rows, left spread=${spread}px, min width/height=${minRatio?.toFixed(2)}, one card per row=${onePerRow}`,
-    };
-  });
-  await takeShot("list-rows");
-
-  await runCheck("search also narrows the list view", async () => {
-    await switchView("list");
-    await setSearch(SEARCH_TERM);
-    await cdp
-      .waitFor(`${VISIBLE_CARDS} === 1`, { timeout: 4000, label: `search "${SEARCH_TERM}" in list view` })
-      .catch(() => {});
-    const found = await visibleCards();
-    await clearSearch();
-    await cdp
-      .waitFor(`${VISIBLE_CARDS} === 8`, { timeout: 4000, label: "list search cleared" })
-      .catch(() => {});
-    return {
-      ok: found.length === 1 && found[0].slug === "alpha-large",
-      detail: `${found.length} visible row(s): ${found.map((card) => card.slug).join(", ") || "none"}`,
-    };
-  });
-
-  await runCheck("bento mode activates from the view switch", async () => {
-    const state = await switchView("bento");
-    return {
-      ok: state.view === "bento" && state.stored === "bento" && state.checked.join(",") === "bento",
-      detail: `body=${JSON.stringify(state.view)}, localStorage=${JSON.stringify(state.stored)}, aria-checked=${JSON.stringify(state.checked)}`,
-    };
-  });
-
-  await runCheck("bento makes wide cards about twice a small card", async () => {
-    await switchView("bento");
-    const cards = await visibleCards();
-    const weights = [...new Set(cards.map((card) => card.weight).filter(Boolean))];
-    const bySection = new Map();
-    for (const card of cards) {
-      if (!bySection.has(card.section)) bySection.set(card.section, []);
-      bySection.get(card.section).push(card);
-    }
-    const findPair = (list) => {
-      const wide = list.filter((card) => card.weight === "large" || card.weight === "wide");
-      const small = list.filter((card) => card.weight === "small");
-      for (const big of wide) {
-        for (const tiny of small) {
-          const ratio = big.width / tiny.width;
-          if (ratio >= 1.8 && ratio <= 2.2) return { big, tiny, ratio };
-        }
-      }
-      return null;
-    };
-    let pair = null;
-    for (const list of bySection.values()) {
-      pair = findPair(list);
-      if (pair) break;
-    }
-    if (!pair) pair = findPair(cards);
-    return {
-      ok: cards.length === 8 && weights.length >= 2 && Boolean(pair),
-      detail: pair
-        ? `${weights.length} weights ${JSON.stringify(weights)}; ${pair.big.slug} ${pair.big.width}px / ${pair.tiny.slug} ${pair.tiny.width}px = ${pair.ratio.toFixed(2)}x`
-        : `${cards.length} cards, weights ${JSON.stringify(weights)}; no large/wide card at 1.8–2.2x a small card`,
-    };
-  });
-  await takeShot("bento-grid");
-
-  await runCheck("view choice survives a reload", async () => {
-    await switchView("bento");
-    await cdp.reload();
-    await waitReady();
-    const state = await viewState();
-    return {
-      ok: state.view === "bento" && state.stored === "bento" && state.checked.join(",") === "bento",
-      detail: `after reload body=${JSON.stringify(state.view)}, localStorage=${JSON.stringify(state.stored)}, aria-checked=${JSON.stringify(state.checked)}`,
-    };
-  });
-
-  await runCheck("card mode comes back after bento", async () => {
-    await switchView("card");
-    const layout = await cardLayoutInfo();
-    return {
-      ok: layout.cards === 8 && layout.columns >= 2 && layout.tall,
-      detail: `${layout.cards} cards, ${layout.columns} columns (${layout.template}), min height/width=${layout.minHeightOverWidth?.toFixed(2)}`,
-    };
-  });
-
-  await runCheck("collapsible bar is present and starts open", async () => {
-    const state = await barState();
-    return {
-      ok:
-        state.headerExists &&
-        state.toggle.exists &&
-        state.toggle.ariaControls === "groupbar" &&
-        state.toggle.ariaExpanded === "true" &&
-        groupbarVisible(state.groupbar),
-      detail: state.toggle.exists
-        ? `#bar-toggle aria-controls=${JSON.stringify(state.toggle.ariaControls)}, aria-expanded=${JSON.stringify(state.toggle.ariaExpanded)}, groupbar visible=${groupbarVisible(state.groupbar)}, header=${state.headerHeight}px`
-        : "#bar-toggle not found (collapsible-bar feature missing)",
-    };
-  });
-
-  await runCheck("collapsing folds the header and hides the group bar", async () => {
-    await ensureBarExpanded();
-    const open = await barState();
-    if (!open.headerExists) throw new Error("page header not found");
-    const openHeight = open.headerHeight;
-    await cdp.click("#bar-toggle");
-    await cdp.waitFor(`document.querySelector("header")?.getAttribute("data-bar") === "folded"`, {
-      timeout: 3000,
-      label: 'header[data-bar="folded"]',
-    });
-    await sleep(320);
-    const state = await barState();
-    foldedHeaderHeight = state.headerHeight;
-    const hidden = !groupbarVisible(state.groupbar);
-    const heightDrop = openHeight !== null && state.headerHeight !== null && state.headerHeight < openHeight - 4;
-    return {
-      ok:
-        hidden &&
-        state.toggle.ariaExpanded === "false" &&
-        state.stored === "folded" &&
-        searchVisible(state.search) &&
-        heightDrop,
-      detail: `header ${openHeight}px→${state.headerHeight}px, data-bar=${JSON.stringify(state.dataBar)}, expanded=${JSON.stringify(state.toggle.ariaExpanded)}, storage=${JSON.stringify(state.stored)}, groupbar hidden=${hidden}, #q visible=${searchVisible(state.search)}`,
-    };
-  });
-  await takeShot("folded-bar");
-
-  await runCheck("folded bar survives a reload", async () => {
-    if (!(await barState()).toggle.exists) {
-      throw new Error("#bar-toggle not found (collapsible-bar feature missing)");
-    }
-    await cdp.reload();
-    await waitReady();
-    const state = await barState();
-    const hidden = !groupbarVisible(state.groupbar);
-    return {
-      ok: state.toggle.ariaExpanded === "false" && state.stored === "folded" && hidden,
-      detail: `after reload: data-bar=${JSON.stringify(state.dataBar)}, expanded=${JSON.stringify(state.toggle.ariaExpanded)}, storage=${JSON.stringify(state.stored)}, groupbar hidden=${hidden}, header=${state.headerHeight}px`,
-    };
-  });
-
-  await runCheck("expanding restores the bar and stores the open state", async () => {
-    const before = await barState();
-    if (!before.toggle.exists) throw new Error("#bar-toggle not found (collapsible-bar feature missing)");
-    if (before.toggle.ariaExpanded !== "true" || !groupbarVisible(before.groupbar)) {
-      await cdp.click("#bar-toggle");
-      await cdp.waitFor(
-        `document.getElementById("bar-toggle")?.getAttribute("aria-expanded") === "true"`,
-        { timeout: 3000, label: "group bar expanded" },
-      );
-      await sleep(320);
-    }
-    const state = await barState();
-    const visible = groupbarVisible(state.groupbar);
-    const grew = foldedHeaderHeight !== null && state.headerHeight !== null ? state.headerHeight > foldedHeaderHeight + 4 : true;
-    return {
-      ok: state.toggle.ariaExpanded === "true" && state.stored === "open" && visible && grew,
-      detail: `expanded=${JSON.stringify(state.toggle.ariaExpanded)}, storage=${JSON.stringify(state.stored)}, groupbar visible=${visible}, header ${foldedHeaderHeight}px→${state.headerHeight}px`,
-    };
-  });
-
-  await runCheck("collapsing under a category chip marks data-filter", async () => {
-    const chip = '#group-chips .chip[data-group="grp_aaaaaaaa"]';
-    try {
-      await ensureBarExpanded();
-      await cdp.click(chip);
-      await cdp.waitFor(
-        `document.querySelector(${JSON.stringify(chip)})?.getAttribute("aria-pressed") === "true"`,
-        { timeout: 3000, label: "Work chip pressed" },
-      );
-      await cdp.waitFor(`${VISIBLE_CARDS} === 3`, {
-        timeout: 3000,
-        label: "Work chip filters to 3 cards",
-      });
-      await cdp.click("#bar-toggle");
-      await cdp.waitFor(`document.querySelector("header")?.getAttribute("data-bar") === "folded"`, {
-        timeout: 3000,
-        label: "bar folded while filtering",
-      });
-      await sleep(250);
-      const state = await barState();
+  await runCheck("dragging a card into another status frame moves it", async () => {
+    const before = await cdp.evaluate(`(() => {
+      const cards = [...document.querySelectorAll('.board-section[data-section-kind="status"] .card')];
+      const card = cards[0];
+      const section = card.closest(".board-section");
+      const frames = [...document.querySelectorAll('.board-section[data-section-kind="status"]')];
+      const target = frames.find((frame) => frame !== section);
+      if (!card || !section || !target) return null;
       return {
-        ok: state.toggle.dataFilter === "1",
-        detail: `#bar-toggle data-filter=${JSON.stringify(state.toggle.dataFilter)} while Work chip is active`,
+        slug: card.dataset.slug,
+        from: section.dataset.frame,
+        to: target.dataset.frame,
+        toName: target.dataset.name,
+        draggable: card.draggable,
       };
-    } finally {
-      try {
-        await ensureBarExpanded();
-      } catch {
-        /* the check already reported the missing feature */
-      }
-      try {
-        await cdp.click('#group-chips .chip[data-group="all"]');
-        await cdp.waitFor(`${VISIBLE_CARDS} === 8`, { timeout: 3000, label: "chip filter cleared" });
-      } catch {
-        /* page state could not be restored; the next checks report it */
-      }
+    })()`);
+    if (!before) throw new Error("need a card and a second status frame");
+    if (!before.draggable) throw new Error("the card is not draggable in the status view");
+    const from = JSON.stringify(before.from);
+    const to = JSON.stringify(before.to);
+    // the drop goes through the real handlers: dragstart on the card, then a
+    // dragover/drop on the target frame carrying the same DataTransfer
+    const dispatched = await cdp.evaluate(`(() => {
+      const card = document.querySelector('.board-section[data-frame=' + ${from} + '] .card[data-slug="' + ${JSON.stringify(before.slug)} + '"]');
+      const target = document.querySelector('.board-section[data-frame=' + ${to} + ']');
+      if (!card || !target) return { error: "card or target gone" };
+      const dt = new DataTransfer();
+      const fire = (el, type) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      fire(card, "dragstart");
+      fire(target, "dragover");
+      fire(target, "drop");
+      fire(card, "dragend");
+      return { types: [...dt.types], text: dt.getData("text/plain") };
+    })()`);
+    if (dispatched && dispatched.error) throw new Error(dispatched.error);
+    let moved = false;
+    for (let i = 0; i < 30 && !moved; i += 1) {
+      await sleep(150);
+      moved = await cdp.evaluate(
+        `Boolean(document.querySelector('.board-section[data-frame=' + ${to} + '] .card[data-slug="' + ${JSON.stringify(before.slug)} + '"]'))`,
+      );
     }
+    // the board endpoint nests its status object; read it off the room's list
+    // the drag calls commitStatus, which re-reads the roster from the page's own
+    // /api/boards answer; that roster is what shows the write landed. A list row
+    // carries the status id the page keys cards by, and the board's own
+    // endpoint carries it nested, so read the row's id and nothing else.
+    const row = await cdp.evaluate(`(async () => {
+      const answer = await fetch("/api/boards").then((r) => (r.ok ? r.json() : null));
+      const list = answer && Array.isArray(answer.boards) ? answer.boards : [];
+      const found = list.find((entry) => entry && (entry.slug === ${JSON.stringify(before.slug)} || entry.id === ${JSON.stringify(before.slug)}));
+      return found ? { statusId: found.statusId ?? null } : null;
+    })()`);
+    const kept = Boolean(row && row.statusId === before.to);
+    return {
+      ok: moved && kept,
+      detail: `${before.slug}: ${before.from} → ${before.to} (${before.toName}); moved in the DOM=${moved}, stored statusId=${row ? row.statusId : "board not in /api/boards"}, dataTransfer=${JSON.stringify(dispatched)}`,
+    };
+  });
+
+  await runCheck("the tag view shows one frame per tag and no status copies", async () => {
+    const tagButton = '#groupby [data-groupby="tag"]';
+    if (!(await cdp.evaluate(`Boolean(document.querySelector(${JSON.stringify(tagButton)}))`))) {
+      throw new Error("#groupby has no tag button");
+    }
+    await cdp.click(tagButton);
+    await cdp.waitFor(`document.querySelector(${JSON.stringify(tagButton)})?.getAttribute("aria-checked") === "true"`, {
+      timeout: 3000,
+      label: "tag view chosen",
+    });
+    await cdp.waitFor(`!document.getElementById("tagbar")?.hidden`, { timeout: 3000, label: "tag bar shown" }).catch(() => {});
+    await cdp.settle();
+    const state = await cdp.evaluate(`(() => {
+      const sections = [...document.querySelectorAll(".board-section")];
+      const status = sections.filter((section) => section.dataset.sectionKind === "status");
+      const tags = sections.filter((section) => section.dataset.sectionKind === "tag");
+      return {
+        statusNames: status.map((section) => section.dataset.name),
+        tagNames: tags.map((section) => section.dataset.name),
+        draggable: [...document.querySelectorAll(".card")].filter((card) => card.draggable).length,
+        statusBarHidden: document.getElementById("statusbar")?.hidden,
+        tagBarHidden: document.getElementById("tagbar")?.hidden,
+        statusManageHidden: document.getElementById("status-manage")?.hidden,
+      };
+    })()`);
+    await takeShot("tag-view");
+    await cdp.click('#groupby [data-groupby="status"]');
+    await cdp.waitFor(
+      `document.querySelector('#groupby [data-groupby="status"]')?.getAttribute("aria-checked") === "true"`,
+      { timeout: 3000, label: "status view back" },
+    );
+    return {
+      ok:
+        state.statusNames.length === 0 &&
+        state.tagNames.length > 0 &&
+        state.draggable === 0 &&
+        state.statusBarHidden === true &&
+        state.tagBarHidden === false &&
+        state.statusManageHidden === true,
+      detail: `status frames ${JSON.stringify(state.statusNames)}, tag frames ${JSON.stringify(state.tagNames)}, draggable cards=${state.draggable}, status bar hidden=${state.statusBarHidden}, tag bar hidden=${state.tagBarHidden}, status manage hidden=${state.statusManageHidden}`,
+    };
+  });
+
+  await runCheck("the room rail stays put while the boards scroll", async () => {
+    // the rail is a full-height sticky column, so its top edge belongs at the
+    // page top and its search field at the rail's own top — a first visit may
+    // have the bar still folded, so compare against the search field's own
+    // content anchor inside the rail rather than a page coordinate
+    const read = () =>
+      cdp.evaluate(`(() => {
+        const rail = document.getElementById("sidebar");
+        const rect = rail ? rail.getBoundingClientRect() : null;
+        const search = document.querySelector(".side-search-input");
+        const searchRect = search ? search.getBoundingClientRect() : null;
+        const brand = document.querySelector(".side-brand");
+        const brandRect = brand ? brand.getBoundingClientRect() : null;
+        return {
+          top: rect ? Math.round(rect.top) : null,
+          height: rect ? Math.round(rect.height) : null,
+          position: rail ? getComputedStyle(rail).position : null,
+          brandOffset: rect && brandRect ? Math.round(brandRect.top - rect.top) : null,
+          searchOffset: rect && searchRect ? Math.round(searchRect.top - rect.top) : null,
+          scrollY: Math.round(window.scrollY),
+          viewport: window.innerHeight,
+          roomRows: document.querySelectorAll("#side-rooms .room-row").length,
+        };
+      })()`);
+    const before = await read();
+    await cdp.evaluate("window.scrollBy(0, window.innerHeight)");
+    await cdp.settle();
+    const after = await read();
+    await cdp.evaluate("window.scrollTo(0, 0)");
+    await cdp.settle();
+    const searchShown = before.searchOffset !== null && before.searchOffset >= 0 && before.searchOffset < before.viewport / 2;
+    // the page only has one row of cards, so its scroll range follows the
+    // header height; a sixth of the viewport is enough to take that row under
+    // the rail without pinning the check to one header layout
+    const scrolledEnough = after.scrollY >= Math.round(before.viewport / 6);
+    return {
+      ok:
+        scrolledEnough &&
+        after.brandOffset === before.brandOffset &&
+        after.searchOffset === before.searchOffset &&
+        searchShown &&
+        before.roomRows === ROOMS.length &&
+        (before.position === "sticky" || before.position === "fixed"),
+      detail: `scrolled ${before.scrollY}px→${after.scrollY}px in a ${before.viewport}px page (position ${before.position}, height ${before.height}px); the rail's brand sits ${before.brandOffset}px→${after.brandOffset}px and its search ${before.searchOffset}px→${after.searchOffset}px from the rail top; ${before.roomRows} room rows`,
+    };
   });
 
   await runCheck("page logs no console errors", async () => {

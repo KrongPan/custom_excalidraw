@@ -28,3 +28,6 @@ test-report/
 # Playwright browser binaries (installed per machine)
 .playwright-browsers/
 scratchpad/
+
+# Prisma engine cache written by `prisma generate`/`migrate` on this machine
+app/.prisma-cache/

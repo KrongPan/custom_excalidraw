@@ -3,13 +3,14 @@
  * scripts/test-rooms.mjs — rooms (workspaces) end to end.
  *
  * Covers the whole phase-A contract:
- *   - the first boot files every existing board and group in the default room
- *     "ทั่วไป" and the second boot touches nothing;
+ *   - the first boot files every existing board in the default room "ทั่วไป",
+ *     seeds ToDo/InProgress/Done for it, and the second boot touches nothing;
  *   - with no identity the API answers exactly as it did before rooms;
  *   - a room's boards are invisible — 404, list row, thumbnail, download and
  *     websocket — to somebody outside it, while an admin sees everything;
- *   - groups are filed per room and a board can only use its own room's groups;
- *   - moving a board between rooms clears its groups and needs both rooms;
+ *   - every new room starts with the same three statuses, and a board may only
+ *     use its own room's statuses;
+ *   - moving a board between rooms clears its status and needs both rooms;
  *   - room management is owner-only, keeps at least one owner, and a room with
  *     anything in it cannot be deleted;
  *   - the catalogue (the whole library in one page) is refused to a signed-in
@@ -27,7 +28,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readBoardMeta, readGroups, readRooms } from "./lib/metadata.mjs";
+import { readBoardMeta, readRooms, readStatuses } from "./lib/metadata.mjs";
 import WebSocket from "../app/node_modules/ws/index.js";
 
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
@@ -146,14 +147,6 @@ async function seedBeforeRooms(dataDir) {
     await writeFile(join(dataDir, id, "scene.excalidraw"), `${JSON.stringify(scene(title), null, 2)}\n`);
     await writeFile(join(dataDir, id, "meta.json"), `${JSON.stringify({ title }, null, 2)}\n`);
   }
-  await writeFile(
-    join(dataDir, ".groups.json"),
-    `${JSON.stringify(
-      { version: 1, groups: [{ id: "grp_11112222", name: "งาน", color: "blue", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }] },
-      null,
-      2,
-    )}\n`,
-  );
   // the catalogue on disk is a real build: since phase B the page is rendered
   // per request from the manifest, so a hand-written stub would prove nothing
   const gallery = join(dataDir, "gallery");
@@ -204,8 +197,8 @@ const json = (method, value, headers = {}) => ({
 const roomsOf = async (base, headers) => (await api(base, "/api/rooms", { headers })).body.rooms;
 const boardIds = async (base, headers, query = "") =>
   (await api(base, `/api/boards${query}`, { headers })).body.boards.map((board) => board.id);
-const groupIds = async (base, headers, query = "") =>
-  (await api(base, `/api/groups${query}`, { headers })).body.groups.map((group) => group.id);
+const setBoardStatus = (base, id, statusId, headers) =>
+  api(base, `/api/boards/${encodeURIComponent(id)}/status`, json("PUT", { statusId }, headers));
 const patchMeta = (base, id, value, headers) => api(base, `/api/boards/${encodeURIComponent(id)}/meta`, json("PATCH", value, headers));
 const members = async (base, roomId, headers) =>
   (await api(base, `/api/rooms/${roomId}/members`, { headers })).body.members;
@@ -256,7 +249,7 @@ try {
 
   let defaultRoom = "";
 
-  await step("first boot creates the default room and files every board and group", async () => {
+  await step("first boot creates the default room, statuses and files every board", async () => {
     const store = readRooms(dataDir);
     assert.equal(store.version, 1);
     assert.equal(store.rooms.length, 1);
@@ -270,7 +263,7 @@ try {
     for (const id of ["board-a", "board-b"]) {
       assert.equal(readBoardMeta(dataDir, id).roomId, defaultRoom);
     }
-    assert.equal(readGroups(dataDir).groups[0].roomId, defaultRoom);
+    assert.deepEqual(readStatuses(dataDir, defaultRoom).map((status) => status.name), ["ToDo", "InProgress", "Done"]);
   });
 
   await step("a second boot changes nothing", async () => {
@@ -422,7 +415,7 @@ try {
     assert.equal((await api(base, `/gallery/manifest.json?room=${opsRoom}`, { headers: ALICE })).body.roomId, defaultRoom);
     // ?room= names a room the caller cannot see: 404, not an empty list
     assert.equal((await api(base, `/api/boards?room=${opsRoom}`, { headers: ALICE })).status, 404);
-    assert.equal((await api(base, `/api/groups?room=${opsRoom}`, { headers: ALICE })).status, 404);
+    assert.equal((await api(base, `/api/rooms/${opsRoom}/statuses`, { headers: ALICE })).status, 404);
     assert.equal((await api(base, "/api/boards?room=nope", { headers: ALICE })).status, 400);
     // the room she is in is a normal filter
     assert.deepEqual((await boardIds(base, ALICE, `?room=${defaultRoom}`)).sort(), ["board-a", "board-b"]);
@@ -450,54 +443,40 @@ try {
     assert.equal((await roomsOf(base, ADMIN)).find((room) => room.id === defaultRoom).boardCount, 3);
   });
 
-  await step("groups live in one room and a board may only use its own room's", async () => {
-    const made = await api(base, "/api/groups", json("POST", { name: "โพสต์", roomId: designRoom }, ALICE));
-    assert.equal(made.status, 201);
-    assert.equal(made.body.group.roomId, designRoom);
-    // no room named: the everyone room again, and the name is free there
-    const loose = await api(base, "/api/groups", json("POST", { name: "โพสต์" }, ALICE));
-    assert.equal(loose.status, 201);
-    assert.equal(loose.body.group.roomId, defaultRoom);
-    // the same name inside one room is still one name
-    assert.equal((await api(base, "/api/groups", json("POST", { name: "โพสต์", roomId: designRoom }, ALICE))).status, 409);
-    assert.equal((await api(base, "/api/groups", json("POST", { name: "โพสต์" }, ALICE))).status, 409);
-    // a room she cannot see is not a place to file a group
-    assert.equal((await api(base, "/api/groups", json("POST", { name: "ลับ", roomId: opsRoom }, ALICE))).status, 403);
-    assert.equal((await api(base, "/api/groups", json("POST", { name: "ลับ", roomId: "nope" }, ALICE))).status, 400);
-
-    // the list is the union of the rooms she is in, each group with its room
-    const listed = (await api(base, "/api/groups", { headers: ALICE })).body.groups;
-    assert.deepEqual(listed.map((group) => [group.id, group.roomId]).sort(), [
-      ["grp_11112222", defaultRoom],
-      [loose.body.group.id, defaultRoom],
-      [made.body.group.id, designRoom],
-    ].sort());
-    assert.deepEqual((await api(base, `/api/groups?room=${designRoom}`, { headers: ALICE })).body.groups.map((group) => group.id), [made.body.group.id]);
-
-    // a group in a private room is not hers to touch
-    const hidden = await api(base, "/api/groups", json("POST", { name: "แผน", roomId: opsRoom }, ADMIN));
-    assert.equal(hidden.status, 201);
-    assert.equal((await api(base, `/api/groups/${hidden.body.group.id}`, json("PATCH", { name: "x" }, ALICE))).status, 404);
-    assert.equal((await api(base, `/api/groups/${hidden.body.group.id}`, { method: "DELETE", headers: ALICE })).status, 404);
-    // and her board cannot be filed in it
-    assert.equal((await patchMeta(base, posterId, { groupId: hidden.body.group.id }, ALICE)).status, 404);
-    assert.equal((await patchMeta(base, posterId, { groupIds: ["grp_11112222"] }, ALICE)).status, 404, "a default-room group on a design-room board");
-    assert.equal((await patchMeta(base, posterId, { groupId: made.body.group.id }, ALICE)).status, 200);
-    assert.equal(readBoardMeta(dataDir, posterId).groupId, made.body.group.id);
-    // the group in the room it belongs to keeps working
-    assert.equal((await patchMeta(base, looseId, { groupId: "grp_11112222" }, ALICE)).status, 200);
-    assert.equal((await api(base, "/api/groups", { headers: ADMIN })).body.groups.find((g) => g.id === "grp_11112222").count, 1);
+  await step("every new room starts with ToDo, InProgress and Done, the same as the first room", async () => {
+    const statuses = (await api(base, `/api/rooms/${designRoom}/statuses`, { headers: ALICE })).body.statuses;
+    assert.deepEqual(statuses.map((status) => status.name), ["ToDo", "InProgress", "Done"]);
+    assert.deepEqual(statuses.map((status) => status.color), ["slate", "amber", "teal"]);
+    // the room she is not in answers 404, not its status ids
+    assert.equal((await api(base, `/api/rooms/${opsRoom}/statuses`, { headers: ALICE })).status, 404);
+    // a room she cannot see is not a place to add a status either: the refusal
+    // is the room's 404, so it never confirms that room exists
+    assert.equal((await api(base, `/api/rooms/${opsRoom}/statuses`, json("POST", { name: "ลับ" }, ALICE))).status, 404);
+    assert.equal((await api(base, "/api/rooms/nope/statuses", json("POST", { name: "x" }, ALICE))).status, 400);
+    // this room's steps are its own: a status of the other room is refused the
+    // same way the tag routes refuse a tag of the other room
+    const foreign = readStatuses(dataDir, defaultRoom)[0].id;
+    const before = readBoardMeta(dataDir, posterId).statusId;
+    assert.equal((await setBoardStatus(base, posterId, foreign, ALICE)).status, 409);
+    assert.equal(readBoardMeta(dataDir, posterId).statusId, before, "the refused write changed nothing");
+    const own = readStatuses(dataDir, designRoom)[1].id;
+    assert.equal((await setBoardStatus(base, posterId, own, ALICE)).status, 200);
+    assert.equal(readBoardMeta(dataDir, posterId).statusId, own);
+    // a board always sits somewhere: a new one starts at its own room's default
+    const created = await api(base, "/api/boards", json("POST", { name: "ใหม่" }, ALICE));
+    const filedRoom = readBoardMeta(dataDir, created.body.id).roomId;
+    const startStatus = readStatuses(dataDir, filedRoom).find((status) => status.name === "InProgress").id;
+    assert.equal(readBoardMeta(dataDir, created.body.id).statusId, startStatus, "a new board starts at its room's InProgress");
   });
 
-  await step("moving a board needs both rooms and clears the groups", async () => {
+  await step("moving a board needs both rooms and re-keys its status", async () => {
     // bob joins both rooms: he is the one allowed to move board-a around
     assert.equal((await api(base, `/api/rooms/${defaultRoom}/members`, json("POST", { userId: "u-bob" }, BOB))).status, 403, "bob is not in the default room yet");
     assert.equal((await api(base, `/api/rooms/${defaultRoom}/members`, json("POST", { userId: "u-bob" }, ADMIN))).status, 201);
-    assert.equal((await patchMeta(base, "board-a", { groupId: "grp_11112222" }, ADMIN)).status, 200);
-    assert.equal(readBoardMeta(dataDir, "board-a").groupId, "grp_11112222");
+    const todo = readStatuses(dataDir, defaultRoom)[0].id;
+    assert.equal((await setBoardStatus(base, "board-a", todo, ADMIN)).status, 200);
+    assert.equal(readBoardMeta(dataDir, "board-a").statusId, todo);
 
-    // both fields at once is ambiguous, so it is refused
-    assert.equal((await patchMeta(base, "board-a", { roomId: designRoom, groupIds: [] }, BOB)).status, 400);
     // a room that does not exist, and one the mover cannot see
     assert.equal((await patchMeta(base, "board-a", { roomId: "room_00000000" }, BOB)).status, 404);
     assert.equal((await patchMeta(base, "board-a", { roomId: opsRoom }, BOB)).status, 404);
@@ -508,21 +487,20 @@ try {
     const moved = await patchMeta(base, "board-a", { roomId: designRoom }, BOB);
     assert.equal(moved.status, 200);
     assert.equal(moved.body.roomId, designRoom);
-    assert.deepEqual(moved.body.groupIds, [], "a move clears the groups");
+    // a move starts the board at its new room's default: the old room's steps
+    // mean nothing in a room the board did not come from
+    const target = readStatuses(dataDir, designRoom).find((status) => status.name === "InProgress").id;
+    assert.equal(moved.body.statusId, target, "a move re-keys the status to the new room's default");
+    assert.equal(moved.body.status?.id, target);
     const saved = readBoardMeta(dataDir, "board-a");
     assert.equal(saved.roomId, designRoom);
-    // one group per board, so a move leaves a null groupId (no array to keep)
-    assert.equal(saved.groupId ?? null, null);
-    assert.ok(!("groupIds" in saved), "the sidecar carries a single groupId");
+    assert.equal(saved.statusId, target);
     assert.equal(saved.title, "ห้องเอ", "the move keeps the rest of the sidecar");
     // board-a answers in its new room and is gone from the old one
     assert.equal((await api(base, "/api/boards/board-a", { headers: ALICE })).status, 200);
     assert.equal((await boardIds(base, ADMIN, `?room=${defaultRoom}`)).includes("board-a"), false);
     assert.ok((await boardIds(base, ADMIN, `?room=${designRoom}`)).includes("board-a"));
     assert.ok((await boardIds(base, ALICE, `?room=${designRoom}`)).includes("board-a"));
-    // and the group it left behind still exists, holding only what stayed
-    const groups = (await api(base, "/api/groups", { headers: ADMIN })).body.groups;
-    assert.equal(groups.find((group) => group.id === "grp_11112222").count, 1);
   });
 
   await step("only an owner manages a room, and a room keeps one owner", async () => {
@@ -610,7 +588,8 @@ try {
     const refused = await api(base, "/api/boards", json("POST", { name: "ไม่มีห้อง" }, ALICE));
     assert.equal(refused.status, 400);
     assert.match(refused.text, /roomId/);
-    assert.equal((await api(base, "/api/groups", json("POST", { name: "ไม่มีห้อง" }, ALICE))).status, 400);
+    const noRoom = await api(base, `/api/rooms/${defaultRoom}/statuses`, json("POST", { name: "ไม่มีห้อง" }, ALICE));
+    assert.equal(noRoom.status, 404, "a room she cannot see is not a place to add a status");
     // creating a room needs no membership: everybody can start their own
     const own = await api(base, "/api/rooms", json("POST", { name: "ห้องของมัลลอรี" }, MALLORY));
     assert.equal(own.status, 201);

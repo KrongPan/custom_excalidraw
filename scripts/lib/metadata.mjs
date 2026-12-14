@@ -1,9 +1,9 @@
 /**
  * scripts/lib/metadata.mjs — read the metadata database from a test.
  *
- * The suites used to inspect `.groups.json`, `.rooms.json`, `meta.json` and
- * `history/index.json` directly. Those are import-only legacy files now, so the
- * assertions go to the one place the server writes: `DATA_DIR/boards.db`.
+ * The suites used to inspect `.rooms.json`, `meta.json` and `history/index.json`
+ * directly. Those are import-only legacy files now, so the assertions go to the
+ * one place the server writes: `DATA_DIR/boards.db`.
  * Node's built-in sqlite keeps this dependency-free and read-only.
  */
 
@@ -38,15 +38,12 @@ export function readBoardMeta(dataDir, id) {
   try {
     const row = db.prepare('SELECT * FROM "Board" WHERE id = ?').get(id);
     if (!row) return null;
-    const link = db
-      .prepare('SELECT categoryId FROM "BoardCategory" WHERE boardId = ? ORDER BY createdAt ASC LIMIT 1')
-      .get(id);
     // sparse, like the sidecar was: only what was actually stored
     const meta = {};
     if (row.title !== null) meta.title = row.title;
     if (row.subtitle !== null) meta.subtitle = row.subtitle;
     if (row.tags !== null) meta.tags = parseTags(row.tags);
-    if (link) meta.groupId = link.categoryId;
+    if (row.statusId !== null) meta.statusId = row.statusId;
     if (row.roomId !== null) meta.roomId = row.roomId;
     const createdBy = actor(row.createdById, row.createdByName);
     const updatedBy = actor(row.updatedById, row.updatedByName);
@@ -61,24 +58,14 @@ export function readBoardMeta(dataDir, id) {
   }
 }
 
-/** The shape `.groups.json` had: `{ version: 1, groups: [...] }`. */
-export function readGroups(dataDir) {
+/** The room's statuses in their own order, as `GET /api/rooms/:id/statuses` lists them. */
+export function readStatuses(dataDir, roomId) {
   const db = open(dataDir);
   try {
-    const rows = db.prepare('SELECT * FROM "Category" ORDER BY createdAt ASC, id ASC').all();
-    return {
-      version: 1,
-      groups: rows.map((row) => {
-        const group = { id: row.id, name: row.name, color: row.color, roomId: row.roomId };
-        const createdBy = actor(row.createdById, row.createdByName);
-        const updatedBy = actor(row.updatedById, row.updatedByName);
-        if (createdBy) group.createdBy = createdBy;
-        if (updatedBy) group.updatedBy = updatedBy;
-        group.createdAt = iso(row.createdAt);
-        group.updatedAt = iso(row.updatedAt);
-        return group;
-      }),
-    };
+    return db
+      .prepare('SELECT * FROM "Status" WHERE roomId = ? ORDER BY "order" ASC, id ASC')
+      .all(roomId)
+      .map((row) => ({ id: row.id, roomId: row.roomId, name: row.name, color: row.color, order: row.order }));
   } finally {
     db.close();
   }

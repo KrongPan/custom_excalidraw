@@ -565,6 +565,20 @@ async function newPage(cdp, url) {
       }
       return result.result.value;
     },
+    // The fold is saved per room (`boards-bar:<room>`), so the probe has to
+    // write and read the key of the room the page actually rendered.
+    async setBarFold(value) {
+      return page.eval(`(() => {
+        const key = "boards-bar:" + (document.body.dataset.room || "");
+        try {
+          if (${JSON.stringify(value)} === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, ${JSON.stringify(value)});
+          return localStorage.getItem(key);
+        } catch (error) {
+          return null;
+        }
+      })()`);
+    },
     async viewport(width, height, mobile) {
       await send("Emulation.setDeviceMetricsOverride", {
         width,
@@ -642,7 +656,8 @@ const MEASURE = `(() => {
     return { left: r.left, top: r.top, width: r.width, height: r.height, bottom: r.bottom, right: r.right };
   };
   const top = document.querySelector(".top");
-  const groupbar = document.querySelector("#groupbar");
+  // the สถานะ/Tag bar replaced the group bar; the sticky checks follow it here
+  const groupbar = document.getElementById("filterbar");
   const header = document.querySelector("header");
   const card = document.querySelector(".card");
   const search = document.querySelector("#q");
@@ -658,6 +673,7 @@ const MEASURE = `(() => {
     topPosition: getComputedStyle(top).position,
     groupbar: groupbar && !groupbar.hidden ? box(groupbar) : null,
     groupbarPosition: groupbar ? getComputedStyle(groupbar).position : null,
+    filterbar: document.getElementById("filterbar") ? box(document.getElementById("filterbar")) : null,
     headerDisplay: getComputedStyle(header).display,
     headerBox: box(header),
     card: card ? box(card) : null,
@@ -836,7 +852,7 @@ const ROW = `(() => {
     theme: b("#theme-toggle"),
     app: b(".app-link"),
     top: b(".top"),
-    groupbar: b("#groupbar"),
+    groupbar: b("#filterbar"),
     card: b(".card"),
     h1: b("header h1"),
     groupChips: [...document.querySelectorAll("#group-chips .chip")].map((el) => el.textContent.trim()),
@@ -982,20 +998,26 @@ const TOAST = `(() => {
 })()`;
 
 // ---------------------------------------------------------------------------
-// The collapsible bar. Its height lives on #groupwrap (the single-cell grid
-// whose row goes 1fr -> 0fr); #groupbar itself keeps its full box inside the
+// The collapsible bar. Its height lives on #filterwrap (the single-cell grid
+// whose row goes 1fr -> 0fr); #filterbar itself keeps its full box inside the
 // clipped row, so the wrapper is what has to be sampled.
 // ---------------------------------------------------------------------------
 
 const BAR_STATE = `(() => {
-  const wrap = document.getElementById("groupwrap");
+  const wrap = document.getElementById("filterwrap");
   const bar = document.getElementById("groupbar");
   const header = document.querySelector("header");
   const card = document.querySelector(".card");
   const toggle = document.getElementById("bar-toggle");
+  const summary = document.getElementById("bar-summary");
   const round = (value) => Math.round(value * 100) / 100;
   return {
     wrap: Boolean(wrap),
+    // the chips are hidden (not removed) while folded: they leave the tab
+    // order through the root's flag, so a folded chip must read as unreachable
+    folded: document.documentElement.getAttribute("data-bar") === "folded",
+    summaryHidden: summary ? summary.hidden : null,
+    summaryText: summary ? summary.textContent.trim() : null,
     wrapHeight: wrap ? round(wrap.getBoundingClientRect().height) : null,
     rows: wrap ? getComputedStyle(wrap).gridTemplateRows : null,
     barHidden: bar ? bar.hidden : null,
@@ -1008,14 +1030,14 @@ const BAR_STATE = `(() => {
     toggleHidden: toggle ? toggle.hidden : null,
     stored: (() => {
       try {
-        return localStorage.getItem("boards-bar");
+        return localStorage.getItem("boards-bar:" + (document.body.dataset.room || ""));
       } catch {
         return null;
       }
     })(),
     headerHeight: header ? round(header.getBoundingClientRect().height) : null,
     cardTop: card ? round(card.getBoundingClientRect().top + window.scrollY) : null,
-    chips: [...document.querySelectorAll("#groupbar .chip, #groupbar #group-new")].length,
+    chips: [...document.querySelectorAll("#filterbar .chip, #filterbar .viewby-btn")].length,
     transitions: document.getAnimations().filter((a) => a.constructor.name === "CSSTransition")
       .length,
   };
@@ -1025,7 +1047,7 @@ const BAR_STATE = `(() => {
 // for one measurement and put it straight back, which is the old display:none
 // box without any of the animation.
 const BAR_SNAP_REF = `(() => {
-  const wrap = document.getElementById("groupwrap");
+  const wrap = document.getElementById("filterwrap");
   const header = document.querySelector("header");
   const card = document.querySelector(".card");
   const round = (value) => Math.round(value * 100) / 100;
@@ -1043,7 +1065,7 @@ const BAR_SNAP_REF = `(() => {
 // 40ms is the cadence the fold is judged at: dense enough to see a 240ms slide
 // as several distinct heights, sparse enough to stay cheap.
 const BAR_SAMPLE_START = `(() => {
-  const wrap = document.getElementById("groupwrap");
+  const wrap = document.getElementById("filterwrap");
   const header = document.querySelector("header");
   const card = document.querySelector(".card");
   const round = (value) => Math.round(value * 100) / 100;
@@ -1070,7 +1092,7 @@ const BAR_SAMPLE_STOP = `(() => {
 // Frame-by-frame instead of a timer: a fold that is supposed to be instant has
 // to be caught inside a single frame.
 const BAR_FRAME_START = `(() => {
-  const wrap = document.getElementById("groupwrap");
+  const wrap = document.getElementById("filterwrap");
   const round = (value) => Math.round(value * 100) / 100;
   window.__barFrames = [];
   const started = performance.now();
@@ -1093,7 +1115,7 @@ const BAR_FRAME_START = `(() => {
 const BAR_BOOT_SOURCE = `(() => {
   window.__barBoot = [];
   const tick = () => {
-    const wrap = document.getElementById("groupwrap");
+    const wrap = document.getElementById("filterwrap");
     if (wrap) {
       window.__barBoot.push({
         t: Math.round(performance.now()),
@@ -1266,7 +1288,7 @@ async function tabThrough(page, presses) {
           tag: el.tagName,
           id: el.id || "",
           label: label.slice(0, 18),
-          inBar: Boolean(el.closest && el.closest("#groupwrap")),
+          inBar: Boolean(el.closest && el.closest("#filterbar")),
         };
       })()`),
     );
@@ -1975,57 +1997,6 @@ async function measureZeroBoards(page, emptyBase, base) {
 }
 
 /* ------------------------------------------------- zero groups, real boards */
-const FIRST_GROUP_STATE = `(() => {
-  const shown = (el) => {
-    if (!el) return false;
-    const rect = el.getBoundingClientRect();
-    const style = getComputedStyle(el);
-    return rect.width > 0 && rect.height > 0 && style.display !== "none" &&
-      style.visibility !== "hidden" && !el.closest("[inert]");
-  };
-  const bar = document.getElementById("groupbar");
-  const wrap = document.getElementById("groupwrap");
-  const add = document.getElementById("group-new");
-  const toggle = document.getElementById("bar-toggle");
-  const rect = add.getBoundingClientRect();
-  const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-  return {
-    barHidden: bar.hidden,
-    barVisible: shown(bar),
-    barHeight: Math.round(bar.getBoundingClientRect().height * 100) / 100,
-    wrapInert: wrap.inert,
-    addVisible: shown(add),
-    addHit: !!hit && (hit === add || add.contains(hit)),
-    chips: document.querySelectorAll("#group-chips .chip").length,
-    toggleHidden: toggle.hidden,
-    toggleShown: shown(toggle),
-    dataBar: document.documentElement.getAttribute("data-bar"),
-    dataBarEmpty: document.documentElement.getAttribute("data-bar-empty"),
-    storedBar: (() => { try { return localStorage.getItem("boards-bar"); } catch (error) { return null; } })(),
-    text: bar.textContent.trim(),
-  };
-})()`;
-
-const FIRST_GROUP_CREATED = `(() => {
-  const chips = [...document.querySelectorAll("#group-chips .chip")];
-  const group = chips.find((chip) => chip.dataset.group && chip.dataset.group !== "all");
-  const toggle = document.getElementById("bar-toggle");
-  return {
-    chipCount: chips.length,
-    groupId: group ? group.dataset.group : "",
-    groupText: group ? group.textContent.trim() : "",
-    sections: [...document.querySelectorAll(".board-section")].map((section) => section.dataset.group),
-    toggleHidden: toggle.hidden,
-    toggleShown: !toggle.hidden && toggle.getClientRects().length > 0,
-    dataBarEmpty: document.documentElement.getAttribute("data-bar-empty"),
-    barHidden: document.getElementById("groupbar").hidden,
-    chipRowHidden: document.getElementById("group-chips").hidden,
-    toast: document.getElementById("toast").textContent,
-    noReload: window.__probeNoReload === 1,
-    storedBar: (() => { try { return localStorage.getItem("boards-bar"); } catch (error) { return null; } })(),
-  };
-})()`;
-
 const ZERO_PICK = `(() => {
   const card = document.querySelector(".card");
   const pick = card && card.querySelector(".group-pick");
@@ -2049,234 +2020,7 @@ const ZERO_PICK = `(() => {
   };
 })()`;
 
-const GROUP_DIALOG = `(() => {
-  const modal = document.getElementById("group-modal");
-  return {
-    open: !modal.hidden,
-    title: document.getElementById("group-modal-title").textContent,
-    sub: document.getElementById("group-modal-sub").textContent,
-    focused: document.activeElement === document.getElementById("group-name"),
-  };
-})()`;
 
-async function measureFirstGroup(page, zeroBase, zero, width, theme, folded) {
-  await mkdir(FIRST_SHOTS, { recursive: true });
-  const tag = `${width}px ${theme}${folded ? " · folded" : ""}`;
-  const name = `กลุ่มแรก ${width} ${theme}${folded ? " พับ" : ""}`;
-  const phone = width <= 520;
-  const shot = (suffix) =>
-    page.shot(`firstgroup-${width}-${theme}${folded ? "-folded" : ""}-${suffix}`, FIRST_SHOTS);
-
-  // the zero fixture has its own origin, so the first navigation also gives
-  // localStorage somewhere to live
-  await page.viewport(width, phone ? 852 : 900, phone);
-  await page.goto(zeroBase);
-  await page.eval(
-    `localStorage.setItem("boards-theme", ${JSON.stringify(theme)});` +
-      (folded
-        ? ' localStorage.setItem("boards-bar", "folded");'
-        : ' localStorage.removeItem("boards-bar");'),
-  );
-  await page.emulateMedia("light");
-  zero.groupList.splice(0);
-  zero.groupSeq = 0;
-  zero.membership.clear();
-  zero.patches.splice(0);
-  zero.lastGroup = null;
-  await page.goto(zeroBase);
-  await waitForPage(
-    page,
-    'document.getElementById("groupbar").hidden === false && document.getElementById("group-new").getClientRects().length > 0',
-    "the empty group bar",
-  );
-  await sleep(360); // let a saved fold finish being overridden
-  const before = await page.eval(FIRST_GROUP_STATE);
-  await shot("empty");
-  check(
-    before.barVisible && before.addVisible && !before.barHidden,
-    `${tag}: zero groups still shows the "+ กลุ่มใหม่" chip`,
-    before.text,
-  );
-  check(before.addHit, `${tag}: the create chip is the top element at its centre`);
-  check(
-    before.chips === 0 && before.chipRowHidden !== false,
-    `${tag}: no "ทั้งหมด" chip when there is nothing to filter`,
-    `${before.chips} chip(s)`,
-  );
-  check(
-    before.toggleHidden && !before.toggleShown,
-    `${tag}: the fold toggle stays hidden with zero groups`,
-  );
-  check(!before.wrapInert, `${tag}: the empty bar is not inert`);
-  check(
-    before.dataBarEmpty === "1" && before.barHeight > 20,
-    `${tag}: a saved fold cannot hide the only create button`,
-    `data-bar=${before.dataBar} · ${before.barHeight}px`,
-  );
-  if (folded) {
-    check(
-      before.storedBar === "folded",
-      `${tag}: the saved fold preference is kept, not rewritten`,
-      String(before.storedBar),
-    );
-  }
-
-  await page.eval("window.__probeNoReload = 1");
-  await page.eval('document.getElementById("group-new").click()');
-  await sleep(180);
-  const dialog = await page.eval(GROUP_DIALOG);
-  check(
-    dialog.open && /กลุ่มใหม่/.test(dialog.title),
-    `${tag}: clicking the chip opens the create dialog`,
-    dialog.title,
-  );
-  await page.eval(
-    `(() => { const input = document.getElementById("group-name"); input.value = ${JSON.stringify(name)}; })()`,
-  );
-  await page.eval('document.getElementById("group-save").click()');
-  await waitForNode(() => zero.groupList.length === 1, "the bar-flow POST /api/groups");
-  await waitForPage(
-    page,
-    'document.querySelectorAll("#group-chips .chip[data-group]:not([data-group=all])").length === 1',
-    "the first group chip",
-  );
-  await sleep(320);
-  const created = await page.eval(FIRST_GROUP_CREATED);
-  const groupId = zero.groupList[0].id;
-  check(
-    zero.lastGroup && zero.lastGroup.name === name && created.groupId === groupId,
-    `${tag}: saving a name creates the group through the API`,
-    `${groupId} · ${created.groupText}`,
-  );
-  check(
-    created.groupText.includes(name),
-    `${tag}: the new chip appears without a reload`,
-    created.groupText,
-  );
-  check(
-    !created.toggleHidden && created.toggleShown && !created.barHidden && !created.chipRowHidden,
-    `${tag}: chips and the fold toggle appear with the first group`,
-  );
-  check(created.dataBarEmpty === null, `${tag}: the empty-bar override is gone`);
-  check(
-    created.sections.includes(groupId) && created.sections.includes("__none__"),
-    `${tag}: sections replace the flat grid`,
-    created.sections.join(", "),
-  );
-  check(created.noReload, `${tag}: the first group was created in place, no navigation`);
-  check(
-    created.storedBar === (folded ? "folded" : null),
-    `${tag}: creating the first group does not rewrite the fold preference`,
-    String(created.storedBar),
-  );
-  await shot("created");
-
-  // ------------------------------------------------- from a board's popover
-  zero.groupList.splice(0);
-  zero.groupSeq = 0;
-  zero.membership.clear();
-  zero.patches.splice(0);
-  zero.lastGroup = null;
-  await page.goto(zeroBase);
-  await waitForPage(
-    page,
-    'document.getElementById("groupbar").hidden === false && !!document.querySelector(".card .group-pick") && !document.querySelector(".card .group-pick").hidden',
-    "zero groups again",
-  );
-  await page.eval('window.__probeNoReload = 1');
-  await page.eval('document.querySelector(".card .group-pick").scrollIntoView({ block: "center" })');
-  await sleep(160);
-  const pickBefore = await page.eval(ZERO_PICK);
-  check(
-    pickBefore.pickVisible && /ไม่มีกลุ่ม/.test(pickBefore.triggerText),
-    `${tag}: a board still offers its group control`,
-    pickBefore.triggerText,
-  );
-  await page.eval('document.querySelector(".card button.card-group").click()');
-  await sleep(180);
-  const menu = await page.eval(ZERO_PICK);
-  check(
-    menu.menuOpen && menu.createVisible && menu.createText === "+ กลุ่มใหม่",
-    `${tag}: the empty popover offers "+ กลุ่มใหม่"`,
-    menu.createText,
-  );
-  check(
-    menu.checkboxes === 0 && menu.clearButtons === 0,
-    `${tag}: the empty popover has no checklist and no clear action`,
-  );
-  check(menu.createHit, `${tag}: the popover create action is the top element at its centre`);
-  await shot("popover");
-  await page.eval('document.querySelector(".card .group-create").click()');
-  await sleep(180);
-  const assignDialog = await page.eval(GROUP_DIALOG);
-  check(
-    assignDialog.open && assignDialog.sub.includes(pickBefore.title),
-    `${tag}: the popover action opens the same dialog, naming the board`,
-    assignDialog.sub,
-  );
-  await page.eval(
-    `(() => { const input = document.getElementById("group-name"); input.value = ${JSON.stringify(name)}; })()`,
-  );
-  await page.eval('document.getElementById("group-save").click()');
-  await waitForNode(() => zero.groupList.length === 1, "the card-flow POST /api/groups");
-  const createdId = zero.groupList[0].id;
-  const cardSelector = `.board-section[data-group="${createdId}"] .card[data-slug="${pickBefore.slug}"]`;
-  // assigning the new กลุ่ม closes the popover by design: the board is filed and
-  // the card says so, so the landing is a card in the section with a closed menu
-  await waitForPage(
-    page,
-    `(() => {
-      const card = document.querySelector(${JSON.stringify(cardSelector)});
-      const menu = card && card.querySelector(".group-menu");
-      return !!card && !!menu && menu.hidden;
-    })()`,
-    "the board filed into the new section",
-  );
-  await waitForNode(() => zero.patches.length === 1, "the membership PATCH");
-  await sleep(240);
-  const assigned = await page.eval(`(() => {
-    const card = document.querySelector(${JSON.stringify(cardSelector)});
-    const pick = card && card.querySelector(".group-pick");
-    const menu = card && card.querySelector(".group-menu");
-    return {
-      inSection: !!card,
-      label: pick ? pick.querySelector(".lbl").textContent : "",
-      menuOpen: !!menu && !menu.hidden,
-      checked: menu
-        ? [...menu.querySelectorAll("input[type=radio]")].filter((box) => box.checked).map((box) => box.value)
-        : [],
-      noReload: window.__probeNoReload === 1,
-      toggleShown: !document.getElementById("bar-toggle").hidden,
-      sections: [...document.querySelectorAll(".board-section")].map((section) => section.dataset.group),
-      toast: document.getElementById("toast").textContent,
-    };
-  })()`);
-  check(
-    zero.patches[0] && zero.patches[0].slug === pickBefore.slug &&
-      zero.patches[0].groupIds.length === 1 && zero.patches[0].groupIds[0] === createdId,
-    `${tag}: the board joins the new group with one PATCH`,
-    JSON.stringify(zero.patches[0] || null),
-  );
-  check(
-    assigned.inSection && assigned.label === name && assigned.checked.includes(createdId),
-    `${tag}: assigning works — the card sits under the new group, ticked`,
-    `${assigned.label} · [${assigned.checked.join(", ")}]`,
-  );
-  check(!assigned.menuOpen, `${tag}: the popover closes once the new กลุ่ม holds the board`);
-  check(
-    assigned.sections.includes(createdId) && assigned.sections.includes("__none__") &&
-      assigned.toggleShown,
-    `${tag}: the normal sections and toggle are in place after assigning`,
-  );
-  check(
-    assigned.noReload && /สร้างกลุ่ม/.test(assigned.toast),
-    `${tag}: the popover path never reloads and confirms the creation`,
-    assigned.toast,
-  );
-  await page.eval('document.querySelector(".card .group-pick").scrollIntoView({ block: "center" })');
-  await sleep(160);
-  await shot("assigned");
-}
 
 // ---------------------------------------------------------------------------
 // The fold itself: sampled heights while it runs, the resting layout at both
@@ -2291,7 +2035,7 @@ async function measureBarFold(page, base, width, theme) {
   const phone = width <= 640;
   await page.viewport(width, phone ? 852 : 900, phone);
   await page.emulateMedia(theme);
-  await page.eval('localStorage.setItem("boards-bar", "open")');
+  await page.setBarFold("open");
   await page.goto(base);
   const visibility = await page.activate();
   check(
@@ -2305,7 +2049,7 @@ async function measureBarFold(page, base, width, theme) {
   check(
     open.wrap && open.chips > 0 && open.expanded === "true" && open.barHidden === false,
     `${at}: the bar starts open with its chips`,
-    `wrap=${open.wrap} chips=${open.chips} aria-expanded=${open.expanded} groupbar.hidden=${open.barHidden}`,
+    `wrap=${open.wrap} chips=${open.chips} aria-expanded=${open.expanded} hidden=${open.barHidden}`,
   );
   check(
     open.anim === "1" && open.transitions === 0,
@@ -2354,10 +2098,16 @@ async function measureBarFold(page, base, width, theme) {
     `${at}: aria-expanded and the saved choice follow the fold`,
     `aria-expanded=${folded.expanded} boards-bar=${folded.stored} data-bar=${folded.dataBar}`,
   );
+  // folded, the one-line summary says what the hidden bar holds
+  check(
+    folded.summaryHidden === false && /สถานะ/.test(folded.summaryText || ""),
+    `${at}: a folded bar shows a one-line summary`,
+    `hidden=${folded.summaryHidden} text=${JSON.stringify(folded.summaryText)}`,
+  );
   check(
     folded.inert === true && folded.barVisibility === "hidden" && folded.barHidden === false,
     `${at}: a folded bar keeps its DOM but leaves the a11y tree`,
-    `inert=${folded.inert} visibility=${folded.barVisibility} groupbar.hidden=${folded.barHidden}`,
+    `inert=${folded.inert} visibility=${folded.barVisibility} hidden=${folded.barHidden}`,
   );
   check(
     folded.transitions === 0 && folded.barOpacity === 0,
@@ -2394,7 +2144,8 @@ async function measureBarFold(page, base, width, theme) {
     `${reopened.wrapHeight}px (expected ${open.wrapHeight}px), aria-expanded=${reopened.expanded}`,
   );
   check(
-    reopened.transitions === 0 && reopened.inert === false && reopened.barVisibility === "visible",
+    reopened.transitions === 0 && reopened.inert === false && reopened.barVisibility === "visible" &&
+      reopened.summaryHidden === true,
     `${at}: the open bar is interactive again`,
     `running=${reopened.transitions} inert=${reopened.inert} visibility=${reopened.barVisibility}`,
   );
@@ -2438,7 +2189,7 @@ async function measureBarFold(page, base, width, theme) {
 
   // a page that boots folded must be folded on its first frame
   const initId = await page.addInitScript(BAR_BOOT_SOURCE);
-  await page.eval('localStorage.setItem("boards-bar", "folded")');
+  await page.setBarFold("folded");
   await page.goto(base);
   const boot = await page.eval("window.__barBoot || []");
   await page.removeInitScript(initId);
@@ -2460,7 +2211,7 @@ async function measureBarFold(page, base, width, theme) {
   );
 
   // reduced motion: the same fold, without a single in-between frame
-  await page.eval('localStorage.setItem("boards-bar", "open")');
+  await page.setBarFold("open");
   await page.emulateMedia(theme, [{ name: "prefers-reduced-motion", value: "reduce" }]);
   await page.goto(base);
   const calmOpen = await page.eval(BAR_STATE);
@@ -2489,7 +2240,7 @@ async function measureBarFold(page, base, width, theme) {
 
   // back to a normal motion preference, and stills taken mid-slide
   await page.emulateMedia(theme);
-  await page.eval('localStorage.setItem("boards-bar", "open")');
+  await page.setBarFold("open");
   await page.goto(base);
   await mkdir(FOLD_SHOTS, { recursive: true });
   await page.eval('document.getElementById("bar-toggle").click()');
@@ -2941,9 +2692,9 @@ function readPng(file) {
   };
 }
 
-// The strip between the bottom of the group panel and the first section header.
+// The strip between the bottom of the filter bar and the first section header.
 const BAR_STRIP = `(() => {
-  const bar = document.getElementById("groupbar");
+  const bar = document.getElementById("filterbar");
   const head = document.querySelector("#sections .sect-head");
   if (!bar || !head) return null;
   const barBox = bar.getBoundingClientRect();
@@ -2959,15 +2710,15 @@ const BAR_STRIP = `(() => {
 })()`;
 
 async function measureGroupBarGap(page, base, width, theme) {
-  const tag = `group panel gap @${width} ${theme}`;
+  const tag = `filter bar gap @${width} ${theme}`;
   await page.viewport(width, 852, true);
   await openThemed(page, base, theme);
   await setBentoView(page);
   const strip = await page.eval(BAR_STRIP);
   check(
     Boolean(strip) && strip.height >= 8 && strip.width > 100,
-    `${tag}: the panel has a gap under it to look at`,
-    strip ? `${strip.width}x${strip.height}px at ${strip.x},${strip.y}` : "no panel",
+    `${tag}: the bar has a gap under it to look at`,
+    strip ? `${strip.width}x${strip.height}px at ${strip.x},${strip.y}` : "no bar",
   );
   if (!strip || strip.height < 1) return;
   const dir = path.join(TMP_ROOT, "shots");
@@ -2975,7 +2726,7 @@ async function measureGroupBarGap(page, base, width, theme) {
   await page.eval(`(() => {
     const style = document.createElement("style");
     style.id = "probe-hide-groupbar";
-    style.textContent = "#groupbar { visibility: hidden !important }";
+    style.textContent = "#filterbar { visibility: hidden !important }";
     document.head.append(style);
   })()`);
   await sleep(160);
@@ -3096,11 +2847,10 @@ async function main() {
   await buildSite(shotFixture.dataDir, shotFixture.siteDir);
 
   const state = { boards: "ok", groups: "ok" };
-  const zeroState = { boards: "ok", groups: "ok" };
   const [httpPort, debugPort, emptyPort, zeroPort, roomsPort, cardsPort] = await freePorts(6);
   const server = await serve(siteDir, dataDir, httpPort, state);
   const emptyServer = await serve(emptySite, emptyData, emptyPort);
-  const zeroServer = await serve(zeroSite, zeroData, zeroPort, zeroState);
+  const zeroServer = await serve(zeroSite, zeroData, zeroPort);
   const roomsServer = await serve(roomsSite, roomsData, roomsPort);
   const cardsServer = await serve(cardsSite, cardsData, cardsPort);
   const cdp = await launchChrome(debugPort, path.join(TMP_ROOT, "chrome"));
@@ -3140,8 +2890,6 @@ async function main() {
     await measureEmpty(page);
     await measureBanners(page, base, state);
     await measureZeroBoards(page, emptyBase, base);
-    await measureFirstGroup(page, zeroBase, zeroState, 393, "light", false);
-    await measureFirstGroup(page, zeroBase, zeroState, 393, "light", true);
     await measureJunkText(page, base, roomsBase, "light");
     folds.push(await measureBarFold(page, base, 393, "light"));
 
@@ -3164,8 +2912,6 @@ async function main() {
     // The pre-paint script must put the dark theme-color back on a reload.
     await page.goto(base);
     await measureThemeColor(page, "dark");
-    await measureFirstGroup(page, zeroBase, zeroState, 393, "dark", false);
-    await measureFirstGroup(page, zeroBase, zeroState, 393, "dark", true);
     folds.push(await measureBarFold(page, base, 393, "dark"));
     summary.phone = { lightShot, scrolledShot, darkShot, darkScrolled };
     await page.close();
@@ -3187,8 +2933,6 @@ async function main() {
     await measureEmpty(page);
     await measureBanners(page, base, state);
     await measureZeroBoards(page, emptyBase, base);
-    await measureFirstGroup(page, zeroBase, zeroState, 1400, "light", false);
-    await measureFirstGroup(page, zeroBase, zeroState, 1400, "light", true);
     await measureJunkText(page, base, roomsBase, "light");
     folds.push(await measureBarFold(page, base, 1400, "light"));
     const desktopLight = await page.shot("gallery-1400-light");
@@ -3200,8 +2944,6 @@ async function main() {
     await measureContrast(page);
     const desktopDarkPreview = await measurePreviewCover(page, 1400, "dark");
     await measureModals(page);
-    await measureFirstGroup(page, zeroBase, zeroState, 1400, "dark", false);
-    await measureFirstGroup(page, zeroBase, zeroState, 1400, "dark", true);
     folds.push(await measureBarFold(page, base, 1400, "dark"));
     const desktopDark = await page.shot("gallery-1400-dark");
     summary.desktop = { desktopLight, desktopDark };

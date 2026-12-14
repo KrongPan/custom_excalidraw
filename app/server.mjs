@@ -30,7 +30,7 @@
  *   BUILD_DATE   build stamp shown by /api/health (default "dev")
  *   DATABASE_URL Prisma connection string (default file:<DATA_DIR>/boards.db)
  *
- * Metadata (rooms, members, categories, board meta, history annotations) is in
+ * Metadata (rooms, members, statuses, tags, board meta, history annotations) is in
  * the database through db.mjs; the scene and its history snapshots are files.
  * The old JSON sidecars are imported once and then only read.
  *
@@ -1177,11 +1177,9 @@ async function stampMetaActor(id, actor, { created = false } = {}) {
 
 /*
  * Board metadata lives in the database (app/db.mjs), not in a sidecar file:
- * { title, subtitle, tags, groupId, roomId, type }. `type` is `excalidraw`
- * unless the board was created as drawDB, and every legacy board defaults to
- * Excalidraw. A board belongs to at most one group; the older `groupIds`
- * array is still read on the way in (its first live entry wins) so rows
- * written by the many-to-many release keep working.
+ * { title, subtitle, tags, roomId, type }. `type` is `excalidraw` unless the
+ * board was created as drawDB, and every legacy board defaults to Excalidraw.
+ * The board's status and tags are their own tables (Status, BoardTag).
  */
 
 const META_TITLE_MAX = 120;
@@ -1200,38 +1198,11 @@ async function clearMeta(id) {
 }
 
 /**
- * The one group of a board, or null. `groupId` is the stored form; a sidecar
- * written by the many-to-many release still carries `groupIds`, and the first
- * live entry of it wins. When a live group set is given, an id that no longer
- * exists in `.groups.json` reads as "no group" — it is never written back by
- * the next patch.
+ * Public shape: the title always exists (falls back to the board id), `status`
+ * is the board's one status as the status list shows it, and `tagDetails` are
+ * its tags.
  */
-const isGroupId = (value) => typeof value === "string" && value.length > 0;
-
-function groupIdOf(meta, live = null) {
-  const raw = Array.isArray(meta?.groupIds) ? meta.groupIds.filter(isGroupId) : [];
-  if (raw.length) {
-    // the first id that still exists — a dead one in front does not shadow the rest
-    return live ? raw.find((id) => live.has(id)) || null : raw[0];
-  }
-  const single = isGroupId(meta?.groupId) ? meta.groupId : null;
-  if (!single) return null;
-  return live && !live.has(single) ? null : single;
-}
-
-/** The ids `.groups.json` currently holds; membership is filtered against it. */
-async function liveGroupIds() {
-  const { groups } = await readGroupStore();
-  return new Set(groups.map((group) => group.id));
-}
-
-/**
- * Public shape: the title always exists (falls back to the board id) and
- * `groupId` is the board's one group (or null). `groupIds` rides along as
- * []/[id] so cards built by the many-to-many release and older clients keep
- * reading a membership out of it.
- */
-function metaView(id, meta, { groupId = groupIdOf(meta), roomId, tagDetails = [] } = {}) {
+function metaView(id, meta, { roomId, tagDetails = [], status = null } = {}) {
   // the room the board sits in, as the caller resolved it (the default room
   // stands in for a board whose meta.json predates rooms)
   const filed = typeof meta?.roomId === "string" ? meta.roomId.trim() : "";
@@ -1239,12 +1210,14 @@ function metaView(id, meta, { groupId = groupIdOf(meta), roomId, tagDetails = []
     id,
     title: typeof meta?.title === "string" && meta.title ? meta.title : id,
     subtitle: typeof meta?.subtitle === "string" ? meta.subtitle : "",
-    // the legacy string array stays for clients that already read it; the new
-    // rows are additive and carry their own source (board or group)
+    // the legacy string array stays for clients that already read it
     tags: Array.isArray(meta?.tags) ? meta.tags.map(String) : [],
     tagDetails: Array.isArray(tagDetails) ? tagDetails : [],
-    groupId: groupId || null,
-    groupIds: groupId ? [groupId] : [],
+    status: status || null,
+    // the id alone, so a client that patches a board can keep its status. Every
+    // board has one (the schema enforces it), so this is never null in practice;
+    // the null survives only for a store that has drifted.
+    statusId: status ? status.id : null,
     roomId: roomId || (ROOM_ID_RE.test(filed) ? filed : null),
     type: boardTypeOf(meta),
   };
@@ -1257,9 +1230,9 @@ async function apiMetaGet(res, req, id) {
     res,
     200,
     metaView(id, access.meta, {
-      groupId: groupIdOf(access.meta, await liveGroupIds()),
       roomId: access.room?.id,
       tagDetails: await dbStore.getEffectiveTags(id),
+      status: await statusOf(access.room?.id, (await dbStore.statusesForBoards([id]))[id]),
     }),
   );
 }
@@ -1280,19 +1253,11 @@ async function apiMetaPatch(res, req, id) {
     return fail(res, 400, "expected a JSON object");
   }
 
-  // one endpoint, independent keys: a rename does not touch the group and a
-  // membership write does not rename (unknown keys stay ignored, as before)
+  // one endpoint, independent keys: a rename does not move the board and a
+  // move does not rename (unknown keys stay ignored, as before)
   const hasTitle = "title" in body;
-  const hasGroupIds = "groupIds" in body;
-  const hasGroupId = "groupId" in body;
   const hasRoom = "roomId" in body;
-  const hasMembership = hasGroupIds || hasGroupId;
-  if (hasGroupIds && hasGroupId) return fail(res, 400, "send either groupIds or groupId");
-  // a move clears the group: it belongs to the room the board is leaving
-  if (hasRoom && hasMembership) return fail(res, 400, "a move clears the group: send either roomId or groupId");
-  if (!hasTitle && !hasMembership && !hasRoom) {
-    return fail(res, 400, 'expected "title", "groupId"/"groupIds" or "roomId" to be set');
-  }
+  if (!hasTitle && !hasRoom) return fail(res, 400, 'expected "title" or "roomId" to be set');
 
   let title = "";
   if (hasTitle) {
@@ -1300,41 +1265,6 @@ async function apiMetaPatch(res, req, id) {
     title = body.title.trim();
     if ([...title].length > META_TITLE_MAX) {
       return fail(res, 400, `title is longer than ${META_TITLE_MAX} characters`);
-    }
-  }
-
-  // groupId: the board's whole membership — null (or "") ungroups it, a string
-  // files it in exactly that group. The array shape of the many-to-many
-  // release is still accepted while old clients are around, but it may hold at
-  // most one id: a board belongs to one group now. Members are only checked for
-  // existence further down, under the group lock: "grp_nope" is an unknown id
-  // (404), not a malformed one (400), which is what the UI toasts.
-  let wantedGroup; // undefined = untouched, null = ungrouped, "<id>" = exactly that
-  if (hasGroupIds) {
-    if (!Array.isArray(body.groupIds) || body.groupIds.some((id) => typeof id !== "string")) {
-      return fail(res, 400, 'expected "groupIds" to be an array of strings');
-    }
-    if (body.groupIds.length > 1) {
-      return fail(res, 400, "a board holds one group: send at most one id in \"groupIds\"");
-    }
-    if (!body.groupIds.length) {
-      wantedGroup = null;
-    } else {
-      const wanted = body.groupIds[0].trim();
-      if (!wanted) return fail(res, 400, 'expected "groupIds" to be an array of strings');
-      wantedGroup = wanted;
-    }
-  } else if (hasGroupId) {
-    // the same key the UI sends: one id, or null to leave every group
-    if (body.groupId === null) {
-      wantedGroup = null;
-    } else if (typeof body.groupId === "string") {
-      const wanted = body.groupId.trim();
-      if (!wanted) wantedGroup = null;
-      else if (!GROUP_ID_RE.test(wanted)) return fail(res, 400, "invalid group id");
-      else wantedGroup = wanted;
-    } else {
-      return fail(res, 400, 'expected "groupId" to be a string or null');
     }
   }
 
@@ -1351,27 +1281,13 @@ async function apiMetaPatch(res, req, id) {
   }
 
   // read-modify-write under the board lock so a rename cannot race a scene save;
-  // a membership write additionally takes the group lock so a group cannot be
-  // deleted between the existence check and the sidecar write, and a move takes
-  // the room lock so the room cannot vanish underneath it. Groups → board is
-  // the order apiGroupDelete uses, so the two can never deadlock.
+  // a move takes the room lock as well so the room cannot vanish underneath it.
   const apply = () =>
     withBoardLock(id, async () => {
-      const { groups } = await readGroupStore();
-      const live = new Set(groups.map((group) => group.id));
       await migrateLegacy(id); // a rename is a write: the board joins its folder too
       const current = await readMeta(id);
       const { rooms } = await readRoomStore();
       const currentRoom = roomOfMeta(rooms, current);
-      // an unrelated patch keeps the board where it is, but a group that is
-      // gone is filtered out here — a stale id is never written back
-      const nextGroup = hasRoom ? null : wantedGroup !== undefined ? wantedGroup : groupIdOf(current, live);
-      if (nextGroup) {
-        const group = groups.find((entry) => entry.id === nextGroup);
-        if (!group) return { missing: nextGroup };
-        // a board only ever holds a group of its own room
-        if (roomOfGroup(rooms, group)?.id !== currentRoom?.id) return { missing: nextGroup };
-      }
 
       const next = {};
       // the kind is part of the board, not a create-time flag: a rename or a
@@ -1383,15 +1299,10 @@ async function apiMetaPatch(res, req, id) {
       if (nextTitle) next.title = nextTitle;
       if (typeof current.subtitle === "string" && current.subtitle) next.subtitle = current.subtitle;
       if (Array.isArray(current.tags) && current.tags.length) next.tags = current.tags;
-      // one key holds the membership. `groupIds` from the many-to-many release
-      // is dropped here, so a rewritten sidecar is already the single shape; a
-      // title-only patch on an ungrouped board keeps its old sidecar shape.
-      if (nextGroup) next.groupId = nextGroup;
-      else if (hasMembership || hasRoom) next.groupId = null;
-      // the room is part of the sidecar like the groups: a move rewrites it,
-      // everything else leaves the board where it was — and a sidecar that lost
-      // its roomId (hand-edited, copied in) gets the room it is read as, so a
-      // board can never drift into the open default room by accident
+      // the room is part of the sidecar: a move rewrites it, everything else
+      // leaves the board where it was — and a sidecar that lost its roomId
+      // (hand-edited, copied in) gets the room it is read as, so a board can
+      // never drift into the open default room by accident
       const storedRoomId = typeof current.roomId === "string" ? current.roomId.trim() : "";
       const nextRoomId = hasRoom
         ? wantedRoom
@@ -1413,20 +1324,17 @@ async function apiMetaPatch(res, req, id) {
 
       // a board row always exists, so write it even when only the type is set
       await writeMeta(id, next);
-      return { meta: next, groupId: nextGroup, roomId: nextRoomId || null, moved: hasRoom };
+      return { meta: next, roomId: nextRoomId || null, moved: hasRoom };
     });
 
   // the lock serialises this process; the transaction makes the board row and
-  // its category link one change, so a crash cannot leave a half-moved board
-  const outcome = await dbStore.transaction(() =>
-    hasRoom ? withRoomsLock(apply) : hasMembership ? withGroupsLock(apply) : apply(),
-  );
-  if (outcome?.missing !== undefined) return fail(res, 404, `group not found: ${outcome.missing}`);
+  // its room one change, so a crash cannot leave a half-moved board
+  const outcome = await dbStore.transaction(() => (hasRoom ? withRoomsLock(apply) : apply()));
 
   const view = metaView(id, outcome.meta, {
-    groupId: outcome.groupId,
     roomId: outcome.roomId,
     tagDetails: await dbStore.getEffectiveTags(id),
+    status: await statusOf(outcome.roomId, (await dbStore.statusesForBoards([id]))[id]),
   });
   // a meta frame's envelope type must stay "meta", so stamp it last
   broadcast(id, { ...view, type: "meta" });
@@ -1435,180 +1343,82 @@ async function apiMetaPatch(res, req, id) {
   json(res, 200, view);
 }
 
-/* ------------------------------------------------------------------- groups */
+/* ------------------------------------------------------------------ statuses */
 
-/*
- * `DATA_DIR/.groups.json` is the one file behind the board categories
- * ("กลุ่ม"): a plain JSON document, hand-editable like the board folders.
- *
- *   { "version": 1, "groups": [ { id, name, color, createdAt, updatedAt } ] }
- *
- * The file is optional — no file (or a broken one) simply means zero groups and
- * is never created by a read. A board points at its one group through its own
- * meta.json (`groupId`), so membership lives with the board and this file only
- * holds the taxonomy. Deleting a group rewrites those sidecars to drop it.
- */
-const GROUPS_VERSION = 1;
-const GROUP_COLORS = ["violet", "blue", "teal", "amber", "rose", "slate"];
-const GROUP_NAME_MAX = 40;
-const GROUP_ID_RE = /^grp_[0-9a-f]{8}$/;
+/* Every room has its own status list (Status in the database, see app/db.mjs).
+ * A board always has exactly one of them (`Board.statusId` is NOT NULL); a new,
+ * imported or moved-in board starts at the room's default (InProgress).
+ * Statuses are edited by everybody in the room except a viewer; deleting one
+ * moves its boards to a target the owner picks, defaulting to that same
+ * default, and the room's last status cannot be deleted. */
 
-/* Every group write is a read-modify-write of the same file, so they share one
- * queue: the per-board lock under a key no board id can ever equal (board ids
- * must start with an alphanumeric character, ID_RE). */
-const GROUPS_LOCK = "::groups";
-const withGroupsLock = (fn) => withBoardLock(GROUPS_LOCK, fn);
+const STATUS_COLORS = ["slate", "amber", "teal", "violet", "blue", "rose"];
+const STATUS_NAME_MAX = 40;
 
-/** One stored group, normalised; null when the record is unusable. */
-function groupRecord(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  const id = typeof raw.id === "string" ? raw.id.trim() : "";
-  const name = typeof raw.name === "string" ? raw.name.trim() : "";
-  if (!GROUP_ID_RE.test(id) || !name) return null;
-  const now = new Date().toISOString();
-  const filed = typeof raw.roomId === "string" ? raw.roomId.trim() : "";
-  const record = {
-    id,
-    name,
-    color: GROUP_COLORS.includes(raw.color) ? raw.color : "violet",
-    // a group created before rooms existed carries no roomId and is read as
-    // living in the default room, exactly like a board in that position
-    ...(ROOM_ID_RE.test(filed) ? { roomId: filed } : {}),
-    createdAt: typeof raw.createdAt === "string" && raw.createdAt ? raw.createdAt : now,
-    updatedAt: typeof raw.updatedAt === "string" && raw.updatedAt ? raw.updatedAt : now,
-  };
-  // absent on groups created before identities existed: keep the key off
-  const createdBy = actorRecord(raw.createdBy);
-  const updatedBy = actorRecord(raw.updatedBy);
-  if (createdBy) record.createdBy = createdBy;
-  if (updatedBy) record.updatedBy = updatedBy;
-  return record;
+/** A room's statuses, normalised for the catalogue and the API. */
+function statusList(rows) {
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    color: row.color,
+    order: row.order,
+  }));
 }
 
-/** The category store from the database, normalised to the public shape. */
-async function readGroupStore() {
-  try {
-    const { groups } = await dbStore.getGroupStore();
-    return { version: GROUPS_VERSION, groups: groups.map(groupRecord).filter(Boolean) };
-  } catch (error) {
-    log("categories could not be read:", error?.message);
-    return { version: GROUPS_VERSION, groups: [] };
-  }
+/** A board's status, named exactly as the room's status list names it. */
+async function statusOf(roomId, statusId) {
+  const status = await dbStore.getStatus(roomId, statusId);
+  return status ? statusList([status])[0] : null;
 }
 
-async function writeGroupStore(groups) {
-  await dbStore.putGroupStore(groups);
-}
-
-const sameGroupName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
-
-/**
- * How many boards sit in each group — one disk scan for the whole list. A board
- * belongs to one group, so it counts once.
- */
-async function groupCounts() {
-  const counts = new Map();
-  const live = await liveGroupIds();
-  for (const [id] of await listBoards()) {
-    const groupId = groupIdOf(await readMeta(id), live);
-    if (groupId) counts.set(groupId, (counts.get(groupId) || 0) + 1);
-  }
-  return counts;
-}
-
-/**
- * Public shape of a group; `count` is added by the list endpoint only. The
- * actors are optional annotations: a group nobody signed for keeps the shape
- * it had before identities existed, so older clients see no new keys at all.
- * `roomId` is the effective room the caller resolved for it (the default room
- * for a group that predates rooms).
- */
-function groupView(group, roomId = null) {
-  const view = {
-    id: group.id,
-    name: group.name,
-    color: group.color,
-    roomId: roomId || null,
-    createdAt: group.createdAt,
-    updatedAt: group.updatedAt,
-  };
-  const createdBy = actorRecord(group.createdBy);
-  const updatedBy = actorRecord(group.updatedBy);
-  if (createdBy) view.createdBy = createdBy;
-  if (updatedBy) view.updatedBy = updatedBy;
-  return view;
-}
-
-/** `grp_` + 8 hex chars, never colliding with an existing group. */
-async function newGroupId(groups) {
-  const taken = new Set(groups.map((group) => group.id));
-  for (let i = 0; i < 500; i += 1) {
-    const id = `grp_${randomBytes(4).toString("hex")}`;
-    if (!taken.has(id)) return id;
-  }
-  throw new Error("could not allocate a group id");
-}
-
-/** Validate the writable fields of a group body; `{ error }` means 400. */
-function groupInput(body, { required = false } = {}) {
+/** Validate the writable fields of a status body; `{ error }` means 400. */
+function statusInput(body, { required = false } = {}) {
   const out = {};
   if ("name" in body) {
     if (typeof body.name !== "string") return { error: 'expected "name" to be a string' };
     const name = body.name.trim();
     if (!name) return { error: "name is required" };
-    if ([...name].length > GROUP_NAME_MAX) return { error: `name is longer than ${GROUP_NAME_MAX} characters` };
+    if ([...name].length > STATUS_NAME_MAX) return { error: `name is longer than ${STATUS_NAME_MAX} characters` };
     out.name = name;
   } else if (required) {
     return { error: 'expected "name" to be a string' };
   }
   if ("color" in body && body.color !== null && body.color !== undefined) {
-    if (!GROUP_COLORS.includes(body.color)) return { error: `color must be one of ${GROUP_COLORS.join(", ")}` };
+    if (!STATUS_COLORS.includes(body.color)) return { error: `color must be one of ${STATUS_COLORS.join(", ")}` };
     out.color = body.color;
   }
   return out;
 }
 
-/** The group a route asked for, or null once the 404 is written: another room's
- * group does not exist as far as this caller is concerned. */
-async function enterGroup(req, res, id) {
-  const { rooms } = await readRoomStore();
-  const { groups } = await readGroupStore();
-  const group = groups.find((entry) => entry.id === id) || null;
-  const room = roomOfGroup(rooms, group);
-  if (!group || !canSeeRoom(room, req.user)) {
-    fail(res, 404, `group not found: ${id}`);
-    return null;
+/** The store's status errors carry the reason; map the ones that are not a 400. */
+function statusFailure(res, error) {
+  if (error && typeof error.code === "number" && error.code !== 400) {
+    return fail(res, error.code, error.message, error.reason ? { reason: error.reason } : undefined);
   }
-  return { group, room };
+  const message = error instanceof Error ? error.message : String(error);
+  if (/^unknown (room|status|board)\b/.test(message)) return fail(res, 404, message);
+  if (/belongs to another room/.test(message)) return fail(res, 409, message);
+  return fail(res, 400, message);
 }
 
-async function apiGroupsList(res, req) {
-  const { groups } = await readGroupStore();
-  const counts = await groupCounts();
-  const { rooms } = await readRoomStore();
-  const only = roomQuery(req);
-  if (only === null) return fail(res, 400, "invalid room id");
-  if (only !== undefined) {
-    const room = rooms.find((entry) => entry.id === only) || null;
-    if (!canSeeRoom(room, req.user)) return fail(res, 404, `room not found: ${only}`);
-  }
-  // groups (or boards) follow the same rule as a single request: no user
-  // system sees everything, an identity-less caller sees the `everyone` rooms.
-  const out = [];
-  for (const group of groups) {
-    const room = roomOfGroup(rooms, group);
-    if (!canSeeBoardRoom(req.user, room)) continue;
-    if (only !== undefined && room?.id !== only) continue;
-    out.push({ ...groupView(group, room?.id), count: counts.get(group.id) || 0 });
-  }
-  // a group's own tags ride along: the section header can draw them without a
-  // second request per group
-  const details = await dbStore.groupTagsForGroups(out.map((group) => group.id));
-  for (const group of out) group.tagDetails = details[group.id] || [];
-  json(res, 200, { groups: out });
+/** The room's default status: where a new, imported or moved-in board lands. */
+async function statusesPayload(roomId) {
+  return {
+    statuses: statusList(await dbStore.listStatuses(roomId)),
+    defaultStatusId: (await dbStore.defaultStatusFor(roomId)) || null,
+  };
 }
 
-async function apiGroupCreate(res, req) {
+async function apiStatusesList(res, req, roomId) {
+  const room = await enterTagRoom(req, res, roomId);
+  if (!room) return;
+  json(res, 200, await statusesPayload(room.id));
+}
+
+async function apiStatusCreate(res, req, roomId) {
+  // the viewer check comes first so a 403 never depends on the body shape
+  const room = await enterTagRoomWrite(req, res, roomId);
+  if (!room) return;
   let body;
   try {
     body = JSON.parse(await readBody(req));
@@ -1616,47 +1426,88 @@ async function apiGroupCreate(res, req) {
     return fail(res, 400, "body is not valid JSON");
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) return fail(res, 400, "expected a JSON object");
-
-  const input = groupInput(body, { required: true });
+  const input = statusInput(body, { required: true });
   if (input.error) return fail(res, 400, input.error);
-
-  const actor = actorOfRequest(req);
-  const outcome = await withGroupsLock(async () => {
-    const { groups } = await readGroupStore();
-    const { rooms } = await readRoomStore();
-    const target = await targetRoom(req, rooms, body.roomId);
-    if (target.status) return target;
-    if (!target.room) return { status: 400, error: "no room to file the group in" };
-    // a viewer may read a group but not start one in the room
-    if (!canWriteRoom(roomRole(target.room, req.user))) return { status: 403, error: VIEWER_NOTICE };
-    // a name is only taken inside its own room: two teams may both have a "งาน"
-    if (groups.some((group) => roomOfGroup(rooms, group)?.id === target.room.id && sameGroupName(group.name, input.name))) {
-      return { conflict: true };
-    }
-    const now = new Date().toISOString();
-    const group = {
-      id: await newGroupId(groups),
-      name: input.name,
-      color: input.color || "violet",
-      roomId: target.room.id,
-      createdAt: now,
-      updatedAt: now,
-    };
-    if (actor) group.createdBy = actor;
-    groups.push(group); // group order is array order: new groups append
-    await writeGroupStore(groups);
-    return { group, roomId: target.room.id };
-  });
-
-  if (outcome.status) return fail(res, outcome.status, outcome.error);
-  if (outcome.conflict) return fail(res, 409, `group name already exists: ${input.name}`);
-  log("group created", outcome.group.id, outcome.group.name);
+  let status;
+  try {
+    status = await dbStore.createStatus(room.id, input);
+  } catch (error) {
+    return statusFailure(res, error);
+  }
+  log("status created", status.id, status.name);
   scheduleGalleryRebuild();
-  json(res, 201, { group: groupView(outcome.group, outcome.roomId) });
+  json(res, 201, { status, ...(await statusesPayload(room.id)) });
 }
 
-async function apiGroupPatch(res, req, id) {
-  const access = await enterGroup(req, res, id);
+async function apiStatusPatch(res, req, roomId, id) {
+  const room = await enterTagRoomWrite(req, res, roomId);
+  if (!room) return;
+  let body;
+  try {
+    body = JSON.parse(await readBody(req));
+  } catch {
+    return fail(res, 400, "body is not valid JSON");
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return fail(res, 400, "expected a JSON object");
+  const input = statusInput(body);
+  if (input.error) return fail(res, 400, input.error);
+  const hasOrder = "order" in body;
+  if (!hasOrder && Object.keys(input).length === 0) return fail(res, 400, 'expected "name", "color" or "order" to be set');
+  if (hasOrder && (!Array.isArray(body.order) || body.order.some((value) => typeof value !== "string"))) {
+    return fail(res, 400, 'expected "order" to be an array of status ids');
+  }
+  let status;
+  try {
+    status = await dbStore.updateStatus(room.id, id, hasOrder ? { ...input, order: body.order } : input);
+  } catch (error) {
+    return statusFailure(res, error);
+  }
+  log("status updated", status.id, status.name);
+  scheduleGalleryRebuild();
+  json(res, 200, { status, ...(await statusesPayload(room.id)) });
+}
+
+async function apiStatusDelete(res, req, roomId, id) {
+  // statuses are part of the room's workflow, so an owner or editor may retire
+  // one; a viewer is refused before the body is even read, like the other routes
+  const room = await enterTagRoomWrite(req, res, roomId);
+  if (!room) return;
+  // the boards in the status move to the status the owner picked; with no
+  // choice the room's default stands in. The last status of a room gives 409.
+  let body = null;
+  const raw = await readBody(req).catch(() => "");
+  if (raw) {
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return fail(res, 400, "body is not valid JSON");
+    }
+  }
+  if (body !== null && body !== undefined && (typeof body !== "object" || Array.isArray(body))) {
+    return fail(res, 400, "expected a JSON object");
+  }
+  if (body && body.moveTo !== undefined && typeof body.moveTo !== "string") {
+    return fail(res, 400, 'expected "moveTo" to be a status id');
+  }
+  let removed;
+  try {
+    removed = await dbStore.deleteStatus(room.id, id, body?.moveTo || null);
+  } catch (error) {
+    return statusFailure(res, error);
+  }
+  log("status deleted", removed.status.id, removed.status.name, `→ ${removed.moveTo} (${removed.moved} board(s))`);
+  scheduleGalleryRebuild();
+  json(res, 200, {
+    deleted: removed.status.id,
+    moved: removed.moved,
+    moveTo: removed.moveTo,
+    ...(await statusesPayload(room.id)),
+  });
+}
+
+/** Set one board's status: editor and owner only. There is no clearing. */
+async function apiBoardStatus(res, req, id) {
+  const access = await enterBoard(req, res, id);
   if (!access) return;
   if (!refuseWrite(res, req, access)) return;
   let body;
@@ -1666,88 +1517,20 @@ async function apiGroupPatch(res, req, id) {
     return fail(res, 400, "body is not valid JSON");
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) return fail(res, 400, "expected a JSON object");
-
-  const input = groupInput(body);
-  if (input.error) return fail(res, 400, input.error);
-  if (input.name === undefined && input.color === undefined) return fail(res, 400, 'expected "name" or "color" to be set');
-
-  const actor = actorOfRequest(req);
-  const outcome = await withGroupsLock(async () => {
-    const { groups } = await readGroupStore();
-    const { rooms } = await readRoomStore();
-    const group = groups.find((entry) => entry.id === id);
-    if (!group) return { missing: true };
-    const roomId = roomOfGroup(rooms, group)?.id;
-    if (input.name !== undefined) {
-      const clash = groups.some(
-        (entry) => entry !== group && roomOfGroup(rooms, entry)?.id === roomId && sameGroupName(entry.name, input.name),
-      );
-      if (clash) return { conflict: true };
-      group.name = input.name;
-    }
-    if (input.color !== undefined) group.color = input.color;
-    group.updatedAt = new Date().toISOString();
-    if (actor) group.updatedBy = actor;
-    await writeGroupStore(groups);
-    return { group, roomId };
-  });
-
-  if (outcome.missing) return fail(res, 404, `group not found: ${id}`);
-  if (outcome.conflict) return fail(res, 409, `group name already exists: ${input.name}`);
-  log("group updated", outcome.group.id, outcome.group.name);
-  scheduleGalleryRebuild();
-  json(res, 200, { group: groupView(outcome.group, outcome.roomId) });
-}
-
-async function apiGroupDelete(res, req, id) {
-  const access = await enterGroup(req, res, id);
-  if (!access) return;
-  // membership is enough to work in a room; removing a category from under
-  // everybody in it is an owner's call (a group that lost its room — an older
-  // file, or a room deleted by hand — keeps the old rule, like a board's)
-  if (access.room && roomRole(access.room, req.user) !== "owner") {
-    return fail(res, 403, "only a room owner can delete a group");
+  if (!("statusId" in body)) return fail(res, 400, 'expected "statusId" to be set');
+  const raw = body.statusId;
+  if (typeof raw !== "string" || !raw.trim()) return fail(res, 400, 'expected "statusId" to be a status id');
+  const wanted = raw.trim();
+  let statusId;
+  try {
+    statusId = await dbStore.setBoardStatus(id, wanted);
+  } catch (error) {
+    return statusFailure(res, error);
   }
-  const outcome = await dbStore.transaction(() =>
-    withGroupsLock(async () => {
-      const { groups } = await readGroupStore();
-      const index = groups.findIndex((group) => group.id === id);
-      if (index === -1) return { missing: true };
-
-      // collect the boards first: dropping the category drops every join row,
-      // so after the store write there is nothing left to find by id
-      const filed = [];
-      for (const [boardId] of await listBoards()) {
-        if (groupIdOf(await readMeta(boardId)) === id) filed.push(boardId);
-      }
-
-      groups.splice(index, 1);
-      await writeGroupStore(groups);
-
-      // Every board filed under the group loses it and reads as ไม่มีกลุ่ม.
-      // Only the membership key is rewritten: title/subtitle/tags stay exactly
-      // as they were, and a leftover `groupIds` array from the many-to-many
-      // release goes with it.
-      let moved = 0;
-      for (const boardId of filed) {
-        await withBoardLock(boardId, async () => {
-          await migrateLegacy(boardId);
-          // the category row (and with it every join row) is already gone, so
-          // read the board fresh: whatever it holds now is what must survive
-          const current = await readMeta(boardId);
-          const { groupIds: _dropped, ...rest } = current;
-          await writeMeta(boardId, { ...rest, groupId: null });
-          moved += 1;
-        });
-      }
-      return { moved };
-    }),
-  );
-
-  if (outcome.missing) return fail(res, 404, `group not found: ${id}`);
-  log("group deleted", id, `(${outcome.moved} board(s) moved)`);
+  const status = statusList(await dbStore.listStatuses(access.room?.id)).find((entry) => entry.id === statusId) || null;
+  log("board status", id, status ? status.name : statusId);
   scheduleGalleryRebuild();
-  json(res, 200, { deleted: id, moved: outcome.moved });
+  json(res, 200, { id, statusId, status });
 }
 
 /* --------------------------------------------------------------------- tags */
@@ -1785,9 +1568,8 @@ async function enterTagRoomWrite(req, res, roomId) {
 /** The store's errors carry the reason; map the ones that are not a 400. */
 function tagFailure(res, error) {
   const message = error instanceof Error ? error.message : String(error);
-  if (/^unknown (room|tag|board|group)\b/.test(message)) return fail(res, 404, message);
+  if (/^unknown (room|tag|board|status)\b/.test(message)) return fail(res, 404, message);
   if (/belongs to another room/.test(message)) return fail(res, 409, message);
-  if (/cannot swap inherited tag/.test(message)) return fail(res, 409, message);
   if (/is not on the board/.test(message)) return fail(res, 404, message);
   if (/same tag/.test(message)) return fail(res, 409, message);
   return fail(res, 400, message);
@@ -1816,7 +1598,6 @@ async function apiRoomTags(res, req, roomId) {
     tags: tags.map((tag) => ({
       ...tag,
       boardCount: usage[tag.id]?.boards || 0,
-      groupCount: usage[tag.id]?.groups || 0,
     })),
   });
 }
@@ -1859,12 +1640,12 @@ async function apiTagPatch(res, req, roomId, tagId) {
 async function apiTagDelete(res, req, roomId, tagId) {
   const room = await enterTagRoom(req, res, roomId);
   if (!room) return;
-  // removing a tag takes it off every board and group in the room at once,
-  // which is the same weight as deleting a group: an owner's call
+  // removing a tag takes it off every board in the room at once, which is an
+  // owner's call
   if (roomRole(room, req.user) !== "owner") return fail(res, 403, "only a room owner can delete a tag");
   try {
     const removed = await dbStore.deleteTag(room.id, tagId);
-    log("tag deleted", tagId, `(${removed.removedBoardLinks} board(s), ${removed.removedGroupLinks} group(s))`);
+    log("tag deleted", tagId, `(${removed.removedBoardLinks} board(s))`);
     scheduleGalleryRebuild();
     json(res, 200, removed);
   } catch (error) {
@@ -1899,14 +1680,6 @@ async function apiBoardTagRemove(res, req, id, tagId) {
   const access = await enterBoard(req, res, id);
   if (!access) return;
   if (!refuseWrite(res, req, access)) return;
-  // an inherited tag is not on the board: refusing to remove it keeps the
-  // group's meaning intact, and the picker already shows it disabled
-  const inherited = (await dbStore.getEffectiveTags(id)).find(
-    (tag) => tag.id === tagId && tag.source === "group",
-  );
-  if (inherited) {
-    return fail(res, 409, `tag ${tagId} is inherited from group ${inherited.sourceId}; change it on the group`);
-  }
   try {
     await dbStore.removeBoardTag(id, tagId);
     json(res, 200, { tags: await dbStore.getEffectiveTags(id) });
@@ -1927,44 +1700,6 @@ async function apiBoardTagSwap(res, req, id) {
   try {
     const tags = await dbStore.swapBoardTag(id, from, to);
     json(res, 200, { tags });
-  } catch (error) {
-    tagFailure(res, error);
-  }
-}
-
-async function apiGroupTags(res, req, id) {
-  const access = await enterGroup(req, res, id);
-  if (!access) return;
-  const details = await dbStore.groupTagsForGroups([id]);
-  json(res, 200, { tags: details[id] || [] });
-}
-
-async function apiGroupTagAdd(res, req, id) {
-  const access = await enterGroup(req, res, id);
-  if (!access) return;
-  if (!refuseWrite(res, req, access)) return;
-  const body = await readJsonBody(req, res);
-  if (!body) return;
-  if (typeof body.tagId !== "string" || !body.tagId.trim()) {
-    return fail(res, 400, 'expected "tagId" to be a string');
-  }
-  try {
-    await dbStore.addGroupTag(id, body.tagId.trim());
-    const details = await dbStore.groupTagsForGroups([id]);
-    json(res, 200, { tags: details[id] || [] });
-  } catch (error) {
-    tagFailure(res, error);
-  }
-}
-
-async function apiGroupTagRemove(res, req, id, tagId) {
-  const access = await enterGroup(req, res, id);
-  if (!access) return;
-  if (!refuseWrite(res, req, access)) return;
-  try {
-    await dbStore.removeGroupTag(id, tagId);
-    const details = await dbStore.groupTagsForGroups([id]);
-    json(res, 200, { tags: details[id] || [] });
   } catch (error) {
     tagFailure(res, error);
   }
@@ -2031,7 +1766,7 @@ async function apiUsersSearch(res, req, url) {
 /*
  * A room (workspace) is the unit of visibility: every board belongs to exactly
  * one room and only its members may see or change it. Rooms are one
- * hand-editable JSON file next to the boards, like the group taxonomy:
+ * hand-editable JSON file next to the boards:
  *
  *   { "version": 1, "rooms": [ { id, name, color,
  *       members: [ { userId, role: "owner"|"member", addedBy, addedAt } ],
@@ -2050,8 +1785,8 @@ async function apiUsersSearch(res, req, url) {
  * room B — never a 403, so nothing leaks the existence of another team's work.
  */
 const ROOMS_VERSION = 1;
-const ROOM_COLORS = GROUP_COLORS;
-const ROOM_NAME_MAX = GROUP_NAME_MAX;
+const ROOM_COLORS = ["violet", "blue", "teal", "amber", "rose", "slate"];
+const ROOM_NAME_MAX = 40;
 const ROOM_ROLES = ["owner", "member", "editor", "viewer"];
 const ROOM_ID_RE = /^room_[0-9a-f]{8}$/;
 const ROOM_DEFAULT_NAME = "ทั่วไป";
@@ -2146,16 +1881,6 @@ function roomOfMeta(rooms, meta) {
   return defaultRoomOf(rooms);
 }
 
-/** Same for a group, which carries its room itself. */
-function roomOfGroup(rooms, group) {
-  const wanted = String(group?.roomId || "");
-  if (ROOM_ID_RE.test(wanted)) {
-    const room = rooms.find((entry) => entry.id === wanted);
-    if (room) return room;
-  }
-  return defaultRoomOf(rooms);
-}
-
 /** ?room=<id> on the list routes: undefined (no filter), null (invalid) or an id. */
 function roomQuery(req) {
   const raw = new URL(req.url, "http://localhost").searchParams.get("room");
@@ -2166,7 +1891,7 @@ function roomQuery(req) {
 }
 
 /**
- * The room a new board or group is filed in: `roomId` from the body when given
+ * The room a new board is filed in: `roomId` from the body when given
  * (and the caller must be in it — the id alone is never enough), otherwise the
  * default room. Answers `{ room }`, `{ room: null }` when there is no default
  * room at all, or `{ status, error }` for the caller to send.
@@ -2333,17 +2058,6 @@ async function roomBoardCounts(rooms) {
   return counts;
 }
 
-/** How many groups sit in each room. */
-async function roomGroupCounts(rooms) {
-  const counts = new Map();
-  const { groups } = await readGroupStore();
-  for (const group of groups) {
-    const room = roomOfGroup(rooms, group);
-    if (room) counts.set(room.id, (counts.get(room.id) || 0) + 1);
-  }
-  return counts;
-}
-
 /**
  * The gate every board route goes through. Answers `{ meta, room }` when the
  * caller may touch the board; otherwise writes the 404 itself and answers null —
@@ -2383,7 +2097,7 @@ const VIEWER_NOTICE = "viewers can read this room but not change it";
  * so nothing leaks), and so does an identity-less caller of an `everyone` room —
  * "everybody may read" is not "everybody may write".
  *
- * `access` is what enterBoard/enterGroup returned, so a route reads one room
+ * `access` is what enterBoard returned, so a route reads one room
  * once and never works the role out twice.
  */
 function refuseWrite(res, req, access) {
@@ -2406,6 +2120,9 @@ const ROOM_COOKIE = "boards-room";
 const PAGE_MODULE_PATH =
   (process.env.GALLERY_PAGE && resolve(process.env.GALLERY_PAGE)) ||
   (GALLERY_BUILD ? join(dirname(GALLERY_BUILD), "page.mjs") : fileURLToPath(new URL("../gallery/page.mjs", import.meta.url)));
+/** The catalogue's behaviour, a real ES module next to the template so the
+    browser names a line in it when something breaks. */
+const PAGE_SCRIPT_PATH = join(dirname(PAGE_MODULE_PATH), "boot.js");
 
 let pageModule = null;
 let pageModuleError = null;
@@ -2500,15 +2217,12 @@ async function sceneMtime(slug) {
  */
 function plainCatalogueEntry(slug, meta, info, elements, roomId) {
   const title = typeof meta.title === "string" && meta.title.trim() ? meta.title : slug;
-  const groupId = groupIdOf(meta);
   return {
     id: slug,
     slug,
     title,
     subtitle: typeof meta.subtitle === "string" ? meta.subtitle : "",
     tags: Array.isArray(meta.tags) ? meta.tags : [],
-    groupId,
-    groupIds: groupId ? [groupId] : [],
     elements: elements ?? 0,
     frames: 0,
     width: 0,
@@ -2560,7 +2274,12 @@ async function catalogueEntries(boards, rooms, room) {
   );
   const entries = listed.concat(extra.filter(Boolean));
   const details = await dbStore.effectiveTagsForBoards(entries.map((entry) => entry.id));
-  return entries.map((entry) => ({ ...entry, tagDetails: details[entry.id] || [] }));
+  const statusIds = await dbStore.statusesForBoards(entries.map((entry) => entry.id));
+  return entries.map((entry) => ({
+    ...entry,
+    tagDetails: details[entry.id] || [],
+    statusId: statusIds[entry.id] || null,
+  }));
 }
 
 const CATALOGUE_CACHE_LIMIT = 8;
@@ -2622,13 +2341,9 @@ async function renderCatalogue(req, res, { manifest = false } = {}) {
     defaultRoomOf(visible) ||
     visible[0];
   const counts = await roomBoardCounts(rooms);
-  // The tag names and colours the room currently has, so the first paint can
-  // label a card's chips and open the manager without waiting for a request.
-  // The group names travel too: an inherited chip's tooltip reads "มาจากกลุ่ม
-  // <name>" before /api/groups has answered.
-  const roomGroups = (await readGroupStore()).groups.filter(
-    (group) => roomOfGroup(rooms, group)?.id === room.id,
-  );
+  // The statuses and tags the room currently has, so the first paint can draw
+  // the status columns, a card's chips and the managers without waiting for a
+  // request.
   // one role read for the whole page: the client hides what this forbids, and
   // the server refuses it again if the page is out of date
   const role = roomRole(room, req.user);
@@ -2638,9 +2353,15 @@ async function renderCatalogue(req, res, { manifest = false } = {}) {
     ),
     roomId: room.id,
     tags: await dbStore.listTags(room.id),
-    groupNames: Object.fromEntries(roomGroups.map((group) => [group.id, group.name])),
-    // a viewer reads the page: no tag editing, no room management, no card menu
+    statuses: statusList(await dbStore.listStatuses(room.id)),
+    // where a new board lands, and the preselected target when a status is deleted
+    defaultStatusId: (await dbStore.defaultStatusFor(room.id)) || null,
+    // the room the page's statuses belong to, so a status swap keeps its room
+    statusRoom: room.id,
+    // a viewer reads the page: no tag or status editing, no room management,
+    // no card menu, nothing draggable
     canEditTags: canWriteRoom(role),
+    canEditStatuses: canWriteRoom(role),
     canWrite: canWriteRoom(role),
     role,
     // searching people needs a user system and a server that has one to search
@@ -2851,10 +2572,9 @@ async function apiRoomDelete(res, req, id) {
       const index = rooms.findIndex((entry) => entry.id === id);
       if (index < 0) return { missing: true };
       const boards = (await roomBoardCounts(rooms)).get(id) || 0;
-      const groups = (await roomGroupCounts(rooms)).get(id) || 0;
       // an empty room is the only one that can go: its boards would have nowhere
       // to live, and their files would become unreachable rather than deleted
-      if (boards || groups) return { boards, groups };
+      if (boards) return { boards };
       rooms.splice(index, 1);
       await writeRoomStore(rooms);
       return { empty: true };
@@ -2862,9 +2582,7 @@ async function apiRoomDelete(res, req, id) {
   );
 
   if (outcome.missing) return fail(res, 404, `room not found: ${id}`);
-  if (outcome.boards || outcome.groups) {
-    return fail(res, 409, `room is not empty (${outcome.boards} board(s), ${outcome.groups} group(s))`);
-  }
+  if (outcome.boards) return fail(res, 409, `room is not empty (${outcome.boards} board(s))`);
   log("room deleted", id);
   scheduleGalleryRebuild();
   json(res, 200, { deleted: id });
@@ -2986,8 +2704,8 @@ async function apiRoomMemberRemove(res, req, id, userId) {
 }
 
 /**
- * One-time boot migration. With no .rooms.json, create the default room "ทั่วไป"
- * (open to every signed-in user) and file every existing board and group in it.
+ * One-time boot migration. With no rooms yet, create the default room "ทั่วไป"
+ * (open to every signed-in user) and file every existing board in it.
  * The file is the marker, so a second boot does nothing, and a deployment that
  * already has rooms never grows a second default one.
  */
@@ -3023,79 +2741,16 @@ async function migrateRooms() {
           log("rooms migration: could not file board", id, error?.message);
         }
       }
-      let groups = 0;
-      const groupStore = await readGroupStore();
-      for (const group of groupStore.groups) {
-        if (ROOM_ID_RE.test(String(group.roomId || ""))) continue;
-        group.roomId = room.id;
-        groups += 1;
-      }
-      if (groups) await writeGroupStore(groupStore.groups);
       await writeRoomStore([room]);
-      return { room, boards, groups };
+      return { room, boards };
     }),
   );
   if (!summary) return;
   log(
-    `rooms: default room ${summary.room.id} "${ROOM_DEFAULT_NAME}" — ${summary.boards} board(s), ${summary.groups} group(s)`,
+    `rooms: default room ${summary.room.id} "${ROOM_DEFAULT_NAME}" — ${summary.boards} board(s)`,
   );
 }
 
-/**
- * One-time boot migration. The many-to-many release let a board sit in several
- * groups at once; a board holds one group now. Every sidecar still written in
- * the old shape (`groupIds`: [...]) is rewritten with the one group it keeps —
- * its first entry that still exists — and with the `groupId` field alone. A
- * board whose stored ids all vanished keeps no group, so it falls back to
- * "ไม่มีกลุ่ม" instead of dangling.
- * Written sidecars no longer match, so a second boot does nothing, and only a
- * boot that actually trimmed something logs.
- */
-async function migrateBoardGroups() {
-  const trimmed = await dbStore.transaction(async () => {
-    const live = await liveGroupIds();
-    let count = 0;
-    for (const [id] of await listBoards()) {
-      try {
-        const meta = await readMeta(id);
-        const own = groupIdOf(meta, live);
-        // already the one-group shape with the one group it resolves to
-        if (!Object.hasOwn(meta, "groupIds") && (own ? meta.groupId === own : !Object.hasOwn(meta, "groupId"))) {
-          continue;
-        }
-        const next = { ...meta };
-        delete next.groupIds;
-        if (own) next.groupId = own;
-        else delete next.groupId;
-        await writeMeta(id, next);
-        count += 1;
-      } catch (error) {
-        log("group migration: could not trim board", id, error?.message);
-      }
-    }
-    return count;
-  });
-  if (trimmed) log(`groups: one group per board — trimmed ${trimmed} board(s)`);
-}
-
-/**
- * One-time boot migration. Categories belong to one room, but a group written
- * before rooms (or hand-added without a roomId, or pointing at a room that has
- * since been deleted) is global: every room reads it as the default room's, and
- * a board in another room that still names it renders without a category.
- *
- * This files each such group in the room whose boards use it. When boards in
- * several rooms share one global group, the group stays in the first room (the
- * default room when it is one of them) and every other room gets its own copy
- * with the same name and colour, so renaming or deleting one never touches the
- * others; those boards move to the copy. A room that already has a group with
- * that name reuses it instead of growing a duplicate name.
- *
- * The result is idempotent: once every group carries a live roomId there is
- * nothing to do and nothing is written (a second boot leaves the files alone).
- * A backup of `.groups.json` plus `.room-categories-migration.json` — the prior
- * group list and each board's previous groupId — makes the change reversible.
- */
 // Boards saved before rooms existed carry no roomId. migrateRooms files them
 // when it creates the first room; this covers a deployment whose .rooms.json
 // was already written by hand or restored from a backup. Only a truly absent
@@ -3126,112 +2781,6 @@ async function migrateRoomlessBoards() {
     log(`rooms: ${filed.length} roomless board(s) filed into room ${home.id}`);
     return { filed: filed.length, roomId: home.id };
   });
-}
-
-async function migrateRoomCategories() {
-  const roomsNow = (await readRoomStore()).rooms;
-  if (!roomsNow.length) return null; // no rooms yet: nothing to scope
-  const store = await readGroupStore();
-  if (!store.groups.length) return null;
-  const roomIds = new Set(roomsNow.map((room) => room.id));
-  const pending = store.groups.filter((group) => !roomIds.has(String(group.roomId || "")));
-  if (!pending.length) return null;
-
-  return dbStore.transaction(() =>
-    withGroupsLock(async () => {
-    const rooms = (await readRoomStore()).rooms;
-    if (!rooms.length) return null;
-    const live = new Set(rooms.map((room) => room.id));
-    const groups = (await readGroupStore()).groups;
-    const todo = groups.filter((group) => !live.has(String(group.roomId || "")));
-    if (!todo.length) return null; // another boot got there first
-    const defaultRoom = defaultRoomOf(rooms);
-    const fallbackId = defaultRoom ? defaultRoom.id : rooms[0].id;
-    const order = new Map(rooms.map((room, at) => [room.id, at]));
-    const byOrder = (a, b) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9);
-
-    // Which boards still name each global group, and which room each is in.
-    const used = new Map();
-    for (const [id] of await listBoards()) {
-      let meta;
-      try {
-        meta = await readMeta(id);
-      } catch {
-        continue;
-      }
-      const groupId = groupIdOf(meta);
-      if (!groupId || !todo.some((group) => group.id === groupId)) continue;
-      const room = roomOfMeta(rooms, meta);
-      if (!room) continue;
-      const list = used.get(groupId) || [];
-      list.push({ id, roomId: room.id });
-      used.set(groupId, list);
-    }
-
-    const now = new Date().toISOString();
-    const added = [];
-    const plan = [];
-    for (const group of todo) {
-      const links = used.get(group.id) || [];
-      const roomsInUse = [...new Set(links.map((link) => link.roomId))].sort(byOrder);
-      const homeId = roomsInUse.includes(fallbackId) ? fallbackId : roomsInUse[0] || fallbackId;
-      const extras = [];
-      for (const roomId of roomsInUse) {
-        if (roomId === homeId) continue;
-        const taken = groups.concat(added).find(
-          (entry) => String(entry.roomId || "") === roomId && sameGroupName(entry.name, group.name),
-        );
-        let target = taken;
-        if (!target) {
-          target = {
-            ...group,
-            id: await newGroupId(groups.concat(added)),
-            roomId,
-            createdAt: now,
-            updatedAt: now,
-          };
-          added.push(target);
-        }
-        extras.push({
-          group: target,
-          boards: links.filter((link) => link.roomId === roomId).map((link) => link.id),
-        });
-      }
-      plan.push({ group, homeId, extras });
-    }
-
-    // copies first (a crash here leaves the old groups global, so a rerun plans
-    // the same thing and reuses the copies already written)
-    if (added.length) await writeGroupStore(groups.concat(added));
-
-    let moved = 0;
-    for (const item of plan) {
-      for (const extra of item.extras) {
-        for (const id of extra.boards) {
-          const meta = await readMeta(id);
-          if (groupIdOf(meta) !== item.group.id) continue; // already moved by a rerun
-          await writeMeta(id, { ...meta, groupId: extra.group.id });
-          moved += 1;
-        }
-      }
-    }
-
-    // the old groups now say which room they live in; writing last keeps a
-    // rerun after a crash planning against the same still-global groups
-    for (const item of plan) {
-      item.group.roomId = item.homeId;
-      item.group.updatedAt = now;
-    }
-    await writeGroupStore(groups.concat(added));
-
-    if (moved || added.length) {
-      log(
-        `rooms: categories — ${plan.length} group(s) scoped, ${added.length} copy/copies into other rooms, ${moved} board(s) re-filed`,
-      );
-    }
-    return { scoped: plan.length, added: added.length, moved };
-    }),
-  );
 }
 
 /* ---------------------------------------------------------- catalogue sync */
@@ -3312,7 +2861,7 @@ function indexFolded(text, foldedNeedle) {
 }
 
 /**
- * A board's match, or null. Best match first: the title beats the group name,
+ * A board's match, or null. Best match first: the title beats the status name,
  * which beats a tag. Inside a field an exact title outranks a prefix, which
  * outranks a match in the middle.
  */
@@ -3324,8 +2873,8 @@ function boardMatch(board, foldedNeedle) {
     const score = foldedTitle === foldedNeedle ? 300 : titleAt === 0 ? 200 : 100;
     return { score, field: "title", at: titleAt };
   }
-  const groupAt = board.groupName ? indexFolded(board.groupName, foldedNeedle) : -1;
-  if (groupAt >= 0) return { score: 40, field: "group", at: groupAt };
+  const statusAt = board.statusName ? indexFolded(board.statusName, foldedNeedle) : -1;
+  if (statusAt >= 0) return { score: 40, field: "status", at: statusAt };
   for (const tag of board.tags) {
     const tagAt = indexFolded(tag.name, foldedNeedle);
     if (tagAt >= 0) return { score: 20, field: "tag", at: tagAt };
@@ -3350,9 +2899,10 @@ async function apiSearch(res, req, url) {
 
   // the one read predicate of the room list: a board of a room the caller
   // cannot see is not a candidate at all
-  const live = await liveGroupIds();
-  const { groups } = await readGroupStore();
-  const groupNames = new Map(groups.map((group) => [group.id, group.name]));
+  const statusNames = new Map();
+  for (const room of visible) {
+    for (const status of await dbStore.listStatuses(room.id)) statusNames.set(status.id, status.name);
+  }
   const candidates = [];
   for (const [id, path] of await listBoards()) {
     try {
@@ -3382,8 +2932,8 @@ async function apiSearch(res, req, url) {
         type: boardTypeOf(meta),
         roomId: room.id,
         roomName: roomNames.get(room.id),
-        groupId: groupIdOf(meta, live),
-        groupName: "",
+        statusId: null,
+        statusName: "",
         tags: [],
         updated,
       });
@@ -3393,16 +2943,20 @@ async function apiSearch(res, req, url) {
   }
   if (!candidates.length) return json(res, 200, { q, boards: [], total: 0, limit: SEARCH_RESULT_LIMIT });
 
-  // the tags that hold on each board: its own plus the ones inherited from its
-  // group, which is what the catalogue card shows and the reader would type
-  const tagDetails = await dbStore.effectiveTagsForBoards(candidates.map((board) => board.id));
+  // the tags a board carries, which is what the catalogue card shows and the
+  // reader would type, and the status name a card's chip reads
+  const [tagDetails, statusIds] = await Promise.all([
+    dbStore.effectiveTagsForBoards(candidates.map((board) => board.id)),
+    dbStore.statusesForBoards(candidates.map((board) => board.id)),
+  ]);
   for (const board of candidates) {
-    if (board.groupId) board.groupName = groupNames.get(board.groupId) || "";
+    board.statusId = statusIds[board.id] || null;
+    board.statusName = board.statusId ? statusNames.get(board.statusId) || "" : "";
     board.tags = (tagDetails[board.id] || []).map((tag) => ({
       id: tag.id,
       name: tag.name,
       color: tag.color,
-      source: tag.source === "group" ? "group" : "board",
+      source: "board",
     }));
   }
 
@@ -3425,8 +2979,8 @@ async function apiSearch(res, req, url) {
     type: board.type,
     roomId: board.roomId,
     roomName: board.roomName,
-    groupId: board.groupId,
-    groupName: board.groupName,
+    statusId: board.statusId,
+    statusName: board.statusName,
     tags: board.tags,
     updatedAt: board.updated ? new Date(board.updated).toISOString() : null,
     // where the question actually landed, so the panel marks the same letters
@@ -3487,7 +3041,9 @@ async function countElements(id, path, info) {
 
 async function apiList(res, req) {
   const boards = [];
-  const live = await liveGroupIds();
+  // each row carries its board's one status id, so the next request that needs
+  // them is one query for the page rather than one per board
+  const statusIds = await dbStore.statusesForBoards((await listBoards()).map(([id]) => id));
   const { rooms } = await readRoomStore();
   const only = roomQuery(req);
   if (only === null) return fail(res, 400, "invalid room id");
@@ -3495,7 +3051,7 @@ async function apiList(res, req) {
     const room = rooms.find((entry) => entry.id === only) || null;
     if (!canSeeRoom(room, req.user)) return fail(res, 404, `room not found: ${only}`);
   }
-  // groups (or boards) follow the same rule as a single request: no user
+  // boards follow the same rule as a single request: no user
   // system sees everything, an identity-less caller sees the `everyone` rooms.
   for (const [id, path] of await listBoards()) {
     try {
@@ -3506,7 +3062,6 @@ async function apiList(res, req) {
       // a board of somebody else's room is not in this list, not even as a row
       if (!canSeeBoardRoom(req.user, room)) continue;
       if (only !== undefined && room?.id !== only) continue;
-      const groupId = groupIdOf(meta, live);
       // drawDB keeps its document next to the placeholder scene; its size and
       // mtime are what the card's "232 B" and sort order should follow.
       if (type === BOARD_TYPE_DRAWDB) {
@@ -3521,10 +3076,7 @@ async function apiList(res, req) {
         id,
         title: meta?.title ? String(meta.title) : id,
         subtitle: meta?.subtitle ? String(meta.subtitle) : "",
-        // one group per board; groupIds stays as []/[id] so a card built by
-        // the many-to-many release still reads a membership out of it
-        groupId,
-        groupIds: groupId ? [groupId] : [],
+        statusId: statusIds[id] || null,
         roomId: room?.id || null,
         bytes: info.size,
         updated: info.mtimeMs,
@@ -3536,8 +3088,8 @@ async function apiList(res, req) {
     }
   }
   boards.sort((a, b) => b.updated - a.updated);
-  // one query for the whole list: own tags plus inherited group tags, marked
-  // by source, so the catalogue never needs a second request per card
+  // one query for the whole list, so the catalogue never needs a second
+  // request per card
   const tagDetails = await dbStore.effectiveTagsForBoards(boards.map((board) => board.id));
   for (const board of boards) board.tagDetails = tagDetails[board.id] || [];
   json(res, 200, { boards });
@@ -3882,10 +3434,10 @@ async function apiDelete(res, req, id) {
   }
   // the folder is gone, so the metadata row and its links must go with it;
   // otherwise a stale row keeps answering access checks and previews
-  await dbStore.deleteBoardMeta(id);
+  const removedStatus = await dbStore.deleteBoardMeta(id);
   log("deleted", id);
   scheduleGalleryRebuild();
-  json(res, 200, { id, deleted: true });
+  json(res, 200, { id, deleted: true, statusId: removedStatus || null });
 }
 
 /* ----------------------------------------------------------------- history */
@@ -4623,6 +4175,26 @@ async function handleRequest(req, res) {
       return fail(res, 405, "method not allowed");
     }
 
+    // per-room statuses: the room's own workflow steps (ToDo/InProgress/Done
+    // when the room is made), edited by everybody in it but a viewer
+    const roomStatusMatch = path.match(/^\/api\/rooms\/([^/]+)\/statuses\/([^/]+)$/);
+    if (roomStatusMatch) {
+      const [, id, statusId] = roomStatusMatch;
+      if (!ROOM_ID_RE.test(id)) return fail(res, 400, "invalid room id");
+      if (method === "PATCH") return await apiStatusPatch(res, req, id, statusId);
+      if (method === "DELETE") return await apiStatusDelete(res, req, id, statusId);
+      return fail(res, 405, "method not allowed");
+    }
+
+    const roomStatusesMatch = path.match(/^\/api\/rooms\/([^/]+)\/statuses$/);
+    if (roomStatusesMatch) {
+      const id = roomStatusesMatch[1];
+      if (!ROOM_ID_RE.test(id)) return fail(res, 400, "invalid room id");
+      if (method === "GET") return await apiStatusesList(res, req, id);
+      if (method === "POST") return await apiStatusCreate(res, req, id);
+      return fail(res, 405, "method not allowed");
+    }
+
     const roomMatch = path.match(/^\/api\/rooms\/([^/]+)$/);
     if (roomMatch) {
       const id = roomMatch[1];
@@ -4675,9 +4247,17 @@ async function handleRequest(req, res) {
       return fail(res, 405, "method not allowed");
     }
 
-    // A board's tags are its own plus the ones its group carries. The swap
-    // route is declared before the DELETE shape so "swap" is never read as an
-    // id (it is a POST, but the ordering makes the intent obvious).
+    // A board's one status, set or cleared (null). The swap route of the tags
+    // is declared before the DELETE shape so "swap" is never read as an id (it
+    // is a POST, but the ordering makes the intent obvious).
+    const boardStatusMatch = path.match(/^\/api\/boards\/([^/]+)\/status$/);
+    if (boardStatusMatch) {
+      const id = boardStatusMatch[1];
+      if (!ID_RE.test(id)) return fail(res, 400, "invalid board id");
+      if (method === "PUT") return await apiBoardStatus(res, req, id);
+      return fail(res, 405, "method not allowed");
+    }
+
     const boardTagSwapMatch = path.match(/^\/api\/boards\/([^/]+)\/tags\/swap$/);
     if (boardTagSwapMatch) {
       const id = boardTagSwapMatch[1];
@@ -4747,35 +4327,6 @@ async function handleRequest(req, res) {
       return fail(res, 405, "method not allowed");
     }
 
-    if (path === "/api/groups") {
-      if (method === "GET") return await apiGroupsList(res, req);
-      if (method === "POST") return await apiGroupCreate(res, req);
-      return fail(res, 405, "method not allowed");
-    }
-
-    const groupTagMatch = path.match(/^\/api\/groups\/([^/]+)\/tags\/([^/]+)$/);
-    if (groupTagMatch) {
-      const [, id, tagId] = groupTagMatch;
-      if (method === "DELETE") return await apiGroupTagRemove(res, req, id, tagId);
-      return fail(res, 405, "method not allowed");
-    }
-
-    const groupTagsMatch = path.match(/^\/api\/groups\/([^/]+)\/tags$/);
-    if (groupTagsMatch) {
-      const id = groupTagsMatch[1];
-      if (method === "GET") return await apiGroupTags(res, req, id);
-      if (method === "POST") return await apiGroupTagAdd(res, req, id);
-      return fail(res, 405, "method not allowed");
-    }
-
-    const groupMatch = path.match(/^\/api\/groups\/([^/]+)$/);
-    if (groupMatch) {
-      const id = groupMatch[1];
-      if (method === "PATCH") return await apiGroupPatch(res, req, id);
-      if (method === "DELETE") return await apiGroupDelete(res, req, id);
-      return fail(res, 405, "method not allowed");
-    }
-
     if (method !== "GET" && method !== "HEAD") return fail(res, 405, "method not allowed");
 
     if (path.startsWith("/scenes/")) {
@@ -4838,6 +4389,14 @@ async function handleRequest(req, res) {
       // whole library), so they are not read from disk at all
       if (candidate === "index.html") return await renderCatalogue(req, res);
       if (candidate === "manifest.json") return await renderCatalogue(req, res, { manifest: true });
+      // the behaviour module is source, not a built copy: it is versioned with
+      // the template it belongs to, so both always ship together
+      if (candidate === "boot.js") {
+        if (!(await serveFile(req, res, PAGE_SCRIPT_PATH, { cache: "no-cache" }))) {
+          return fail(res, 404, "not found in gallery");
+        }
+        return;
+      }
       const file = within(GALLERY_DIR, candidate);
       if (file && (await serveFile(req, res, file))) return;
       const dirIndex = within(GALLERY_DIR, join(candidate, "index.html"));
@@ -5075,13 +4634,9 @@ async function boot() {
   await sweepAllSceneTemps().catch((error) => log("temp sweep failed:", error?.message));
   // flat history from older releases becomes the two gzip tiers, once
   await migrateAllHistories().catch((error) => log("history migrate failed:", error?.message));
-  // rooms arrive with this release: the first boot files every board and group
-  // it finds in the default room, so nothing turns invisible on the way up
+  // rooms arrive with this release: the first boot files every board it finds
+  // in the default room, so nothing turns invisible on the way up
   await migrateRooms().catch((error) => log("rooms migrate failed:", error?.message));
-  // a board keeps one group now: trim the sidecars the many-to-many release wrote
-  await migrateBoardGroups().catch((error) => log("group migrate failed:", error?.message));
-  // categories are per room: file every global group in the room that uses it
-  await migrateRoomCategories().catch((error) => log("group room migrate failed:", error?.message));
   await migrateRoomlessBoards().catch((error) => log("roomless board migrate failed:", error?.message));
   server.listen(PORT, "0.0.0.0", () => {
     log(`boards server on :${PORT}`);
