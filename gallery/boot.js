@@ -9,6 +9,9 @@ export function boot(CATALOGUE) {
   const count = document.getElementById("count");
   const empty = document.getElementById("empty");
   const filterwrap = document.getElementById("filterwrap");
+  // the filter bar folds from the chevron beside the room title; the saved
+  // choice is a room-level preference, like the view and the sort
+  const BAR_KEY = "boards-bar";
   const filterbar = document.getElementById("filterbar");
   const statusbar = document.getElementById("statusbar");
   const statusChipsEl = document.getElementById("status-chips");
@@ -88,8 +91,6 @@ export function boot(CATALOGUE) {
     return thaiDay(ms) + " " + new Date(ms).getFullYear();
   }
   const NONE_KEY = "__none__";
-  // the chip and frame value for boards without a status
-  const NONE_STATUS = "";
   // กรองด้วยชิปสถานะ: "all" = ทุกสถานะ, otherwise a status id
   let activeStatus = "all";
   // ชนิดกระดานไม่ขึ้นกับห้อง: ตัวกรองนี้คงอยู่เมื่อสลับห้อง
@@ -98,6 +99,9 @@ export function boot(CATALOGUE) {
      one status id. Both are replaced from the API whenever the room changes;
      the first paint seeds them from CATALOGUE.statuses. */
   let statuses = Array.isArray(CATALOGUE.statuses) ? CATALOGUE.statuses.map((status) => ({ ...status })) : [];
+  // the room's default status: where new boards land and where a deleted
+  // status sends its boards unless the dialog picks another one
+  let defaultStatusId = typeof CATALOGUE.defaultStatusId === "string" ? CATALOGUE.defaultStatusId : "";
   // true once /api/rooms/<id>/statuses has answered for this room
   let statusesLoaded = statuses.length > 0;
   let statusesSettled = false;
@@ -235,12 +239,23 @@ export function boot(CATALOGUE) {
     return n;
   }
 
-  /* The columns every status view draws: the room's statuses in their own
-     order, then the boards nobody has moved yet. */
   /* Every board has a status, so the columns are exactly the room's statuses:
      there is no "no status" column to drop into or to clear into. */
   function statusColumns() {
     return [...statuses];
+  }
+
+  /* The status frames stand next to each other, in the room's order: the
+     statuses a board actually sits in, then one frame per status left empty
+     (where a card can be dropped), then a status the filter hides comes back
+     in place as soon as a board in it shows. The room's own order wins over
+     "filled first" — a status without boards is never filed away from the
+     step it belongs to on the board. */
+  function statusesInFrameOrder(keys) {
+    const used = new Set(keys);
+    const filled = statusColumns().filter((column) => used.has(column.id));
+    const rest = statusColumns().filter((column) => !used.has(column.id));
+    return filled.concat(rest);
   }
 
   /* ------------------------------------------------------------- tag state */
@@ -729,6 +744,8 @@ export function boot(CATALOGUE) {
     if (!nextBoards) throw new Error("no board area in the answer");
     currentRoom = id;
     groupBy = readGroupBy(id);
+    // the fold is a room preference too: the room just adopted brings its own
+    barFolded = readBarFolded(id);
     tags = [];
     boardTags.clear();
     tagsLoaded = false;
@@ -1970,8 +1987,6 @@ export function boot(CATALOGUE) {
     '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.5"/><path d="M8.2 12.4l2.6 2.6 4.9-5.1"/></svg>';
   const CARD_MENU_ICON_ROOM =
     '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/></svg>';
-  const CARD_MENU_ICON_COLUMN =
-    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="4.5" width="4.5" height="15" rx="1"/><rect x="9.75" y="4.5" width="4.5" height="15" rx="1"/><rect x="16" y="4.5" width="4.5" height="15" rx="1"/></svg>';
   const CARD_MENU_ICON_LOCK =
     '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4.5" y="10.5" width="15" height="9.5" rx="2"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/></svg>';
 
@@ -2078,14 +2093,6 @@ export function boot(CATALOGUE) {
 
   /* The status view's columns as menu rows. Only that view carries a status,
      so a Kenban tag column has nothing to move a board between. */
-  function kanbanColumnOptions(sectionKey) {
-    if (groupBy !== "status") return [];
-    const current = sectionKey || "";
-    if (!current) return [];
-    // every board has a status: the rows are the room's statuses, no clear row
-    return statuses.map((status) => ({ kind: "status", value: status.id, label: status.name, color: status.color, current }));
-  }
-
   /* Fill the panel for the current screen: the action list, or one of the
      pickers it drills into. The panel itself never moves out of the DOM. */
   function renderCardMenu() {
@@ -2121,22 +2128,8 @@ export function boot(CATALOGUE) {
       }
       return;
     }
-    if (state.view === "kanban") {
-      cardMenu.appendChild(cardMenuHead("ย้ายไปคอลัมน์"));
-      for (const option of kanbanColumnOptions(state.section)) {
-        if (option.value === option.current) continue;
-        cardMenu.appendChild(
-          cardMenuRow({
-            action: "kanban-move",
-            value: option.value,
-            label: option.label,
-            dot: option.color,
-            checked: false,
-          }),
-        );
-      }
-      return;
-    }
+    // the menu carries the move in every view: a card in the Tag view or a
+    // narrow screen has no drag to offer, and the status is the same board field
     if (canManageBoardsHere() && statuses.length) {
       cardMenu.appendChild(
         cardMenuRow({
@@ -2154,17 +2147,6 @@ export function boot(CATALOGUE) {
           label: "ย้ายไปห้อง",
           icon: CARD_MENU_ICON_ROOM,
           hint: roomNameOf(currentRoom),
-        }),
-      );
-    }
-    const columns = currentView() === "kanban" ? kanbanColumnOptions(state.section) : [];
-    if (canManageBoardsHere() && columns.some((option) => option.value !== option.current)) {
-      cardMenu.appendChild(
-        cardMenuRow({
-          action: "open-kanban",
-          label: "ย้ายไปคอลัมน์",
-          icon: CARD_MENU_ICON_COLUMN,
-          hint: "คอลัมน์อื่น",
         }),
       );
     }
@@ -2214,7 +2196,6 @@ export function boot(CATALOGUE) {
     closeCardMenu(false);
     cardMenuState = {
       slug: card.dataset.slug,
-      section: card.dataset.section || "",
       trigger: trigger || card.querySelector("button.card-menu-btn"),
       view: "root",
     };
@@ -2379,20 +2360,10 @@ export function boot(CATALOGUE) {
     }
     if (action === "open-status") return showCardMenuView("status");
     if (action === "open-room") return showCardMenuView("room");
-    if (action === "open-kanban") return showCardMenuView("kanban");
     if (action === "move-room") {
       const trigger = state.trigger;
       closeCardMenu(false);
       openMove(state.slug, row.dataset.value, trigger);
-      return;
-    }
-    if (action === "kanban-move") {
-      // read what the move needs before closing: the panel's state is gone after
-      const slug = state.slug;
-      const to = row.dataset.value || "";
-      const option = kanbanColumnOptions(state.section).find((entry) => entry.value === to);
-      closeCardMenu(false);
-      if (option) commitStatus(slug, to);
       return;
     }
     if (action === "rename") {
@@ -2812,7 +2783,7 @@ export function boot(CATALOGUE) {
     return slugs.slice().sort((a, b) => updated(b) - updated(a));
   }
 
-  // Cards are laid out into one section per status plus a final "ไม่มีสถานะ"
+  // Cards are laid out into one section per status
   // section. A board has at most one status, so it appears in exactly one
   // section (or under the none key). The master nodes stay detached.
   /* A status view without a status list is not the layout: before the list
@@ -2821,7 +2792,59 @@ export function boot(CATALOGUE) {
      load is out, then lay out again once it answers. */
   const statusListPending = () => groupBy === "status" && !statusesLoaded && !statuses.length;
 
+  /* One frame for one status: head (dot, name, count, fold toggle) and an empty
+     grid the caller fills. The status view and the Tag view share it, so a
+     column looks and folds the same whichever way the room is grouped. */
+  function statusSectionNode(column, cards) {
+    const key = column.id;
+    const section = document.createElement("section");
+    section.className = "board-section";
+    if (column.none) section.classList.add("none");
+    section.dataset.frame = key;
+    section.dataset.sectionKind = "status";
+    section.dataset.name = column.name;
+    if (column.id) {
+      section.dataset.status = column.id;
+      section.dataset.statusColor = column.color;
+    }
+    const head = document.createElement("div");
+    head.className = "sect-head";
+    head.appendChild(dotFor(column.none ? "slate" : column.color));
+    const name = document.createElement("h2");
+    name.className = "sect-name";
+    name.textContent = column.name;
+    head.appendChild(name);
+    const total = document.createElement("span");
+    total.className = "sect-count";
+    total.textContent = String((cards || []).length);
+    head.appendChild(total);
+    const toggle = document.createElement("button");
+    toggle.className = "sect-toggle";
+    toggle.type = "button";
+    toggle.dataset.act = "section-toggle";
+    toggle.dataset.frame = key;
+    toggle.setAttribute("aria-expanded", "true");
+    toggle.title = "หุบกรอบนี้";
+    toggle.setAttribute("aria-label", "หุบกรอบ " + column.name);
+    toggle.innerHTML = ICONS.chevron;
+    head.prepend(toggle);
+    section.appendChild(head);
+    const gridBox = document.createElement("div");
+    gridBox.className = "grid";
+    gridBox.id = "grid-" + key.replace(/[^A-Za-z0-9_-]/g, "_");
+    toggle.setAttribute("aria-controls", gridBox.id);
+    section.appendChild(gridBox);
+    // A folded frame is a stacked-view idea. In Kanban the frame is a column,
+    // never folded (its toggle is hidden), so it is built open — otherwise a
+    // fold kept from the card view would leave the column with no cards at all.
+    section.dataset.collapsed = "0";
+    if (currentView() !== "kanban") applyCollapsed(section);
+    return section;
+  }
+
   let layoutGen = 0;
+  /* Tag view: the status column sets the frame loop draws before the tag ones */
+  let statusSlots = null;
   function layout() {
     layoutGen += 1;
     if (cardMenuState) {
@@ -2829,11 +2852,13 @@ export function boot(CATALOGUE) {
     }
     const slugs = [...prototypes.keys()];
     const kanban = currentView() === "kanban";
-    // Kanban always keeps its columns, even the lone "ไม่มีสถานะ" one: an empty
+    // Kanban always keeps its columns, even an empty one: an empty
     // board is still a place to drop work. The other views keep the frames too,
     // because the status view is what a reader opens the page in.
     const statusFrames = groupBy === "status" && (statusesLoaded || statuses.length > 0);
-    const tagFrames = groupBy === "tag" && (tagsLoaded || tags.length > 0);
+    // a room without tags still groups by status when the reader asks for tags:
+    // the status column sets the page, like the status view does
+    const tagFrames = groupBy === "tag" && (tagsLoaded || tags.length > 0 || statusesLoaded || statuses.length > 0);
     /* no statuses to draw at all: keep the original flat grid and its id, so a
        room whose status API failed still shows every board */
     if (!statusFrames && !tagFrames) {
@@ -2863,63 +2888,26 @@ export function boot(CATALOGUE) {
     }
     const frag = document.createDocumentFragment();
     if (statusFrames) {
-      const columns = statusColumns();
-      const keys = columns.map((column) => column.id);
+      const keys = statusColumns().map((column) => column.id);
       const buckets = new Map();
       for (const key of keys) buckets.set(key, []);
       // every board has a status, so nothing can fall outside a column; one that
       // still does (a board whose status vanished behind this page's back) stays
-      // in the first column rather than opening a ไม่มีสถานะ one
+      // in the first column rather than opening an empty one
       const first = keys[0] || "";
       for (const slug of slugs) {
         const own = statusOf(slug);
         if (own && buckets.has(own)) buckets.get(own).push(slug);
         else if (buckets.has(first)) buckets.get(first).push(slug);
       }
-      for (const column of columns) {
+      for (const column of statusesInFrameOrder(keys)) {
         const key = column.id;
-        const section = document.createElement("section");
-        section.className = "board-section";
-        if (column.none) section.classList.add("none");
-        section.dataset.frame = key;
-        section.dataset.sectionKind = "status";
-        section.dataset.name = column.name;
-        if (column.id) {
-          section.dataset.status = column.id;
-          section.dataset.statusColor = column.color;
-        }
-        const head = document.createElement("div");
-        head.className = "sect-head";
-        head.appendChild(dotFor(column.none ? "slate" : column.color));
-        const name = document.createElement("h2");
-        name.className = "sect-name";
-        name.textContent = column.name;
-        head.appendChild(name);
-        const total = document.createElement("span");
-        total.className = "sect-count";
-        total.textContent = String(buckets.get(key).length);
-        head.appendChild(total);
-        const toggle = document.createElement("button");
-        toggle.className = "sect-toggle";
-        toggle.type = "button";
-        toggle.dataset.act = "section-toggle";
-        toggle.dataset.frame = key;
-        toggle.setAttribute("aria-expanded", "true");
-        toggle.title = "หุบกรอบนี้";
-        toggle.setAttribute("aria-label", "หุบกรอบ " + column.name);
-        toggle.innerHTML = ICONS.chevron;
-        head.prepend(toggle);
-        section.appendChild(head);
-        const gridBox = document.createElement("div");
-        gridBox.className = "grid";
-        gridBox.id = "grid-" + key.replace(/[^A-Za-z0-9_-]/g, "_");
-        toggle.setAttribute("aria-controls", gridBox.id);
+        const section = statusSectionNode(column, buckets.get(key));
+        const gridBox = section.querySelector(".grid");
         for (const slug of newestFirst(buckets.get(key))) {
           const card = cardCopy(slug, key);
           if (card) gridBox.appendChild(card);
         }
-        section.appendChild(gridBox);
-        applyCollapsed(section);
         frag.appendChild(section);
       }
     } else {
@@ -2955,6 +2943,43 @@ export function boot(CATALOGUE) {
         boards: buckets.get("tag:" + tag.id) || [],
       }));
       sections.push({ key: "__notag__", tag: null, label: "ไม่มี tag", color: "slate", boards: noTagBoards });
+      // สถานะ stands first, as its own column set: the room's statuses in their
+      // order, with the boards that carry no tag in the status each one sits in,
+      // and a status nobody is in left open so it still says its place.
+      statusSlots = null;
+      if (!kanban && groupBy === "tag") {
+        const byStatus = new Map();
+        for (const slug of slugs) {
+          const own = statusOf(slug) || "";
+          if (!byStatus.has(own)) byStatus.set(own, []);
+          byStatus.get(own).push(slug);
+        }
+        const slotSections = statusColumns().map((column) => ({
+          key: "status:" + column.id,
+          column,
+          boards: byStatus.get(column.id) || [],
+        }));
+        const columnIds = new Set(statusColumns().map((column) => column.id));
+        const stray = [];
+        for (const [own, list] of byStatus) if (!columnIds.has(own)) stray.push(...list);
+        if (stray.length) {
+          const first = slotSections[0];
+          if (first) first.boards = first.boards.concat(stray);
+        }
+        statusSlots = slotSections;
+      }
+      for (const item of statusSlots || []) {
+        const section = statusSectionNode(item.column, item.boards);
+        section.dataset.statusSlot = "1";
+        if (!kanban) {
+          const gridBox = section.querySelector(".grid");
+          for (const slug of newestFirst(item.boards)) {
+            const card = cardCopy(slug, item.key);
+            if (card) gridBox.appendChild(card);
+          }
+        }
+        frag.appendChild(section);
+      }
       for (const item of sections) {
         const section = document.createElement("section");
         section.className = "board-section";
@@ -3018,6 +3043,7 @@ export function boot(CATALOGUE) {
     paintTagChips();
     renderChips();
     renderTagFilterChips();
+    renderTypeChips();
     restoreOpenMenu();
     restoreOpenTagPicker();
     restoreOpenRoomPick();
@@ -3029,8 +3055,52 @@ export function boot(CATALOGUE) {
     }
   }
 
+  /* The bar's ชนิด row: the same choice as the header's segmented control,
+     so a bar fold leaves nothing to filter by outside the bar. */
+  const TYPE_CHIPS = [
+    { id: "all", name: "ทั้งหมด" },
+    { id: "excalidraw", name: "Excalidraw" },
+    { id: "drawdb", name: "drawDB" },
+  ];
+
+  function renderTypeChips() {
+    const box = document.getElementById("type-chips");
+    if (!box) return;
+    const frag = document.createDocumentFragment();
+    for (const type of TYPE_CHIPS) {
+      const chip = document.createElement("button");
+      chip.className = "chip";
+      chip.dataset.testid = "type-chip";
+      chip.type = "button";
+      chip.dataset.type = type.id;
+      chip.title = type.name;
+      chip.setAttribute("aria-pressed", activeType === type.id ? "true" : "false");
+      chip.textContent = type.name;
+      frag.appendChild(chip);
+    }
+    box.replaceChildren(frag);
+  }
+
+  const typeChipsEl = document.getElementById("type-chips");
+  if (typeChipsEl) {
+    typeChipsEl.addEventListener("click", (event) => {
+      const chip = event.target.closest(".chip[data-type]");
+      if (!chip) return;
+      const next = chip.dataset.type;
+      activeType = next === "excalidraw" || next === "drawdb" ? next : "all";
+      const typeFilterBox = document.getElementById("type-filter");
+      if (typeFilterBox) {
+        for (const other of typeFilterBox.querySelectorAll(".type-btn")) {
+          other.setAttribute("aria-pressed", other.dataset.type === activeType ? "true" : "false");
+        }
+      }
+      renderTypeChips();
+      applyFilter();
+    });
+  }
+
   /* The status filter row: "ทั้งหมด" plus one chip per status and one for
-     ไม่มีสถานะ. The count is how many boards a real drop would put there. */
+     a status. The count is how many boards a real drop would put there. */
   function renderChips() {
     const frag = document.createDocumentFragment();
     const all = document.createElement("button");
@@ -3161,8 +3231,10 @@ export function boot(CATALOGUE) {
         seen.add(card.dataset.slug);
         visible += 1;
       }
-      // a Kanban column stays on screen when empty: it is still a drop target
-      section.hidden = currentView() !== "kanban" && visible === 0;
+      // a Kanban column and a status frame stay on screen when empty: both are
+      // still a drop target, and one frame per status is the point of the view
+      const keepsEmpty = currentView() === "kanban" || section.dataset.sectionKind === "status";
+      section.hidden = !keepsEmpty && visible === 0;
       const total = section.querySelector(".sect-count");
       if (total) total.textContent = String(visible);
     }
@@ -3954,12 +4026,97 @@ export function boot(CATALOGUE) {
   // first script statement: proves which script instance is running
   function syncBarChrome() {
     const groupingByTag = groupBy === "tag";
-    if (filterbar) filterbar.hidden = !statusesLoaded && !tagsLoaded && statuses.length === 0;
+    // the bar holds ดูตาม สถานะ/Tag, the chips and the managers; it stays in
+    // the room even when nothing is loaded yet, so a fold kept from before
+    // still has a toggle to unfold it with
+    if (filterbar) filterbar.hidden = false;
     if (statusbar) statusbar.hidden = groupingByTag;
     if (tagbar) tagbar.hidden = !groupingByTag;
     if (statusManage) statusManage.hidden = !(canEditStatusesHere() && !groupingByTag);
     if (tagManage) tagManage.hidden = !(canManageBoardsHere() && groupingByTag);
     updateGroupByButtons();
+    syncBarFold();
+    syncBarSummary();
+  }
+
+  /* The fold: a room-level preference, written the same way as the view. A
+     folded bar gives its height back to the boards and keeps a one-line
+     summary of the choice it hides, plus a dot when a filter is still on. */
+  // the choice is saved per room, like the view-by and the sidebar; the
+  // pre-paint script in page.mjs parks the saved room's choice on <html> so CSS
+  // can fold the bar before this script runs, and from here the flag is the
+  // source (read back from it, so the two can never disagree)
+  function readBarFolded(roomId) {
+    try {
+      const raw = window.localStorage.getItem(BAR_KEY + ":" + roomId);
+      if (raw === "folded" || raw === "open") return raw === "folded";
+    } catch (error) {
+      /* private mode */
+    }
+    return document.documentElement.getAttribute("data-bar") === "folded";
+  }
+  let barFolded = readBarFolded(currentRoom);
+
+  function setBarFolded(next, remember) {
+    barFolded = Boolean(next);
+    if (remember) {
+      try {
+        localStorage.setItem(BAR_KEY + ":" + currentRoom, barFolded ? "folded" : "open");
+      } catch (error) {
+        /* private mode: the choice still applies to this page */
+      }
+    }
+    syncBarFold();
+    syncBarSummary();
+  }
+
+  function syncBarFold() {
+    const root = document.documentElement;
+    // the flags the CSS reads: folded/unfolded, and whether the fold animates
+    // (only after the first paint, so a page that boots folded stays folded)
+    root.dataset.bar = barFolded ? "folded" : "open";
+    const headerEl = document.querySelector("header");
+    if (headerEl) headerEl.dataset.bar = barFolded ? "folded" : "open";
+    document.body.dataset.bar = barFolded ? "folded" : "open";
+    // transitions arrive only after the first paint, so a page that boots
+    // folded paints folded instead of animating itself shut on load
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        root.dataset.barAnim = "1";
+      });
+    });
+    const toggle = document.getElementById("bar-toggle");
+    if (toggle) {
+      toggle.setAttribute("aria-expanded", barFolded ? "false" : "true");
+      const label = barFolded ? "ขยายตัวกรอง" : "ย่อตัวกรอง";
+      toggle.setAttribute("aria-label", label);
+      toggle.title = label;
+      // a filter that is still on while its chips are hidden needs a hint dot
+      const filtering = activeStatus !== "all" || activeTag !== "all" || activeType !== "all";
+      if (barFolded && filtering) toggle.dataset.filter = "1";
+      else delete toggle.dataset.filter;
+    }
+  }
+
+  // folded, the bar says what it hides: the view and every filter in force
+  function syncBarSummary() {
+    const summary = document.getElementById("bar-summary");
+    if (!summary) return;
+    const text = summary.querySelector(".txt");
+    const parts = [groupBy === "tag" ? "Tag" : "สถานะ"];
+    if (activeStatus !== "all") parts.push("สถานะ: " + statusNameOf(activeStatus));
+    if (activeTag !== "all") {
+      const tag = tags.find((one) => one.id === activeTag);
+      parts.push("Tag: " + (tag ? tag.name : ""));
+    }
+    if (activeType !== "all") parts.push(activeType === "drawdb" ? "drawDB" : "Excalidraw");
+    summary.hidden = !barFolded;
+    if (text) text.textContent = parts.join(" · ");
+  }
+
+  const barToggleEl = document.getElementById("bar-toggle");
+  if (barToggleEl) {
+    barToggleEl.addEventListener("click", () => setBarFolded(!barFolded, true));
   }
 
   function updateGroupByButtons() {
@@ -4053,6 +4210,7 @@ export function boot(CATALOGUE) {
       .then((data) => {
         if (!data || !Array.isArray(data.statuses)) throw new Error("bad /api/rooms/:id/statuses answer");
         statuses = data.statuses.map(normalizeStatus).filter(Boolean);
+        defaultStatusId = typeof data.defaultStatusId === "string" ? data.defaultStatusId : "";
         if (activeStatus !== "all" && !statusById(activeStatus)) activeStatus = "all";
         statusesLoaded = true;
         statusesSettled = true;
@@ -4154,7 +4312,7 @@ export function boot(CATALOGUE) {
     const chip = event.target.closest(".chip");
     if (!chip || !statusChipsEl.contains(chip)) return;
     const next = chip.dataset.status;
-    activeStatus = next === "all" || next === NONE_STATUS || statusById(next) ? next : "all";
+    activeStatus = next === "all" || statusById(next) ? next : "all";
     layout();
     applyFilter();
     renderChips();
@@ -4172,6 +4330,7 @@ export function boot(CATALOGUE) {
     for (const other of typeFilter.querySelectorAll(".type-btn")) {
       other.setAttribute("aria-pressed", other.dataset.type === activeType ? "true" : "false");
     }
+    renderTypeChips();
     applyFilter();
   });
 
@@ -4190,6 +4349,9 @@ export function boot(CATALOGUE) {
   const statusDelTitle = document.getElementById("status-del-title");
   const statusDelDetail = document.getElementById("status-del-detail");
   const statusDelConfirm = document.getElementById("status-del-confirm");
+  const statusDelCancel = document.getElementById("status-del-cancel");
+  const statusDelTarget = document.getElementById("status-del-target");
+  const statusDelPicker = document.getElementById("status-del-picker");
   let statusEditId = null;
   let statusManagerBusy = false;
   let statusDeleteTarget = null;
@@ -4318,7 +4480,9 @@ export function boot(CATALOGUE) {
       del.type = "button";
       del.className = "tag-row-btn tag-row-del";
       del.dataset.statusAct = "del";
-      del.title = "ลบสถานะ";
+      // the room keeps one status: its boards would have nowhere to move
+      del.disabled = statuses.length <= 1;
+      del.title = del.disabled ? "ห้องต้องมีสถานะอย่างน้อยหนึ่งสถานะ" : "ลบสถานะ";
       del.setAttribute("aria-label", "ลบสถานะ " + status.name);
       del.innerHTML = ICONS.trash;
       row.appendChild(del);
@@ -4370,8 +4534,12 @@ export function boot(CATALOGUE) {
     const to = at + delta;
     if (at < 0 || to < 0 || to >= statuses.length) return;
     statusManagerBusy = true;
+    const next = statuses.slice();
+    const [moved] = next.splice(at, 1);
+    next.splice(to, 0, moved);
     const url = "/api/rooms/" + encodeURIComponent(currentRoom) + "/statuses/" + encodeURIComponent(statusId);
-    apiJson("PATCH", url, { order: to })
+    // the API takes the whole new order, not one board's index
+    apiJson("PATCH", url, { order: next.map((entry) => entry.id) })
       .then(({ ok, status: code }) => {
         if (!ok) throw new Error(String(code));
         return loadStatuses();
@@ -4391,17 +4559,31 @@ export function boot(CATALOGUE) {
     if (!status || !canEditStatusesHere()) return;
     statusDeleteTarget = status;
     statusDelBusy = false;
-    statusDelConfirm.disabled = false;
     statusDelConfirm.textContent = "ลบสถานะ";
+    const targets = statuses.filter((entry) => entry.id !== status.id);
+    const selected = targets.some((entry) => entry.id === defaultStatusId)
+      ? defaultStatusId
+      : targets[0] && targets[0].id;
+    statusDelTarget.replaceChildren();
+    for (const entry of targets) {
+      const option = document.createElement("option");
+      option.value = entry.id;
+      option.textContent = entry.name;
+      option.selected = entry.id === selected;
+      statusDelTarget.appendChild(option);
+    }
+    statusDelTarget.hidden = targets.length === 0;
+    statusDelPicker.hidden = targets.length === 0;
+    statusDelConfirm.disabled = targets.length === 0;
     const n = statusCountIn(status.id);
     statusDelTitle.textContent = "ลบสถานะ “" + status.name + "” ?";
-    statusDelDetail.textContent =
-      n > 0
-        ? "กระดาน " + n + " ใบจะอยู่ในสถานะ “ไม่มีสถานะ” — ตัวกระดานเองไม่ถูกลบ"
-        : "ยังไม่มีกระดานที่ใช้สถานะนี้";
+    statusDelDetail.textContent = n > 0
+      ? "กระดาน " + n + " ใบจะย้ายไปสถานะที่เลือก — ตัวกระดานเองไม่ถูกลบ"
+      : "ยังไม่มีกระดานที่ใช้สถานะนี้";
     statusDelModal.hidden = false;
     statusDelModal._trigger = trigger || null;
-    statusDelConfirm.focus();
+    if (statuses.length > 1) statusDelConfirm.focus();
+    else statusDelCancel.focus();
   }
 
   function closeStatusDelete() {
@@ -4415,22 +4597,27 @@ export function boot(CATALOGUE) {
   }
 
   statusDelConfirm.addEventListener("click", () => {
-    if (statusDelBusy || !statusDeleteTarget) return;
+    if (statusDelBusy || !statusDeleteTarget || statuses.length <= 1) return;
     const status = statusDeleteTarget;
+    const moveTo = statusDelTarget.value;
+    if (!moveTo) return;
     statusDelBusy = true;
     statusDelConfirm.disabled = true;
     statusDelConfirm.textContent = "กำลังลบ…";
-    apiJson("DELETE", "/api/rooms/" + encodeURIComponent(currentRoom) + "/statuses/" + encodeURIComponent(status.id))
-      .then(({ ok, status: code }) => {
+    apiJson("DELETE", "/api/rooms/" + encodeURIComponent(currentRoom) + "/statuses/" + encodeURIComponent(status.id), {
+      moveTo,
+    })
+      .then(({ ok, status: code, data }) => {
         if (!ok) throw new Error(String(code));
         statuses = statuses.filter((entry) => entry.id !== status.id);
-        let released = 0;
+        if (typeof data && typeof data.defaultStatusId === "string") defaultStatusId = data.defaultStatusId;
+        let moved = 0;
         for (const [slug, id] of [...boardStatus.entries()]) {
           if (id !== status.id) continue;
-          boardStatus.delete(slug);
-          released += 1;
+          boardStatus.set(slug, moveTo);
+          moved += 1;
         }
-        if (activeStatus === status.id) activeStatus = "all";
+        if (activeStatus === status.id) activeStatus = moveTo;
         statusDelBusy = false;
         statusDelConfirm.disabled = false;
         statusDelConfirm.textContent = "ลบสถานะ";
@@ -4441,15 +4628,15 @@ export function boot(CATALOGUE) {
         renderStatusManager();
         layout();
         applyFilter();
-        const kept = statusCountIn(status.id);
+        const target = statusById(moveTo);
         toast(
-          "ลบสถานะ “" + status.name + "” แล้ว · " +
-            (released || kept ? "ย้าย " + Math.max(released, kept) + " ใบไปไม่มีสถานะ" : "ไม่มีกระดานถูกย้าย"),
+          "ลบสถานะ “" + status.name + "” แล้ว" +
+            (moved ? " · ย้าย " + moved + " ใบไป “" + (target ? target.name : "สถานะอื่น") + "”" : ""),
         );
       })
       .catch(() => {
         statusDelBusy = false;
-        statusDelConfirm.disabled = false;
+        statusDelConfirm.disabled = statuses.length <= 1;
         statusDelConfirm.textContent = "ลบสถานะ";
         showStatusNote("ลบสถานะไม่สำเร็จ");
       });
@@ -5512,6 +5699,8 @@ export function boot(CATALOGUE) {
     else if (!modal.hidden) closeDelete();
     else if (tagDelModal && !tagDelModal.hidden) closeTagDelete();
     else if (tagModal && !tagModal.hidden) closeTagManager();
+    else if (statusDelModal && !statusDelModal.hidden) closeStatusDelete();
+    else if (statusModal && !statusModal.hidden) closeStatusManager();
     else if (cardMenuState) closeCardMenu(true);
     else if (openTagPicker) hideTagMenus(true);
     else if (drawerOpen()) closeDrawer(true);
@@ -5670,6 +5859,7 @@ export function boot(CATALOGUE) {
   // loadStatuses only re-render what changed, so the bars start painted
   renderChips();
   renderTagFilterChips();
+  renderTypeChips();
   // every dialog is declared by now; the observers above only fire on change
   syncModals();
   applyFilter();

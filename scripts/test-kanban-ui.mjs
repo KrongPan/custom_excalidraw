@@ -859,11 +859,37 @@ async function main() {
     await sleep(260);
 
     /* ---------------------------------------------------- drag by status */
-    await cdp.evaluate(`__t.drag("${slugOf.gamma}", '.board-section[data-frame="${S.doing}"]', '.board-section[data-frame="${S.done}"]')`);
+    // status writes persist in this room, so earlier steps may already have
+    // left gamma in Done: drag it out first, then back, and keep the writes plain
+    const gammaNow = () =>
+      cdp.evaluate(`document.querySelector('.card[data-slug="${slugOf.gamma}"]')?.closest('.board-section')?.dataset.frame ?? ""`);
+    let gammaFrom = await gammaNow();
+    if (gammaFrom === S.done) {
+      await cdp.evaluate(
+        `__t.drag("${slugOf.gamma}", '.board-section[data-frame="${S.done}"]', '.board-section[data-frame="${S.doing}"]')`,
+      );
+      await cdp.waitFor(`document.querySelector('.board-section[data-frame="${S.doing}"] .card[data-slug="${slugOf.gamma}"]') !== null`, {
+        label: "gamma back in InProgress",
+      });
+      gammaFrom = await gammaNow();
+      const beforeCount = log().length;
+      // the two writes below are the only ones this check counts
+      globalThis.__dragLogStart = beforeCount;
+    }
+    check(
+      "drag by status: there is a board to drag from a status column",
+      gammaFrom !== "" && gammaFrom !== S.done,
+      JSON.stringify(gammaFrom),
+    );
+    await cdp.evaluate(
+      `__t.drag("${slugOf.gamma}", '.board-section[data-frame="${gammaFrom}"]', '.board-section[data-frame="${S.done}"]')`,
+    );
     await cdp.waitFor(`document.querySelector('.board-section[data-frame="${S.done}"] .card[data-slug="${slugOf.gamma}"]') !== null`, {
       label: "status drop applied",
     });
-    const statusPuts = log().filter((entry) => entry.method === "PUT" && entry.path === `/api/boards/${slugOf.gamma}/status`);
+    const statusPuts = log()
+      .slice(globalThis.__dragLogStart ?? 0)
+      .filter((entry) => entry.method === "PUT" && entry.path === `/api/boards/${slugOf.gamma}/status`);
     check(
       "drag by status: dropping writes the board's status once",
       statusPuts.length === 1 &&
@@ -910,19 +936,28 @@ async function main() {
     // the touch/keyboard twin of a drop on the status axis: one row per other
     // status, and nothing for "no status" — every board has one now
     const openKanbanMenu = async (sectionKey, slug) => {
+      // the Tag-view menu steps below left delta's menu open, and one trigger
+      // press on an open menu would read as an outside press and close it
+      if (!(await cdp.evaluate("document.getElementById('card-menu').hidden"))) {
+        await cdp.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+        await cdp.waitFor("document.getElementById('card-menu').hidden === true", { label: "card menu closed" });
+      }
       await cdp.click(`.board-section[data-frame="${sectionKey}"] .card[data-slug="${slug}"] button.card-menu-btn`);
       await cdp.waitFor("document.getElementById('card-menu').hidden === false", { label: "card menu open" });
-      await cdp.click('#card-menu [data-action="open-kanban"]');
-      await cdp.waitFor("document.getElementById('card-menu').dataset.view === 'kanban'", { label: "column picker" });
+      await cdp.click('#card-menu [data-action="open-status"]');
+      await cdp.waitFor("document.getElementById('card-menu').dataset.view === 'status'", { label: "status picker" });
     };
-    // the Tag view is read-only, so its card menu offers the board's own
-    // actions but no column picker and no move menu
+    // the Tag view is read-only: no tag is written by dragging, but the card
+    // menu still offers the board's own move — a touch or keyboard user has
+    // no drag, and a status is a board field, not a column
     await cdp.click(`.board-section[data-frame="tag:${T.urgent}"] .card[data-slug="${slugOf.delta}"] button.card-menu-btn`);
     await cdp.waitFor("document.getElementById('card-menu').hidden === false", { label: "tag-view card menu" });
     const tagMenuActions = await cdp.evaluate(`[...document.querySelectorAll('#card-menu [data-action]')].map((row) => row.dataset.action)`);
     check(
-      "card menu in the Tag view: no column picker, no ย้ายไป…",
-      !tagMenuActions.includes("open-kanban") && !tagMenuActions.includes("kanban-move"),
+      "card menu in the Tag view: ย้ายไปสถานะ is offered, the column picker is not",
+      // the move is offered in every view (a card menu is the touch and
+      // keyboard way in), but the column picker only exists in the status view
+      tagMenuActions.includes("open-status") && !tagMenuActions.includes("commit-status"),
       JSON.stringify(tagMenuActions),
     );
     await cdp.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
@@ -930,10 +965,7 @@ async function main() {
     await cdp.waitFor(`document.querySelectorAll('.board-section[data-section-kind="status"]').length === 3`, {
       label: "status columns again",
     });
-    // the status axis orders a column newest first, so the board starts under
-    // InProgress and the menu must offer the other two
-    // the badge section above dragged gamma to Done; the menu follows the
-    // board, so it opens from Done and offers the other two statuses
+    // the menu follows the board, so it opens from Done and offers the other two
     await cdp.waitFor(`document.querySelector('.board-section[data-frame="${S.done}"] .card[data-slug="${slugOf.gamma}"]') !== null`, { label: "gamma in Done" });
     // every board has a status now, so the menu opens from the board's own
     // column and offers the other two: one row per status, and no "clear" row
@@ -941,23 +973,45 @@ async function main() {
       `document.querySelector('.card[data-slug="${slugOf.gamma}"]')?.closest('.board-section')?.dataset.frame ?? ""`,
     );
     await openKanbanMenu(gammaFrame, slugOf.gamma);
-    const doneOptions = await cdp.evaluate(`[...document.querySelectorAll('#card-menu [data-action="kanban-move"]')].map((b) => b.dataset.value)`);
+    // the picker lists every status and ticks the one the board is in (a
+    // radio idiom), so the move it offers is "the other two"
+    const doneRows = await cdp.evaluate(
+      `[...document.querySelectorAll('#card-menu [data-action="commit-status"]')].map((b) => [b.dataset.value, b.getAttribute('aria-checked')])`,
+    );
+    const doneOptions = doneRows.filter(([, checked]) => checked === "false").map(([value]) => value);
     check(
-      "ย้ายไป… by status: the menu follows the badge drag and offers the other statuses",
+      "ย้ายไปสถานะ: the menu follows the badge drag and offers the other statuses",
       gammaFrame === S.done &&
+        doneRows.length === 3 &&
         doneOptions.length === 2 &&
         doneOptions.includes(S.todo) &&
         doneOptions.includes(S.doing) &&
-        !doneOptions.includes(S.done),
-      JSON.stringify(doneOptions),
+        doneRows.some(([value, checked]) => value === S.done && checked === "true"),
+      JSON.stringify(doneRows),
     );
     const gammaPutsBefore = log().filter((entry) => entry.path === `/api/boards/${slugOf.gamma}/status`).length;
-    await cdp.click(`#card-menu [data-action="kanban-move"][data-value="${S.todo}"]`);
+    // the row commits on its press settling (see cardMenuRow), so drive a real
+    // pointer at the row's centre, as test-tags-ui does for the same menu
+    const todoRowAt = await cdp.evaluate(`(() => {
+      const box = document.querySelector('#card-menu [data-action="commit-status"][data-value="${S.todo}"]').getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    })()`);
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+      await cdp.send("Input.dispatchMouseEvent", {
+        type,
+        x: todoRowAt.x,
+        y: todoRowAt.y,
+        button: type === "mouseMoved" ? "none" : "left",
+        buttons: type === "mousePressed" ? 1 : 0,
+        clickCount: 1,
+      });
+      await sleep(40);
+    }
     await cdp.waitFor(`document.querySelector('.board-section[data-frame="${S.todo}"] .card[data-slug="${slugOf.gamma}"]') !== null`, {
       label: "menu moved status",
     });
     check(
-      "ย้ายไป… by status: choosing a column writes the status once",
+      "ย้ายไปสถานะ: choosing a status writes it once",
       state.boards.find((board) => board.slug === slugOf.gamma).statusId === S.todo &&
         log().filter((entry) => entry.path === `/api/boards/${slugOf.gamma}/status`).length === gammaPutsBefore + 1,
       JSON.stringify(state.boards.find((board) => board.slug === slugOf.gamma).statusId),
