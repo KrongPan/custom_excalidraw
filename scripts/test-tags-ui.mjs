@@ -955,7 +955,11 @@ async function main() {
 
     /* ------------------------------------------ the card menu moves a status */
     // the card's menu carries the same move as a drag, for a keyboard or a
-    // touch that has no room to drag; it is the same menu in every view
+    // touch that has no room to drag; the move is offered in the status view
+    await cdp.click(`#groupby [data-groupby="status"]`);
+    await cdp.waitFor(`document.querySelector('.card[data-slug="${slugOf.beta}"]') !== null`, {
+      label: "status card for the menu",
+    });
     const menuWrites = log().length;
     // the document's outside-click guard would close the panel on this synthetic
     // press; the card's own menu button decides, so the press lands on the card
@@ -1017,7 +1021,7 @@ async function main() {
         movedToTodo,
       JSON.stringify({ status: state.boards.find((board) => board.slug === slugOf.beta).statusId, movedToTodo, log: log().slice(menuWrites) }),
     );
-    // the status view is where a board moves: back to it for the next steps
+    // the status view is where a board moves: still here for the next steps
     await cdp.click(`#groupby [data-groupby="status"]`);
     await cdp.waitFor(`window.__t.frameOf("${slugOf.beta}") === "${S.todo}"`, { label: "status view shows beta in ToDo" });
     await cdp.evaluate(`__t.drag("${slugOf.beta}", '.board-section[data-frame="${S.todo}"]', '.board-section[data-frame="${S.doing}"]')`);

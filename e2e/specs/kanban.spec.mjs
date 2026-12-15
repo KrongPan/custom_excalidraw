@@ -1,5 +1,5 @@
 import { test, expect } from "../helpers/fixtures.mjs";
-import { boardCard, openCatalog } from "../helpers/ui.mjs";
+import { boardCard, openCatalog, trackStatusWrites } from "../helpers/ui.mjs";
 
 const unique = (prefix) => `${prefix} ${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -103,8 +103,10 @@ test.describe("kanban", () => {
     await expect(card).toBeVisible();
     await expect(card).toHaveAttribute("draggable", "false");
     const before = (await api.call(`/api/boards/${board.id}/meta`)).data.statusId;
-    await card.dragTo(tagColumn(page, tag.id).locator(".sect-head"));
-    await page.waitForTimeout(500);
+    const writes = trackStatusWrites(page);
+    await card.dragTo(tagColumn(page, tag.id).locator(".sect-head"), { timeout: 5_000 }).catch(() => {});
+    expect(writes.writes).toHaveLength(0);
+    writes.stop();
     expect((await api.call(`/api/boards/${board.id}/meta`)).data.statusId).toBe(before);
   });
   test("at 390px the columns are 85vw and scroll horizontally", async ({ alicePage: page, api }) => {
