@@ -571,10 +571,9 @@ try {
      as direct flex items of .top */
   .bar-actions { display: contents; }
   h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
-  .brand { width: 22px; height: 22px; flex: none; }
   .count { color: var(--muted); font-size: 12px; white-space: nowrap; }
   .grow { flex: 1; }
-  input[type="search"], button.card-status {
+  input[type="search"] {
     color: var(--ink); background: var(--surface-2);
     border: 1px solid var(--line); outline: none;
     box-shadow: none;
@@ -685,10 +684,7 @@ try {
   .bar-ghost:hover, .tag-manage:hover { color: var(--ink); background: var(--surface-hover); }
   .bar-ghost:focus-visible, .tag-manage:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .bar-ghost svg { width: 13px; height: 13px; flex: none; }
-  .bar-icon { width: 28px; padding: 0; font-size: 17px; line-height: 1; }
   .tag-manage[hidden], #tag-manage[hidden], #status-manage[hidden] { display: none; }
-  .kanban-cols { display: inline-flex; }
-  .kanban-cols[hidden] { display: none; }
   #tagbar[hidden] { display: none; }
   /* one line that scrolls; the fade only appears when the row really overflows */
   .chip-scroll {
@@ -701,10 +697,10 @@ try {
     mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
     -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
   }
-  #group-chips, #tag-chips {
+  #tag-chips {
     display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; min-width: 0;
   }
-  #group-chips[hidden], #tag-chips[hidden] { display: none; }
+  #tag-chips[hidden] { display: none; }
   .chip, .tag-filter-chip {
     display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px;
     border-radius: 7px; cursor: pointer; white-space: nowrap; flex: none;
@@ -749,11 +745,6 @@ try {
   .tag-chip[data-color="amber"] { --tag: var(--g-amber); }
   .tag-chip[data-color="rose"] { --tag: var(--g-rose); }
   .tag-chip[data-color="slate"] { --tag: var(--g-slate); }
-  .tag-chip.inherited {
-    background: transparent; border-style: dashed; color: var(--tag);
-    border-color: color-mix(in srgb, var(--tag) 52%, var(--line));
-  }
-  .tag-chip .tag-group-icon { display: inline-flex; align-items: center; flex: none; color: var(--muted); }
   .tag-chip.more { color: var(--muted); border-style: dotted; background: transparent; }
   /* --- the board's tag picker ------------------------------------------ */
   .tag-pick { position: relative; min-width: 0; }
@@ -858,12 +849,9 @@ try {
     box-shadow: 0 0 0 1px var(--line);
   }
   .tag-option .opt-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tag-option .opt-from { flex: none; font-size: 10px; color: var(--muted); }
   .tag-note { margin: 3px 2px 0; font-size: 10.5px; line-height: 1.45; color: var(--muted); }
   .tag-note[hidden] { display: none; }
   .tag-empty { padding: 6px; font-size: 11.5px; color: var(--muted); }
-  .sect-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; margin-left: 2px; }
-  .sect-tags .tag-chips { margin: 0; }
   .sect-tag-pick { position: relative; display: inline-flex; }
   .sect-tag-btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 3px;
@@ -917,13 +905,6 @@ try {
   .board-section[data-collapsed="1"] .grid { display: none; }
   /* การค้นหาต้องโชว์ของที่เจอเสมอ แม้เฟรมนั้นจะถูกหุบไว้ */
   #sections.searching .board-section[data-collapsed="1"] .grid { display: grid; }
-  .sect-btn {
-    font: inherit; font-size: 11px; padding: 3px 8px; cursor: pointer; border-radius: var(--radius);
-    border: 1px solid var(--line-strong); background: var(--surface); color: var(--muted);
-  }
-  .sect-btn:hover { color: var(--ink); border-color: var(--line-strong); background: var(--surface-hover); }
-  .sect-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .sect-btn.danger:hover { color: var(--danger); border-color: var(--danger); background: var(--danger-bg-hover); }
   /* --- the board's status -------------------------------------------------
      The card carries one chip, and — where the reader may write — the same
      chip is the trigger of a single-choice menu: a board has one status or
@@ -972,16 +953,6 @@ try {
   .status-chip.as-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .status-chip.as-button[aria-expanded="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
   .card.menu-open .status-chip.as-button { border-color: var(--accent); }
-  button.card-status {
-    font: inherit; font-size: 10.5px; padding: 1px 7px 1px 8px; cursor: pointer;
-    max-width: 100%; min-width: 0;
-  }
-  button.card-status .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  button.card-status .chev { display: inline-flex; flex: none; transition: transform .14s ease; color: var(--muted); }
-  button.card-status:hover { border-color: var(--accent); }
-  button.card-status:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  button.card-status[aria-expanded="true"] { border-color: var(--accent); }
-  button.card-status[aria-expanded="true"] .chev { transform: rotate(180deg); }
   .status-menu {
     position: fixed; z-index: 88; display: flex; flex-direction: column; gap: 1px;
     margin: 0; padding: 4px;
@@ -1221,7 +1192,6 @@ try {
   .room-card[data-readonly="1"] #room-add-btn { display: none; }
   .room-add button:disabled { opacity: .55; cursor: default; }
   @media (max-width: 520px) {
-    .room-btn { max-width: 148px; font-size: 11.5px; }
     .room-menu { width: 240px; }
     .room-actions { gap: 6px; }
     .room-actions .grow { display: none; }
@@ -1538,18 +1508,12 @@ try {
     position: absolute; right: 0; left: auto; top: calc(100% + 6px); width: 172px;
     margin-top: 0; z-index: 8; box-shadow: var(--shadow-pop);
   }
-  body[data-view="bento"] button.card-status,
   body[data-view="bento"] button.card-room {
     /* the chip floats over the picture, so it needs a solid backing of its own */
     width: auto; max-width: 100%; padding: 3px 7px; font-size: 10.5px; border-radius: var(--radius);
     background: var(--surface); border-color: var(--line-strong);
   }
-  body[data-view="bento"] button.card-status .chev { display: none; }
-    position: absolute; right: 0; left: auto; top: calc(100% + 6px); width: 172px;
-    margin-top: 0; z-index: 8; box-shadow: var(--shadow-pop);
-  }
   /* the open menu hangs past the tile, so that tile has to sit above its neighbours */
-  body[data-view="bento"] .card:has(button.card-status[aria-expanded="true"]),
   body[data-view="bento"] .card:has(button.card-room[aria-expanded="true"]) { z-index: 9; }
   body[data-view="bento"] .card .actions {
     grid-area: 1 / 2 / 2 / 3; margin-top: 0; gap: 4px; flex-wrap: nowrap;
@@ -1596,10 +1560,6 @@ try {
     scrollbar-width: thin;
     overscroll-behavior-x: contain;
   }
-  /* A Kanban header is dot + name + count; rename/delete chrome belongs to the
-     card layout, where there is room for it. */
-  body[data-view="kanban"] .board-section .sect-tags,
-  body[data-view="kanban"] .board-section .sect-btn { display: none; }
   /* A column keeps its width and never shrinks to fill the strip: with three
      statuses the strip fits, with more it scrolls, and a drag to an off-screen
      column auto-scrolls toward it. The phone layout below restores the 85vw
@@ -1629,7 +1589,6 @@ try {
     flex: 1 1 auto; min-width: 0; font-size: 12.5px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  body[data-view="kanban"] .sect-head .sect-btn,
   body[data-view="kanban"] .sect-head .sect-toggle { flex: none; white-space: nowrap; }
   body[data-view="kanban"] .sect-count {
     flex: none; padding: 1px 7px; border-radius: 999px;
@@ -1983,7 +1942,6 @@ try {
   }
   @media (max-width: 420px) {
     .iconbtn.rename span, .iconbtn.danger span { display: none; }
-    .sect-btn { padding: 3px 6px; font-size: 10.5px; }
   }
   .modal {
     position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
@@ -2100,7 +2058,6 @@ try {
   .tag-create .colors legend { padding: 0 0 5px; }
   .tag-create .swatch span { width: 19px; height: 19px; }
   .tag-create .primary { height: 30px; flex: none; }
-  .tag-empty-row { padding: 10px 6px; font-size: 12px; color: var(--muted); }
   .dangerbtn {
     font: inherit; font-size: 12.5px; cursor: pointer; height: 30px; padding: 0 11px; border-radius: var(--radius);
     color: var(--accent-ink); background: var(--danger);
@@ -2165,14 +2122,14 @@ try {
      transparent 40px hit area. ::before only, because .bar-toggle::after is
      the filter dot. Segments of the view switch grow vertically only — 40px
      wide segments would overlap and steal each other's taps. */
-  .themebtn, .view-btn, .chip, .sect-toggle, .sect-btn, .iconbtn,
-  .card-status, .card-room, .room-btn, .room-act, .app-link, .primary, .ghost, .dangerbtn,
+  .themebtn, .view-btn, .chip, .sect-toggle, .iconbtn,
+  .card-room, .room-act, .app-link, .primary, .ghost, .dangerbtn,
   #server-banner .banner-retry, #server-banner .banner-close {
     position: relative;
   }
   .themebtn::before, .bar-toggle::before, .view-btn::before, .chip::before,
-  .sect-toggle::before, .sect-btn::before, .iconbtn::before,
-  .card-status::before, .app-link::before, .primary::before, .ghost::before,
+  .sect-toggle::before, .iconbtn::before,
+  .app-link::before, .primary::before, .ghost::before,
   .dangerbtn::before, #server-banner .banner-retry::before, #server-banner .banner-close::before {
     content: ""; position: absolute; left: 50%; top: 50%;
     width: max(100%, 40px); height: max(100%, 40px);
@@ -2190,11 +2147,9 @@ try {
     #tag-manage .ghost-label { display: none; }
   }
   @media (max-width: 520px) {
-    .chip, .chip .n, .sect-count, .sect-btn, .bar-summary,
+    .chip, .chip .n, .sect-count, .bar-summary,
     .status-menu label, footer { font-size: 12px; }
     .meta { font-size: 13px; }
-    button.card-status { font-size: 11.5px; }
-    body[data-view="bento"] button.card-status,
     body[data-view="bento"] button.card-room { font-size: 12px; }
     body[data-view="bento"] .card[data-weight="large"] .meta { font-size: 13px; }
   }
