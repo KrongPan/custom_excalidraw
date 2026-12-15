@@ -26,9 +26,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// v2: folders that the v1 import first saw as empty are re-scanned so the
-// boards their scenes produced later reach the catalogue too
-const IMPORT_MARKER = "legacy-json-v2";
+const IMPORT_MARKER = "legacy-json-v1";
 const DEFAULT_ROOM_NAME = "ทั่วไป";
 const ROOM_ID_RE = /^room_[0-9a-f]{8}$/;
 
@@ -473,6 +471,9 @@ function statusColor(value) {
   return color;
 }
 
+/** Two status names clash when they read the same, ignoring case and edges. */
+const sameStatusName = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+
 /** Give a room the three starter statuses; a room that already has any status keeps them. */
 export async function seedStarterStatuses(roomId) {
   // inside a transaction the queried client would queue behind the open one and
@@ -526,7 +527,10 @@ export async function createStatus(roomId, input = {}) {
   return transaction(async (tx) => {
     const db = tx || client();
     if (!(await db.room.findUnique({ where: { id: room }, select: { id: true } }))) throw new Error(`unknown room ${room}`);
-    const rows = await db.status.findMany({ where: { roomId: room }, select: { id: true, order: true } });
+    const rows = await db.status.findMany({ where: { roomId: room }, select: { id: true, name: true, order: true } });
+    if (rows.some((row) => sameStatusName(row.name, name))) {
+      throw new StoreError("status name already exists in this room", 409, "duplicate-name");
+    }
     const taken = new Set(rows.map((row) => row.id));
     const order = rows.reduce((max, row) => Math.max(max, row.order + 1), 0);
     const id = newStatusId(room, taken);
@@ -555,6 +559,12 @@ export async function updateStatus(roomId, id, patch = {}) {
     const db = tx || client();
     const row = await db.status.findUnique({ where: { id: status } });
     if (!row || row.roomId !== room) throw new Error(`unknown status ${status}`);
+    if (name !== null) {
+      const siblings = await db.status.findMany({ where: { roomId: room, id: { not: status } }, select: { name: true } });
+      if (siblings.some((entry) => sameStatusName(entry.name, name))) {
+        throw new StoreError("status name already exists in this room", 409, "duplicate-name");
+      }
+    }
     if (order) {
       const siblings = await db.status.findMany({ where: { roomId: room }, select: { id: true } });
       const known = siblings.map((entry) => entry.id);
@@ -1146,14 +1156,23 @@ export async function importLegacy(dataDir) {
     const boardIds = (await scanBoardIds(dataDir)).filter((id) => !known.has(id));
 
     for (const room of roomList) {
-      await db.room.create({ data: roomRow(room) });
+      // An import can meet rows that are already here: the marker is written in
+      // the same transaction, so a failure before it commits leaves the rows
+      // behind for the next boot. Fixed ids are inserted only once.
+      if (!(await db.room.findUnique({ where: { id: room.id }, select: { id: true } }))) {
+        await db.room.create({ data: roomRow(room) });
+      }
       const members = Array.isArray(room.members) ? room.members : [];
       for (const member of members) {
         if (!member?.userId) continue;
+        const userId = text(member.userId, 200);
+        if (await db.roomMember.findUnique({ where: { roomId_userId: { roomId: room.id, userId } }, select: { userId: true } })) {
+          continue;
+        }
         await db.roomMember.create({
           data: {
             roomId: room.id,
-            userId: text(member.userId, 200),
+            userId,
             role: text(member.role, 40) || "member",
             addedBy: jsonText(member.addedBy),
             addedAt: iso(member.addedAt) || new Date(),
@@ -1222,12 +1241,9 @@ export async function importLegacy(dataDir) {
       for (const board of deferred) if (!board.roomId) board.roomId = home.id;
     }
     // every room gets the starter statuses so the catalogue has something to
-    // group by, and every imported board starts at its room's default
+    // group by. Existing boards keep the status they already carry: only a
+    // board created below is given one, at its room's default.
     for (const room of await db.room.findMany({ select: { id: true } })) await seedStarterStatuses(room.id);
-    for (const room of await db.room.findMany({ select: { id: true } })) {
-      const statusId = await defaultStatusFor(room.id, db);
-      if (statusId) await db.board.updateMany({ where: { roomId: room.id }, data: { statusId } });
-    }
     // a board is written once its room has a status to give it; a board whose
     // room row is missing (a hand-edited data folder) has no workflow step to be
     // in, so it is left unimported rather than half-filed

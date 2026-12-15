@@ -1,5 +1,5 @@
 import { test, expect } from "../helpers/fixtures.mjs";
-import { boardCard, openCatalog, openBoardMenu } from "../helpers/ui.mjs";
+import { boardCard, openCatalog, openBoardMenu, trackStatusWrites } from "../helpers/ui.mjs";
 
 const unique = (label) => `${label} ${Date.now()} ${Math.random().toString(36).slice(2, 6)}`;
 
@@ -34,6 +34,10 @@ test.describe("status view", () => {
       .poll(async () => (await metaOf(api, seeded.boards[0].id)).statusId, { timeout: 10_000 })
       .toBe(target.id);
     await expect(statusSection(page, target.id).locator(`.card[data-slug="${seeded.boards[0].id}"]`)).toBeVisible();
+    // the keyboard/touch way into the same move stays available in this view
+    const menu = await openBoardMenu(page, seeded.boards[0].title);
+    await expect(menu.locator('[data-action="open-status"]')).toBeVisible();
+    await page.keyboard.press("Escape");
   });
 
   test("a card dropped near the bottom of an empty Kanban column still moves", async ({ alicePage: page, api }) => {
@@ -117,6 +121,47 @@ test.describe("status view", () => {
     await expect(column.locator(".card")).toHaveCount(2);
   });
 
+  test("a status added and renamed in the manager is still there after a reload", async ({ alicePage: page, api }) => {
+    const seeded = await roomWith(api, "Manage status", { boards: 1 });
+    await openCatalog(page, { room: seeded.room.id });
+    const name = unique("ส่งตรวจ");
+    const renamed = unique("กำลังตรวจ");
+    await page.locator("#status-manage").click();
+    await expect(page.locator("#status-modal")).toBeVisible();
+    await page.locator("#status-name-input").fill(name);
+    await page.locator("#status-create").click();
+    await expect(page.locator("#status-list .status-row-item").filter({ hasText: name })).toBeVisible();
+    const added = (await api.statuses(seeded.room.id)).statuses.find((status) => status.name === name);
+    expect(added).toBeTruthy();
+    const row = page.locator(`#status-list .status-row-item[data-status-id="${added.id}"]`);
+    await row.locator('[data-status-act="edit"]').click();
+    await row.locator(".tag-row-name").fill(renamed);
+    await row.locator('[data-status-act="save"]').click();
+    await expect(row).toContainText(renamed);
+    await expect
+      .poll(async () => (await api.statuses(seeded.room.id)).statuses.find((status) => status.id === added.id)?.name)
+      .toBe(renamed);
+    await page.locator("#status-close").click();
+    await page.reload();
+    await expect(page.locator("#boards")).toBeVisible();
+    const section = statusSection(page, added.id);
+    await expect(section).toBeVisible();
+    await expect(section.locator(".sect-head")).toContainText(renamed);
+  });
+
+  test("a folded status column is still folded after a reload", async ({ alicePage: page, api }) => {
+    const seeded = await roomWith(api, "Fold persists", { boards: 2 });
+    await openCatalog(page, { room: seeded.room.id });
+    const section = statusSection(page, seeded.defaultStatusId);
+    await section.locator(".sect-toggle").click();
+    await expect(section).toHaveAttribute("data-collapsed", "1");
+    await page.reload();
+    await expect(page.locator("#boards")).toBeVisible();
+    const after = statusSection(page, seeded.defaultStatusId);
+    await expect(after).toBeVisible();
+    await expect(after).toHaveAttribute("data-collapsed", "1");
+  });
+
   test("the Tag view is static: no drag and no move-by-status menu", async ({ alicePage: page, api }) => {
     const seeded = await roomWith(api, "Tag static", { boards: 1 });
     const board = seeded.boards[0];
@@ -129,19 +174,20 @@ test.describe("status view", () => {
     await expect(card).toHaveAttribute("draggable", "false");
     const columns = page.locator('section.board-section[data-section-kind="tag"]');
     expect(await columns.count()).toBeGreaterThan(0);
-    // dragging at a column still changes nothing
+    // dragging at a column sends no status write at all
+    const writes = trackStatusWrites(page);
     await card.dragTo(columns.first().locator(".sect-head"), { timeout: 5_000 }).catch(() => {});
-    await page.waitForTimeout(600);
+    expect(writes.writes).toHaveLength(0);
+    writes.stop();
     expect((await metaOf(api, board.id)).statusId).toBe(before);
     // the same holds on a phone: Tag frames are static there too
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.locator("#filterbar")).toBeVisible();
     await expect(card).toHaveAttribute("draggable", "false");
     expect(await page.locator('section.board-section[data-section-kind="tag"] [draggable="true"]').count()).toBe(0);
-    // the Tag view has no columns to move between, but the board's own status
-    // move stays available to a touch or keyboard user
+    // the Tag view is static: the card menu does not carry a status move either
     const menu = await openBoardMenu(page, board.title);
-    await expect(menu.locator('[data-action="open-status"]')).toBeVisible();
+    await expect(menu.locator('[data-action="open-status"]')).toHaveCount(0);
     await expect(menu.locator('[data-action="commit-status"]')).toHaveCount(0);
     await page.keyboard.press("Escape");
   });

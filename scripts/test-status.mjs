@@ -33,6 +33,8 @@ const SERVER = join(ROOT, "app", "server.mjs");
 const MIGRATIONS = join(ROOT, "app", "prisma", "migrations");
 const ROOM_STATUS = "20261212130000_room_status";
 const STATUS_REQUIRED = "20261212140000_board_status_required";
+const UPGRADE_A = "room_aaaaaaaa";
+const UPGRADE_B = "room_bbbbbbbb";
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -112,6 +114,7 @@ async function makeLiveShapedDb(file) {
     ["b4", A, "อยู่ในกลุ่ม"],
     ["b5", A, "tag ที่ผู้ใช้สร้าง"],
     ["b6", B, "ห้องบี"],
+    ["b7", A, "InProgress และ ToDo"],
   ];
   for (const [id, roomId, title] of boards) {
     run(
@@ -130,11 +133,110 @@ async function makeLiveShapedDb(file) {
   link("b1", `tag_${suffix(A)}_done`);
   link("b1", `tag_${suffix(A)}_todo`);
   link("b2", `tag_${suffix(A)}_todo`);
+  link("b7", `tag_${suffix(A)}_in_progress`);
+  link("b7", `tag_${suffix(A)}_todo`);
   link("b5", "tag_custom1");
   run("INSERT INTO BoardCategory (boardId,categoryId) VALUES (?,?)", "b4", "cat_junk");
   run("INSERT INTO BoardCategory (boardId,categoryId) VALUES (?,?)", "b5", "cat_junk");
   run("INSERT INTO GroupTag (groupId,tagId) VALUES (?,?)", "cat_junk", `tag_${suffix(A)}_done`);
   return { db, boards: boards.map(([id]) => id) };
+}
+
+/** A data directory as the previous release left it: current schema, v1 marker. */
+async function makeUpgradeDataDir({ roomsFile = true } = {}) {
+  const dataDir = await mkdtemp(join(tmpdir(), "boards-upgrade-"));
+  const db = new DatabaseSync(join(dataDir, "boards.db"));
+  for (const name of await migrationOrder()) db.exec(await readFile(join(MIGRATIONS, name, "migration.sql"), "utf8"));
+  const run = (sql, ...args) => db.prepare(sql).run(...args);
+  for (const [id, name, color] of [
+    [UPGRADE_A, "ห้องเก่า", "violet"],
+    [UPGRADE_B, "ห้องเก่าอีกห้อง", "rose"],
+  ]) {
+    run("INSERT INTO Room (id,name,color,everyone,createdAt,updatedAt) VALUES (?,?,?,?,?,?)", id, name, color, 0, STAMP, STAMP);
+    run("INSERT INTO RoomMember (roomId,userId,role,addedAt) VALUES (?,?,?,?)", id, "u-owner", "owner", STAMP);
+  }
+  const statuses = [];
+  for (const roomId of [UPGRADE_A, UPGRADE_B]) {
+    for (const [key, name, color, order] of [
+      ["todo", "ToDo", "slate", 0],
+      ["in_progress", "InProgress", "amber", 1],
+      ["done", "Done", "teal", 2],
+    ]) {
+      const id = `sts_${suffix(roomId)}_${key}`;
+      statuses.push(id);
+      run(
+        'INSERT INTO Status (id,roomId,name,color,"order",createdAt,updatedAt) VALUES (?,?,?,?,?,?,?)',
+        id,
+        roomId,
+        name,
+        color,
+        order,
+        STAMP,
+        STAMP,
+      );
+    }
+  }
+  const boards = [
+    ["board_legacy_done", UPGRADE_A, "Done", `sts_${suffix(UPGRADE_A)}_done`],
+    ["board_legacy_todo", UPGRADE_A, "ToDo", `sts_${suffix(UPGRADE_A)}_todo`],
+    ["board_legacy_doing", UPGRADE_B, "InProgress", `sts_${suffix(UPGRADE_B)}_in_progress`],
+  ];
+  for (const [id, roomId, title, statusId] of boards) {
+    run(
+      "INSERT INTO Board (id,roomId,title,createdAt,updatedAt,type,drawdbVersion,updatedBySoft,statusId) VALUES (?,?,?,?,?,?,?,?,?)",
+      id,
+      roomId,
+      title,
+      STAMP,
+      STAMP,
+      "excalidraw",
+      0,
+      0,
+      statusId,
+    );
+    await mkdir(join(dataDir, id), { recursive: true });
+    await writeFile(
+      join(dataDir, id, "scene.excalidraw"),
+      `${JSON.stringify({ type: "excalidraw", version: 2, elements: [], appState: {}, files: {} }, null, 2)}\n`,
+    );
+    await writeFile(join(dataDir, id, "meta.json"), `${JSON.stringify({ title, roomId }, null, 2)}\n`);
+  }
+  run("INSERT INTO ImportMarker (id) VALUES (?)", "legacy-json-v1");
+  db.close();
+  if (roomsFile) {
+    await writeFile(
+      join(dataDir, ".rooms.json"),
+      `${JSON.stringify(
+        {
+          version: 1,
+          rooms: [
+            {
+              id: UPGRADE_A,
+              name: "ห้องเก่า",
+              color: "violet",
+              everyone: false,
+              members: [{ userId: "u-owner", role: "owner", addedAt: STAMP }],
+              createdAt: STAMP,
+              updatedAt: STAMP,
+            },
+            {
+              id: UPGRADE_B,
+              name: "ห้องเก่าอีกห้อง",
+              color: "rose",
+              everyone: false,
+              members: [{ userId: "u-owner", role: "owner", addedAt: STAMP }],
+              createdAt: STAMP,
+              updatedAt: STAMP,
+            },
+          ],
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  }
+  await writeFile(join(dataDir, ".groups.json"), `${JSON.stringify({ version: 1, groups: [] }, null, 2)}\n`);
+  return { dataDir, boards, statuses };
 }
 
 /* -------------------------------------------------------------- HTTP setup */
@@ -216,9 +318,7 @@ async function seed(dataDir) {
 
 const root = await mkdtemp(join(tmpdir(), "boards-status-"));
 const cleanups = [];
-async function start() {
-  const dataDir = await mkdtemp(join(tmpdir(), "boards-status-data-"));
-  await seed(dataDir);
+async function bootServer(dataDir) {
   const port = await freePort();
   const env = { ...process.env };
   for (const key of ["AUTH_MODE", "AUTH_REQUIRED", "AUTH_HEADER_ID", "ALLOWED_ORIGINS"]) delete env[key];
@@ -260,6 +360,12 @@ async function start() {
   throw new Error(`server did not boot:\n${logs.join("")}`);
 }
 
+async function start() {
+  const dataDir = await mkdtemp(join(tmpdir(), "boards-status-data-"));
+  await seed(dataDir);
+  return bootServer(dataDir);
+}
+
 async function boardStatus(base, id, who = OWNER) {
   const res = await api(base, `/api/boards/${id}/meta`, { headers: who });
   assert.equal(res.status, 200, `GET /api/boards/${id}/meta: ${JSON.stringify(res.body)}`);
@@ -268,6 +374,41 @@ async function boardStatus(base, id, who = OWNER) {
 
 try {
   await mkdir(root, { recursive: true });
+
+  await step("upgrade: a data dir from the previous release boots and keeps every status", async () => {
+    const { dataDir, boards: upgraded } = await makeUpgradeDataDir();
+    const { base } = await bootServer(dataDir);
+    assert.equal((await api(base, "/api/health")).status, 200, "health answers");
+    const rooms = await api(base, "/api/rooms", { headers: OWNER });
+    assert.equal(rooms.status, 200, JSON.stringify(rooms.body));
+    assert.deepEqual(
+      rooms.body.rooms.map((room) => room.id).sort(),
+      [UPGRADE_A, UPGRADE_B],
+      "no room is duplicated or lost",
+    );
+    const listed = await api(base, "/api/boards", { headers: OWNER });
+    assert.equal(listed.status, 200, JSON.stringify(listed.body));
+    const got = new Map(listed.body.boards.map((board) => [board.id, board.statusId]));
+    for (const [id, , , statusId] of upgraded) assert.equal(got.get(id), statusId, `${id} keeps its status`);
+  });
+
+  await step("upgrade: without a .rooms.json every board still keeps its status", async () => {
+    const { dataDir, boards: upgraded } = await makeUpgradeDataDir({ roomsFile: false });
+    const { base } = await bootServer(dataDir);
+    assert.equal((await api(base, "/api/health")).status, 200, "health answers");
+    const rooms = await api(base, "/api/rooms", { headers: OWNER });
+    assert.equal(rooms.status, 200, JSON.stringify(rooms.body));
+    assert.deepEqual(
+      rooms.body.rooms.map((room) => room.id).sort(),
+      [UPGRADE_A, UPGRADE_B],
+      "the rooms stay as they were",
+    );
+    const listed = await api(base, "/api/boards", { headers: OWNER });
+    assert.equal(listed.status, 200, JSON.stringify(listed.body));
+    const got = new Map(listed.body.boards.map((board) => [board.id, board.statusId]));
+    for (const [id, , , statusId] of upgraded) assert.equal(got.get(id), statusId, `${id} keeps its status`);
+  });
+
   const dbDir = await mkdtemp(join(root, "migrate-"));
   const dbFile = join(dbDir, "boards.db");
   const { db, boards } = await makeLiveShapedDb(dbFile);
@@ -296,6 +437,7 @@ try {
     assert.equal(byId.get("b4"), status(A, "in_progress"), "a board from a dropped group starts InProgress");
     assert.equal(byId.get("b5"), status(A, "in_progress"), "a custom tag is not a status");
     assert.equal(byId.get("b6"), status(B, "in_progress"));
+    assert.equal(byId.get("b7"), status(A, "in_progress"), "InProgress beats ToDo");
     assert.equal(got.length, boards.length, "no board is lost");
     const columns = db.prepare("PRAGMA table_info(Board)").all();
     assert.equal(columns.find((column) => column.name === "statusId").notnull, 1, "Board.statusId is NOT NULL");
@@ -351,6 +493,49 @@ try {
     assert.equal(status.id, doing.id);
   });
 
+  await step("a room without InProgress starts a board at its first remaining status", async () => {
+    const created = await api(base, "/api/rooms", json("POST", { name: "ห้องไม่มี InProgress", color: "blue" }, OWNER));
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const room = created.body.room;
+    const before = await api(base, `/api/rooms/${room.id}/statuses`, { headers: OWNER });
+    assert.equal(before.status, 200, JSON.stringify(before.body));
+    const inProgress = before.body.statuses.find((status) => status.name === "InProgress");
+    const first = before.body.statuses.find((status) => status.id !== inProgress.id);
+    assert.ok(inProgress && first);
+    const removed = await api(
+      base,
+      `/api/rooms/${room.id}/statuses/${inProgress.id}`,
+      json("DELETE", { moveTo: first.id }, OWNER),
+    );
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.deepEqual(
+      removed.body.statuses.map((status) => status.name),
+      ["ToDo", "Done"],
+      "InProgress is deleted, not re-created",
+    );
+    assert.equal(removed.body.defaultStatusId, first.id);
+    const made = await api(base, "/api/boards", json("POST", { name: "กระดานไม่มี InProgress", roomId: room.id }, OWNER));
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    assert.equal((await boardStatus(base, made.body.id)).id, first.id);
+    const after = await api(base, `/api/rooms/${room.id}/statuses`, { headers: OWNER });
+    assert.equal(after.body.statuses.some((status) => status.name === "InProgress"), false);
+  });
+
+  await step("status names are unique in a room, ignoring case", async () => {
+    const upper = await api(base, `/api/rooms/${ROOM}/statuses`, json("POST", { name: "Done" }, OWNER));
+    assert.equal(upper.status, 409, JSON.stringify(upper.body));
+    assert.equal(upper.body.reason, "duplicate-name");
+    const lower = await api(base, `/api/rooms/${ROOM}/statuses`, json("POST", { name: "done" }, OWNER));
+    assert.equal(lower.status, 409, JSON.stringify(lower.body));
+    assert.equal(lower.body.reason, "duplicate-name");
+    const sibling = await api(base, `/api/rooms/${ROOM}/statuses/${done.id}`, json("PATCH", { name: "ToDo" }, OWNER));
+    assert.equal(sibling.status, 409, JSON.stringify(sibling.body));
+    assert.equal(sibling.body.reason, "duplicate-name");
+    const own = await api(base, `/api/rooms/${ROOM}/statuses/${done.id}`, json("PATCH", { name: "Done" }, OWNER));
+    assert.equal(own.status, 200, JSON.stringify(own.body));
+    assert.equal(own.body.status.name, "Done");
+  });
+
   await step("role matrix: a viewer gets 403 before the body is read on every status write", async () => {
     const writes = [
       ["POST", `/api/rooms/${ROOM}/statuses`, { name: 42 }],
@@ -386,6 +571,10 @@ try {
       (await api(base, `/api/rooms/${ROOM}/statuses/${review.id}`, json("PATCH", { order: ids }, EDITOR))).status,
       200,
     );
+    const deleted = await api(base, `/api/rooms/${ROOM}/statuses/${review.id}`, json("DELETE", { moveTo: todo.id }, EDITOR));
+    assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+    assert.equal(deleted.body.deleted, review.id);
+    assert.equal(deleted.body.statuses.some((status) => status.id === review.id), false);
   });
 
   await step("a board's status can be set by an editor, and never cleared", async () => {

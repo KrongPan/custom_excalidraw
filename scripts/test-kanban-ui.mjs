@@ -947,17 +947,15 @@ async function main() {
       await cdp.click('#card-menu [data-action="open-status"]');
       await cdp.waitFor("document.getElementById('card-menu').dataset.view === 'status'", { label: "status picker" });
     };
-    // the Tag view is read-only: no tag is written by dragging, but the card
-    // menu still offers the board's own move — a touch or keyboard user has
-    // no drag, and a status is a board field, not a column
+    // the Tag view is read-only: no tag is written by dragging, and the card
+    // menu is the same static view — no status move is offered there either
     await cdp.click(`.board-section[data-frame="tag:${T.urgent}"] .card[data-slug="${slugOf.delta}"] button.card-menu-btn`);
     await cdp.waitFor("document.getElementById('card-menu').hidden === false", { label: "tag-view card menu" });
     const tagMenuActions = await cdp.evaluate(`[...document.querySelectorAll('#card-menu [data-action]')].map((row) => row.dataset.action)`);
     check(
-      "card menu in the Tag view: ย้ายไปสถานะ is offered, the column picker is not",
-      // the move is offered in every view (a card menu is the touch and
-      // keyboard way in), but the column picker only exists in the status view
-      tagMenuActions.includes("open-status") && !tagMenuActions.includes("commit-status"),
+      "card menu in the Tag view: neither status move is offered",
+      // the move lives only in the status view, where the columns are
+      !tagMenuActions.includes("open-status") && !tagMenuActions.includes("commit-status"),
       JSON.stringify(tagMenuActions),
     );
     await cdp.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);

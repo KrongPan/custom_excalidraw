@@ -168,3 +168,21 @@ export async function openMenuForCard(card) {
 export async function openBoardMenu(page, title) {
   return openMenuForCard(boardCard(page, title));
 }
+
+/** Watch for board status writes so a static view can prove it sent none. */
+export function trackStatusWrites(page) {
+  const writes = [];
+  const listener = (request) => {
+    const url = new URL(request.url());
+    if (request.method() === "PUT" && /^\/api\/boards\/[^/]+\/status$/.test(url.pathname)) {
+      writes.push(url.pathname);
+    }
+  };
+  page.on("request", listener);
+  return {
+    writes,
+    stop() {
+      page.off("request", listener);
+    },
+  };
+}

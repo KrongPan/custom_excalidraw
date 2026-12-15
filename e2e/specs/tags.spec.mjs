@@ -1,5 +1,5 @@
 import { test, expect } from "../helpers/fixtures.mjs";
-import { boardCard, openCatalog } from "../helpers/ui.mjs";
+import { boardCard, openCatalog, trackStatusWrites } from "../helpers/ui.mjs";
 
 const unique = (prefix) => `${prefix} ${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -100,7 +100,7 @@ test.describe("tags", () => {
     await expect(boardCard(page, "Sprint 42")).toBeVisible();
   });
 
-  test("the Tag view frames are static and the card menu moves a board by status, not by column", async ({ alicePage: page, api, runtime }) => {
+  test("the Tag view frames are static and the card menu offers no status move", async ({ alicePage: page, api, runtime }) => {
     const board = await newBoard(api, runtime.room.id, "Static tag board");
     const tag = await api.createTag(runtime.room.id, { name: unique("Static"), color: "blue" });
     await api.addBoardTag(board.id, tag.id);
@@ -111,13 +111,15 @@ test.describe("tags", () => {
     await expect(from).toBeVisible();
     await expect(from).toHaveAttribute("draggable", "false");
     const before = (await api.call(`/api/boards/${board.id}/meta`)).data.statusId;
+    const writes = trackStatusWrites(page);
     await from.dragTo(page.locator('section.board-section[data-section-kind="tag"]').last().locator(".sect-head"), { timeout: 5_000 }).catch(() => {});
-    await page.waitForTimeout(500);
+    expect(writes.writes).toHaveLength(0);
+    writes.stop();
     expect((await api.call(`/api/boards/${board.id}/meta`)).data.statusId).toBe(before);
     await expect(from).toBeVisible();
 
     await from.locator("button.card-menu-btn").click();
-    await expect(page.locator('[data-action="open-status"]')).toBeVisible();
+    await expect(page.locator('[data-action="open-status"]')).toHaveCount(0);
     await expect(page.locator('[data-action="commit-status"]')).toHaveCount(0);
     await page.keyboard.press("Escape");
   });
