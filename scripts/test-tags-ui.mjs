@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Headless browser test for room tags: the vocabulary dialog, the board
- * pickers, inherited chips, the tag filter, all three ดูตาม modes, and dragging
- * a board between status and tag frames.
+ * checkbox pickers, the tag filter, the read-only Tag view frames, and the
+ * coloured chips on the card, list and bento views.
  *
  * It renders the real catalogue page with gallery/page.mjs, serves it beside a
  * small in-memory stub of the documented tag API, and drives headless Chrome

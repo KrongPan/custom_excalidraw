@@ -14,7 +14,7 @@
  * Checks, at 393x852 and 1400x900, light and dark:
  *   - no horizontal overflow (scrollWidth === viewport width)
  *   - the sticky phone bar is <= 300px tall and never covers a card
- *   - the group chip bar scrolls away while the title/actions/search bar stays
+ *   - the status chip bar scrolls away while the title/actions/search bar stays
  *   - view switch + theme + "+ กระดานใหม่" share one row; search is full width
  *   - white CTA text is >= 4.5:1 against every stop of the button gradient
  *   - every small control grows a >= 40px hit area (44px card actions on phones)
@@ -32,22 +32,22 @@
  *   - the toast is a polite live region and errors stay up about 4s
  *   - a failing or short /api/boards answer keeps the built cards and shows a
  *     retryable banner instead of emptying the grid
- *   - the group bar folds and unfolds as a clipped row: sampled heights only
+ *   - the status/tag bar folds and unfolds as a clipped row: sampled heights only
  *     ever move one way, the tab order skips it when folded, a boot that
  *     starts folded is folded on its first frame, reduced motion cuts the
  *     animation out, and interrupting a fold still settles
  *   - bento: at 1, 2, 3, 5, 6, 7 and 12 boards (every one large, and a mixed
- *     catalogue in two group sections) each row fills the grid width at
+ *     catalogue in two status sections) each row fills the grid width at
  *     1920x1080, 1400x900, 1180x800, 1000x900, 900x900 and 393x852, tiles keep
  *     a sensible shape and the page never scrolls sideways
  *   - bento rows stay short: a one-row tile is <= 190px, no tile is over 380px,
  *     and a section holding a single board is one row instead of a poster
  *   - bento tiles under 300px wide stack their buttons under the title, so the
  *     title box spans the tile and the title itself stays on one line
- *   - on a phone the gap under the group chip panel is empty: hiding the panel
+ *   - on a phone the gap under the status chip panel is empty: hiding the panel
  *     changes no pixel there, so nothing (no clipped shadow) paints a band
  *   - no painted text node says `undefined`, `null`, `NaN` or `[object Object]`
- *     — on the page, in the delete/rename/group dialogs, in a card's group
+ *     — on the page, in the delete/rename/status dialogs, in a card's status
  *     popover, in the room switcher and in the room dialog
  */
 import { spawn } from "node:child_process";
@@ -73,14 +73,20 @@ const FOLD_SHOTS = "/tmp/fix-fold";
 const BENTO_SHOTS = "/tmp/fix-bento2";
 // card/list preview evidence for the cover fix; before/after copies live here
 const COVER_SHOTS = "/tmp/fix-cover";
-const FIRST_SHOTS = "/tmp/fix-firstgroup";
 // card-row evidence for the wrapped-title alignment fix
 const CARD_SHOTS = "/tmp/fix-cards";
 
-const GROUPS = [
-  { id: "grp_aaaaaaaa", name: "งาน", color: "violet" },
-  { id: "grp_bbbbbbbb", name: "ส่วนตัว", color: "blue" },
-  { id: "grp_cccccccc", name: "คลัง", color: "teal" },
+const ROOM = {
+  id: "room_00000001",
+  name: "ทั่วไป",
+  color: "blue",
+  everyone: true,
+  members: [],
+};
+const STATUSES = [
+  { id: "status_aaaaaaaa", name: "งาน", color: "violet", order: 0 },
+  { id: "status_bbbbbbbb", name: "ส่วนตัว", color: "blue", order: 1 },
+  { id: "status_cccccccc", name: "คลัง", color: "teal", order: 2 },
 ];
 
 function rect(id, x, y, width, height) {
@@ -114,28 +120,28 @@ function rect(id, x, y, width, height) {
 }
 
 const BOARDS = [
-  { id: "board-roadmap", title: "แผนงานไตรมาสนี้", group: 0, elements: [rect("r1", 0, 0, 1200, 620)] },
-  { id: "board-dashboard", title: "Dashboard", group: 0, elements: [rect("r1", 0, 0, 980, 540)] },
-  { id: "board-notes", title: "Notes", group: 1, elements: [rect("r1", 0, 0, 420, 300)] },
-  { id: "board-tower", title: "Tower", group: 1, elements: [rect("r1", 0, 0, 360, 880)] },
-  { id: "board-archive", title: "คลังไอเดีย", group: 2, elements: [rect("r1", 0, 0, 700, 420)] },
-  { id: "board-sketch", title: "Sketch", group: 2, elements: [rect("r1", 0, 0, 520, 340)] },
+  { id: "board-roadmap", title: "แผนงานไตรมาสนี้", status: 0, elements: [rect("r1", 0, 0, 1200, 620)] },
+  { id: "board-dashboard", title: "Dashboard", status: 0, elements: [rect("r1", 0, 0, 980, 540)] },
+  { id: "board-notes", title: "Notes", status: 1, elements: [rect("r1", 0, 0, 420, 300)] },
+  { id: "board-tower", title: "Tower", status: 1, elements: [rect("r1", 0, 0, 360, 880)] },
+  { id: "board-archive", title: "คลังไอเดีย", status: 2, elements: [rect("r1", 0, 0, 700, 420)] },
+  { id: "board-sketch", title: "Sketch", status: 2, elements: [rect("r1", 0, 0, 520, 340)] },
 ];
 
 // Four boards fill one card row at 1400px. The second title needs two lines at
 // that width, which used to push its picker and buttons below its neighbours.
-// One group puts all four in a single section, so a row is one row of cards.
+// One status puts all four in a single section, so a row is one row of cards.
 const CARD_ROW_BOARDS = [
-  { id: "row-one", title: "แผนงานไตรมาสนี้", group: 0, elements: [rect("r1", 0, 0, 1200, 620)] },
+  { id: "row-one", title: "แผนงานไตรมาสนี้", status: 0, elements: [rect("r1", 0, 0, 1200, 620)] },
   {
     id: "row-two",
     title:
       "ฟำพเสา่กหอวำพสา่เืกนิวหกสาดเ้า่ฝหกดอท ฟำพเสา่กหอวำพสา่เืกนิวหกสาดเ้า่ฝหกดอท",
-    group: 0,
+    status: 0,
     elements: [rect("r1", 0, 0, 980, 540)],
   },
-  { id: "row-three", title: "Dashboard", group: 0, elements: [rect("r1", 0, 0, 700, 420)] },
-  { id: "row-four", title: "Notes", group: 0, elements: [rect("r1", 0, 0, 520, 340)] },
+  { id: "row-three", title: "Dashboard", status: 0, elements: [rect("r1", 0, 0, 700, 420)] },
+  { id: "row-four", title: "Notes", status: 0, elements: [rect("r1", 0, 0, 520, 340)] },
 ];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -195,14 +201,15 @@ async function seed(dataDir, boards = BOARDS) {
   await mkdir(dataDir, { recursive: true });
   const now = Date.now();
   await writeFile(
-    path.join(dataDir, ".groups.json"),
+    path.join(dataDir, ".rooms.json"),
     JSON.stringify({
       version: 1,
-      groups: GROUPS.map((group, index) => ({
-        ...group,
-        createdAt: new Date(now - (index + 1) * 86400000).toISOString(),
-        updatedAt: new Date(now - (index + 1) * 86400000).toISOString(),
-      })),
+      rooms: [
+        {
+          ...ROOM,
+          createdAt: new Date(now - 86400000).toISOString(),
+        },
+      ],
     }),
   );
   for (const [index, board] of boards.entries()) {
@@ -224,8 +231,9 @@ async function seed(dataDir, boards = BOARDS) {
         title: board.title,
         subtitle: "",
         tags: ["probe"],
-        // one group per board: the single key the server writes too
-        groupId: GROUPS[board.group].id,
+        // the room and the board's one status, exactly what the API stores
+        roomId: ROOM.id,
+        statusId: STATUSES[board.status].id,
       }),
     );
     // distinct days so the Thai date is visible in the meta line
@@ -239,26 +247,12 @@ async function seed(dataDir, boards = BOARDS) {
 async function seedEmpty(dataDir) {
   await mkdir(dataDir, { recursive: true });
   await writeFile(
-    path.join(dataDir, ".groups.json"),
-    JSON.stringify({ version: 1, groups: [] }, null, 2),
+    path.join(dataDir, ".rooms.json"),
+    JSON.stringify({
+      version: 1,
+      rooms: [{ ...ROOM, createdAt: new Date().toISOString() }],
+    }),
   );
-}
-
-// The live bug's shape: real boards, no groups at all. The build writes no
-// group hints, so the page can only learn "zero" from /api/groups.
-async function seedZeroGroups(dataDir) {
-  await seed(dataDir);
-  await writeFile(
-    path.join(dataDir, ".groups.json"),
-    JSON.stringify({ version: 1, groups: [] }, null, 2),
-  );
-  for (const board of BOARDS) {
-    const metaPath = path.join(dataDir, board.id, "meta.json");
-    const meta = JSON.parse(await readFile(metaPath, "utf8"));
-    delete meta.groupIds;
-    delete meta.groupId;
-    await writeFile(metaPath, JSON.stringify(meta));
-  }
 }
 
 async function buildSite(dataDir, siteDir, args = []) {
@@ -278,16 +272,12 @@ async function buildSite(dataDir, siteDir, args = []) {
 
 // `state` lets a test flip either API to a failure or to a short answer, which
 // is how the warning banner and the stale-list guard get exercised.
-function serve(siteDir, dataDir, port, state = { boards: "ok", groups: "ok" }) {
+function serve(siteDir, dataDir, port, state = { boards: "ok", statuses: "ok" }) {
   const manifest = JSON.parse(readFileSync(path.join(siteDir, "manifest.json"), "utf8"));
-  const seeded = JSON.parse(readFileSync(path.join(dataDir, ".groups.json"), "utf8")).groups;
-  // The probe creates groups through the real page, so the stub keeps the list
-  // in memory: each scenario can empty it again without rebuilding the site.
-  if (!Array.isArray(state.groupList)) state.groupList = seeded.map((group) => ({ ...group }));
+  // The probe drives the status menu through the real page; the stub keeps the
+  // board/status pairs in memory so a move can be observed without a database.
   if (!(state.membership instanceof Map)) state.membership = new Map();
-  if (!Array.isArray(state.patches)) state.patches = [];
   if (!(state.missing instanceof Set)) state.missing = new Set();
-  if (!Number.isInteger(state.groupSeq)) state.groupSeq = 0;
   const json = (res, status, body) => {
     res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
     res.end(JSON.stringify(body));
@@ -300,10 +290,6 @@ function serve(siteDir, dataDir, port, state = { boards: "ok", groups: "ok" }) {
         try { resolve(raw ? JSON.parse(raw) : null); } catch (error) { resolve(null); }
       });
     });
-  const counts = new Map();
-  for (const board of manifest.boards) {
-    for (const id of board.groupIds || []) counts.set(id, (counts.get(id) || 0) + 1);
-  }
   const types = {
     ".html": "text/html; charset=utf-8",
     ".json": "application/json; charset=utf-8",
@@ -332,45 +318,22 @@ function serve(siteDir, dataDir, port, state = { boards: "ok", groups: "ok" }) {
       res.end(JSON.stringify({ boards }));
       return;
     }
-    if (pathname === "/api/groups") {
-      if (state.groups === "fail") {
+    const statusesPath = pathname.match(/^\/api\/rooms\/([^/]+)\/statuses$/);
+    if (statusesPath && req.method === "GET") {
+      if (state.statuses === "fail") {
         res.writeHead(500, { "content-type": "text/plain" });
         res.end("boom");
         return;
       }
-      if (req.method === "POST") {
-        const body = await bodyOf(req);
-        const name = String((body && body.name) || "").trim();
-        if (!name || name.length > 60) {
-          json(res, 400, { error: "name required" });
-          return;
-        }
-        if (state.groupList.some((group) => group.name === name)) {
-          json(res, 409, { error: "duplicate name" });
-          return;
-        }
-        state.groupSeq += 1;
-        const stamp = new Date().toISOString();
-        const group = {
-          id: "grp_probe_" + state.groupSeq,
-          name,
-          color: body && body.color ? body.color : "violet",
-          createdAt: stamp,
-          updatedAt: stamp,
-        };
-        state.groupList.push(group);
-        state.lastGroup = group;
-        json(res, 201, { group: { ...group, count: 0 } });
-        return;
-      }
       json(res, 200, {
-        groups: state.groupList.map((group) => ({
-          id: group.id,
-          name: group.name,
-          color: group.color,
-          count: counts.get(group.id) || 0,
-        })),
+        statuses: STATUSES,
+        defaultStatusId: STATUSES[1].id,
       });
+      return;
+    }
+    const tagsPath = pathname.match(/^\/api\/rooms\/([^/]+)\/tags$/);
+    if (tagsPath && req.method === "GET") {
+      json(res, 200, { tags: [] });
       return;
     }
     // test hook: let a board disappear server-side, so the page's 404 path can
@@ -386,45 +349,24 @@ function serve(siteDir, dataDir, port, state = { boards: "ok", groups: "ok" }) {
       json(res, 200, { ok: true });
       return;
     }
-    const metaPath = pathname.match(/^\/api\/boards\/([^/]+)\/meta$/);
-    if (metaPath && req.method === "PATCH") {
-      const slug = metaPath[1];
+    const boardStatusPath = pathname.match(/^\/api\/boards\/([^/]+)\/status$/);
+    if (boardStatusPath && req.method === "PUT") {
+      const slug = boardStatusPath[1];
       const body = await bodyOf(req);
-      // one group per board: the older array shape carries 0 or 1 id
-      const groupIds =
-        body && Array.isArray(body.groupIds)
-          ? body.groupIds.filter((id) => typeof id === "string" && id).slice(0, 1)
-          : body && typeof body.groupId === "string" && body.groupId
-            ? [body.groupId]
-            : [];
+      const statusId = body && typeof body.statusId === "string" ? body.statusId : "";
       if (state.missing.has(slug) || !manifest.boards.some((board) => board.id === slug)) {
         json(res, 404, { error: "unknown board" });
         return;
       }
-      if (groupIds.some((id) => !state.groupList.some((group) => group.id === id))) {
-        json(res, 400, { error: "unknown group" });
+      const status = STATUSES.find((entry) => entry.id === statusId);
+      if (!status) {
+        json(res, 400, { error: "unknown status" });
         return;
       }
-      state.membership.set(slug, groupIds.slice());
-      state.patches.push({ slug, groupIds: groupIds.slice() });
-      json(res, 200, { ok: true, groupIds });
-      return;
-    }
-    const groupPath = pathname.match(/^\/api\/groups\/([^/]+)$/);
-    if (groupPath && req.method === "DELETE") {
-      const id = groupPath[1];
-      const before = state.groupList.length;
-      const kept = state.groupList.filter((group) => group.id !== id);
-      state.groupList.splice(0, state.groupList.length, ...kept);
-      for (const [slug, ids] of [...state.membership]) {
-        const next = ids.filter((value) => value !== id);
-        if (next.length) state.membership.set(slug, next);
-        else state.membership.delete(slug);
-      }
-      json(res, before === kept.length ? 404 : 200, {
-        ok: before !== kept.length,
-        moved: 0,
-      });
+      const board = manifest.boards.find((entry) => entry.id === slug);
+      board.statusId = statusId;
+      state.membership.set(slug, statusId);
+      json(res, 200, { id: slug, statusId, status });
       return;
     }
     let file = null;
@@ -656,8 +598,8 @@ const MEASURE = `(() => {
     return { left: r.left, top: r.top, width: r.width, height: r.height, bottom: r.bottom, right: r.right };
   };
   const top = document.querySelector(".top");
-  // the สถานะ/Tag bar replaced the group bar; the sticky checks follow it here
-  const groupbar = document.getElementById("filterbar");
+  // the สถานะ/Tag chip bar is what folds under the sticky bar
+  const chipbar = document.getElementById("filterbar");
   const header = document.querySelector("header");
   const card = document.querySelector(".card");
   const search = document.querySelector("#q");
@@ -671,8 +613,8 @@ const MEASURE = `(() => {
     scrollX: scrollX,
     topBar: box(top),
     topPosition: getComputedStyle(top).position,
-    groupbar: groupbar && !groupbar.hidden ? box(groupbar) : null,
-    groupbarPosition: groupbar ? getComputedStyle(groupbar).position : null,
+    chipbar: chipbar && !chipbar.hidden ? box(chipbar) : null,
+    chipbarPosition: chipbar ? getComputedStyle(chipbar).position : null,
     filterbar: document.getElementById("filterbar") ? box(document.getElementById("filterbar")) : null,
     headerDisplay: getComputedStyle(header).display,
     headerBox: box(header),
@@ -698,10 +640,9 @@ const HIT = `(() => {
     ["bar-toggle", ".bar-toggle"],
     ["view-btn", ".view-btn"],
     ["chip", ".chip"],
-    ["group-new", "#group-new"],
+    ["status-manage", "#status-manage"],
     ["sect-toggle", ".sect-toggle"],
-    ["sect-btn", ".sect-btn"],
-    ["card-group", "button.card-group"],
+    ["status-trigger", '.status-chip[data-role="status-trigger"]'],
     ["primary", ".primary"],
     ["iconbtn", ".iconbtn"],
     ["app-link", ".app-link"],
@@ -852,15 +793,14 @@ const ROW = `(() => {
     theme: b("#theme-toggle"),
     app: b(".app-link"),
     top: b(".top"),
-    groupbar: b("#filterbar"),
     card: b(".card"),
     h1: b("header h1"),
-    groupChips: [...document.querySelectorAll("#group-chips .chip")].map((el) => el.textContent.trim()),
+    statusChips: [...document.querySelectorAll('#status-chips .chip[data-status]:not([data-status=all])')].map((el) => el.textContent.trim()),
   };
 })()`;
 
 // Each card row as the browser laid it out: the title's line count, and the
-// top edge of the group picker and the action row. Cards in one grid row share
+// top edge of the status trigger and the action row. Cards in one grid row share
 // a top, so rounding it to whole pixels groups them.
 const CARD_ROWS = `(() => {
   const rows = new Map();
@@ -870,7 +810,7 @@ const CARD_ROWS = `(() => {
     const key = Math.round(rect.top);
     if (!rows.has(key)) rows.set(key, []);
     const title = card.querySelector("h2");
-    const pick = card.querySelector(".group-pick");
+    const pick = card.querySelector('.status-chip[data-role="status-trigger"]');
     const actions = card.querySelector(".actions");
     const pickRect = pick ? pick.getBoundingClientRect() : null;
     const actionsRect = actions ? actions.getBoundingClientRect() : null;
@@ -923,7 +863,7 @@ const LINKS = `(() => {
     h2: first.querySelector("h2") ? first.querySelector("h2").textContent.trim() : "",
     titleText: title ? title.textContent.trim() : "",
     nestedAnchors: first.querySelectorAll("a a").length,
-    controls: [...first.querySelectorAll(".rename, .del, button.card-group")].map((el) => ({
+    controls: [...first.querySelectorAll('.rename, .del, .status-chip[data-role="status-trigger"]')].map((el) => ({
       cls: el.className,
       nested: !!el.closest("a"),
     })),
@@ -1005,7 +945,7 @@ const TOAST = `(() => {
 
 const BAR_STATE = `(() => {
   const wrap = document.getElementById("filterwrap");
-  const bar = document.getElementById("groupbar");
+  const bar = document.getElementById("filterbar");
   const header = document.querySelector("header");
   const card = document.querySelector(".card");
   const toggle = document.getElementById("bar-toggle");
@@ -1214,7 +1154,7 @@ async function checkJunkText(page, label) {
 
 /**
  * The junk-text rule in every surface that paints text: the page as painted,
- * the delete/rename dialogs, the group dialog and the card popover. Then the
+ * the delete/rename dialogs, the status dialog and the card status popover. Then the
  * same rule where the page was built with rooms — the switcher menu and the
  * room dialog — because those two do not exist in a fixture without rooms.
  */
@@ -1226,7 +1166,7 @@ async function measureJunkText(page, base, roomsBase, theme) {
   for (const [label, opener] of [
     ["the delete dialog open", 'document.querySelector(".card .del").click()'],
     ["the rename dialog open", 'document.querySelector(".card .rename").click()'],
-    ["the group dialog open", 'document.getElementById("group-new").click()'],
+    ["the status dialog open", 'document.getElementById("status-manage").click()'],
   ]) {
     await page.eval(opener);
     await sleep(200);
@@ -1237,12 +1177,12 @@ async function measureJunkText(page, base, roomsBase, theme) {
 
   await waitForPage(
     page,
-    '!!document.querySelector(".card .group-pick") && !document.querySelector(".card .group-pick").hidden',
-    "a visible group control",
+    '!!document.querySelector(".card .status-chip[data-role="status-trigger"]")',
+    "a visible status control",
   );
-  await page.eval('document.querySelector(".card .card-group").click()');
+  await page.eval('document.querySelector(".card .status-chip[data-role="status-trigger"]").click()');
   await sleep(220);
-  await checkJunkText(page, "a card group popover open");
+  await checkJunkText(page, "a card status popover open");
   await page.key("Escape");
   await sleep(200);
 
@@ -1316,9 +1256,9 @@ async function measureSticky(page, width) {
       base.topPosition,
     );
     check(
-      base.groupbar === null || base.groupbarPosition !== "sticky",
-      "phone: group chip bar is not pinned",
-      base.groupbar ? base.groupbarPosition : "absent",
+      base.chipbar === null || base.chipbarPosition !== "sticky",
+      "phone: status chip bar is not pinned",
+      base.chipbar ? base.chipbarPosition : "absent",
     );
   } else {
     check(
@@ -1334,11 +1274,11 @@ async function measureSticky(page, width) {
   await page.scrollTo(600);
   const stuck = await page.eval(MEASURE);
   check(stuck.topBar.top <= 12, "sticky bar stays at the top", `${Math.round(stuck.topBar.top)}px`);
-  if (stuck.groupbar) {
+  if (stuck.chipbar) {
     check(
-      stuck.groupbar.bottom < stuck.topBar.top,
-      "group chip bar scrolled under the page",
-      `chips bottom ${Math.round(stuck.groupbar.bottom)} < bar top ${Math.round(stuck.topBar.top)}`,
+      stuck.chipbar.bottom < stuck.topBar.top,
+      "status chip bar scrolled under the page",
+      `chips bottom ${Math.round(stuck.chipbar.bottom)} < bar top ${Math.round(stuck.topBar.top)}`,
     );
   }
   const hit = await page.eval(
@@ -1365,6 +1305,12 @@ async function measureSticky(page, width) {
 }
 
 async function measureRows(page, width) {
+  // the chip bar is painted after the status list answers, not by the build
+  await waitForPage(
+    page,
+    `document.querySelectorAll('#status-chips .chip[data-status]:not([data-status=all])').length > 0`,
+    "status chips",
+  ).catch(() => {});
   const row = await page.eval(ROW);
   if (width <= 520) {
     const sameRow =
@@ -1394,14 +1340,14 @@ async function measureRows(page, width) {
     );
   }
   check(
-    row.groupChips.length > 0,
-    "group chips render from the stub API",
-    `${row.groupChips.length} chip(s)`,
+    row.statusChips.length > 0,
+    "status chips render from the stub API",
+    `${row.statusChips.length} chip(s)`,
   );
 }
 
 // The card's title may wrap, but the controls under it must not slide down
-// with it: every group picker and every action row in a grid row has to share
+// with it: every status trigger and every action row in a grid row has to share
 // one top edge. The fixture row includes one two-line title, so a layout that
 // lets the title push the controls down fails here.
 async function measureCardRow(page, width, theme, dir) {
@@ -1420,7 +1366,7 @@ async function measureCardRow(page, width, theme, dir) {
     const actions = row.map((card) => card.actionsTop);
     check(
       picks.every((top) => top !== null),
-      `${tag}: row ${index + 1} has a visible group picker on every card`,
+      `${tag}: row ${index + 1} has a visible status trigger on every card`,
       picks.join(", "),
     );
     check(
@@ -1433,7 +1379,7 @@ async function measureCardRow(page, width, theme, dir) {
     const actionSpread = Math.max(...actions) - Math.min(...actions);
     check(
       pickSpread <= 1,
-      `${tag}: row ${index + 1} group pickers share one top edge`,
+      `${tag}: row ${index + 1} status triggers share one top edge`,
       `${pickSpread.toFixed(1)}px spread (${picks.map((top) => Math.round(top)).join(", ")})`,
     );
     check(
@@ -1698,7 +1644,7 @@ async function measureLinks(page, base) {
   check(links.nestedAnchors === 0, "no link is nested inside another link");
   check(
     links.controls.every((control) => !control.nested),
-    "rename, delete and group controls are outside the link",
+    "rename, delete and status controls are outside the link",
     links.controls.map((control) => control.cls).join(" | "),
   );
 
@@ -1853,8 +1799,8 @@ async function measureToast(page, timing) {
   );
   check(!attrs.visible, "the toast starts hidden");
 
-  // A group tick PATCHes membership; the stub is told the board is gone, which
-  // is exactly the error path that has to stay readable.
+  // A status pick PUTs the board; the stub is told the board is gone, which is
+  // exactly the error path that has to stay readable.
   const toastSlug = await page.eval('document.querySelector(".card").dataset.slug');
   const gone = await page.eval(
     `fetch("/api/__probe/missing", {
@@ -1864,12 +1810,12 @@ async function measureToast(page, timing) {
     }).then((response) => response.status)`,
   );
   check(gone === 200, "the toast test can hide a board from the stub", String(gone));
-  await page.eval('document.querySelector(".card .card-group").click()');
+  await page.eval('document.querySelector(".card .status-chip[data-role="status-trigger"]").click()');
   await sleep(180);
-  const menu = await page.eval('!!document.querySelector(".card .group-menu input[type=radio]")');
-  check(menu, "the group menu opens for the toast test");
+  const menu = await page.eval('!!document.querySelector(".card .status-menu input[type=radio]")');
+  check(menu, "the status menu opens for the toast test");
   if (!menu) return;
-  await page.eval('document.querySelector(".card .group-menu input[type=radio]").click()');
+  await page.eval('document.querySelector(".card .status-menu input[type=radio]").click()');
   let seen = null;
   for (let i = 0; i < 30 && !seen; i += 1) {
     const state = await page.eval(TOAST);
@@ -1877,7 +1823,7 @@ async function measureToast(page, timing) {
     else await sleep(100);
   }
   check(
-    !!seen && /ไม่พบกลุ่ม/.test(seen.text),
+    !!seen && /ไม่พบสถานะ/.test(seen.text),
     "a failed save shows the 404 error toast",
     seen ? seen.text : "no toast",
   );
@@ -1953,19 +1899,19 @@ async function measureBanners(page, base, state) {
   const restored = await page.eval(BANNER);
   check(!restored.visible, "the next full answer stays quiet");
 
-  state.groups = "fail";
+  state.statuses = "fail";
   await page.goto(base);
-  const noGroups = await page.eval(BANNER);
-  check(noGroups.visible && /กลุ่ม/.test(noGroups.text), "groups API down: the banner says so", noGroups.text.slice(0, 44));
-  const chips = await page.eval('document.querySelectorAll("#group-chips .chip[data-group]:not([data-group=all])").length');
-  check(chips === 0, "groups API down: no chip is invented", `${chips} chip(s)`);
-  state.groups = "ok";
+  const noStatuses = await page.eval(BANNER);
+  check(noStatuses.visible && /สถานะ/.test(noStatuses.text), "statuses API down: the banner says so", noStatuses.text.slice(0, 44));
+  const chips = await page.eval(`document.querySelectorAll('#status-chips .chip[data-status]:not([data-status=all])').length`);
+  check(chips === 0, "statuses API down: no chip is invented", `${chips} chip(s)`);
+  state.statuses = "ok";
   await page.eval('document.querySelector("#server-banner .banner-retry").click()');
   await sleep(700);
-  const groupsBack = await page.eval(
-    '({ visible: !document.getElementById("server-banner").hidden, chips: document.querySelectorAll("#group-chips .chip[data-group]:not([data-group=all])").length })',
+  const statusesBack = await page.eval(
+    '({ visible: !document.getElementById("server-banner").hidden, chips: document.querySelectorAll(\'#status-chips .chip[data-status]:not([data-status=all])\').length })',
   );
-  check(!groupsBack.visible && groupsBack.chips > 0, "retry brings the group chips back", `${groupsBack.chips} chip(s)`);
+  check(!statusesBack.visible && statusesBack.chips > 0, "retry brings the status chips back", `${statusesBack.chips} chip(s)`);
 
   state.boards = "fail";
   await page.goto(base);
@@ -1995,32 +1941,6 @@ async function measureZeroBoards(page, emptyBase, base) {
   check(!banner.visible, "zero boards is not an error: no banner", banner.text);
   await page.goto(base);
 }
-
-/* ------------------------------------------------- zero groups, real boards */
-const ZERO_PICK = `(() => {
-  const card = document.querySelector(".card");
-  const pick = card && card.querySelector(".group-pick");
-  const trigger = card && card.querySelector("button.card-group");
-  const menu = card && card.querySelector(".group-menu");
-  const add = menu && menu.querySelector(".group-create");
-  const box = add ? add.getBoundingClientRect() : null;
-  const hit = box ? document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) : null;
-  return {
-    slug: card ? card.dataset.slug : "",
-    title: card ? card.querySelector("h2").textContent.trim() : "",
-    pickVisible: !!pick && !pick.hidden && pick.getClientRects().length > 0,
-    triggerText: trigger ? trigger.textContent.trim() : "",
-    menuOpen: !!menu && !menu.hidden,
-    createText: add ? add.textContent.trim() : "",
-    createVisible: !!add && add.getClientRects().length > 0,
-    createHit: !!hit && (hit === add || add.contains(hit)),
-    checkboxes: menu ? menu.querySelectorAll('input[type="checkbox"]').length : 0,
-    clearButtons: menu ? menu.querySelectorAll(".group-clear").length : 0,
-    noReload: window.__probeNoReload === 1,
-  };
-})()`;
-
-
 
 // ---------------------------------------------------------------------------
 // The fold itself: sampled heights while it runs, the resting layout at both
@@ -2304,14 +2224,14 @@ const BENTO_MIXES = [
   {
     key: "large",
     label: "all-large",
-    // one group, so one grid: every row of it was short before the fix
+    // one status, so one grid: every row of it was short before the fix
     sections: 1,
     shape: (index) => [70 + index, 1600, 1000],
   },
   {
     key: "mixed",
     label: "mixed",
-    // two groups, so two grids that have to fill the page independently
+    // two statuses, so two grids that have to fill the page independently
     sections: 2,
     shape: (index) => BENTO_SHAPES[index % BENTO_SHAPES.length],
   },
@@ -2348,10 +2268,13 @@ function bentoScene(count, width, height) {
 
 async function seedBento(dataDir, mix, count) {
   await mkdir(dataDir, { recursive: true });
-  const groups = GROUPS.slice(0, mix.sections);
+  const statuses = STATUSES.slice(0, mix.sections);
   await writeFile(
-    path.join(dataDir, ".groups.json"),
-    JSON.stringify({ version: 1, groups }, null, 2),
+    path.join(dataDir, ".rooms.json"),
+    JSON.stringify({
+      version: 1,
+      rooms: [{ ...ROOM, createdAt: new Date().toISOString() }],
+    }),
   );
   const now = Date.now();
   for (let index = 0; index < count; index += 1) {
@@ -2361,21 +2284,21 @@ async function seedBento(dataDir, mix, count) {
     await mkdir(dir, { recursive: true });
     const scenePath = path.join(dir, "scene.excalidraw");
     await writeFile(scenePath, JSON.stringify(bentoScene(elements, width, height)));
-    const group = groups.length ? groups[index % groups.length] : null;
+    const status = statuses.length ? statuses[index % statuses.length] : null;
     await writeFile(
       path.join(dir, "meta.json"),
       JSON.stringify({
         title: `กระดาน ${index + 1}`,
         subtitle: "",
         tags: ["bento"],
-        groupId: group ? group.id : null,
+        roomId: ROOM.id,
+        statusId: status ? status.id : null,
       }),
     );
     const stamp = new Date(now - index * 3600000);
     await utimes(scenePath, stamp, stamp).catch(() => {});
   }
 }
-
 // Page side: every visible card, grouped into the row it sits on. A row is
 // "full" when its last card's right edge is the grid's right edge and no gap
 // inside it is wider than a column gap.
@@ -2627,7 +2550,7 @@ async function measureBento(page, fixture, viewport) {
 // ---------------------------------------------------------------------------
 
 // A PNG decoder good enough for a Chrome screenshot: 8-bit truecolour, no
-// interlace, all five filter types. The catalogue's group panel is cut off by
+// interlace, all five filter types. The catalogue's chip panel is cut off by
 // the fold wrapper it sits in, so a shadow it casts cannot fade out below it --
 // it stops dead at the clip edge and reads as a translucent band. That band is
 // not an element, so no query finds it; only the pixels say whether it is gone.
@@ -2709,7 +2632,7 @@ const BAR_STRIP = `(() => {
   };
 })()`;
 
-async function measureGroupBarGap(page, base, width, theme) {
+async function measureFilterBarGap(page, base, width, theme) {
   const tag = `filter bar gap @${width} ${theme}`;
   await page.viewport(width, 852, true);
   await openThemed(page, base, theme);
@@ -2725,13 +2648,13 @@ async function measureGroupBarGap(page, base, width, theme) {
   const before = await page.shot(`gap-${width}-${theme}-a`, dir);
   await page.eval(`(() => {
     const style = document.createElement("style");
-    style.id = "probe-hide-groupbar";
+    style.id = "probe-hide-filterbar";
     style.textContent = "#filterbar { visibility: hidden !important }";
     document.head.append(style);
   })()`);
   await sleep(160);
   const after = await page.shot(`gap-${width}-${theme}-b`, dir);
-  await page.eval('document.getElementById("probe-hide-groupbar")?.remove()');
+  await page.eval('document.getElementById("probe-hide-filterbar")?.remove()');
   const one = readPng(before);
   const two = readPng(after);
   const scale = one.width / width;
@@ -2779,22 +2702,17 @@ async function main() {
   const siteDir = path.join(TMP_ROOT, "site");
   const emptyData = path.join(TMP_ROOT, "empty-data");
   const emptySite = path.join(TMP_ROOT, "empty-site");
-  const zeroData = path.join(TMP_ROOT, "zero-group-data");
-  const zeroSite = path.join(TMP_ROOT, "zero-group-site");
   const roomsData = path.join(TMP_ROOT, "rooms-data");
   const roomsSite = path.join(TMP_ROOT, "rooms-site");
   const cardsData = path.join(TMP_ROOT, "card-row-data");
   const cardsSite = path.join(TMP_ROOT, "card-row-site");
-  await mkdir(FIRST_SHOTS, { recursive: true });
   await mkdir(CARD_SHOTS, { recursive: true });
   await seed(dataDir);
   await seedEmpty(emptyData);
-  await seedZeroGroups(zeroData);
   await seed(cardsData, CARD_ROW_BOARDS);
   console.log(`building catalogues from throwaway boards…`);
   await buildSite(dataDir, siteDir);
   await buildSite(emptyData, emptySite);
-  await buildSite(zeroData, zeroSite);
   await buildSite(cardsData, cardsSite);
 
   // The room switcher and the room dialog only exist where the build found a
@@ -2846,17 +2764,15 @@ async function main() {
   await seedBento(shotFixture.dataDir, shotFixture.mix, shotFixture.count);
   await buildSite(shotFixture.dataDir, shotFixture.siteDir);
 
-  const state = { boards: "ok", groups: "ok" };
-  const [httpPort, debugPort, emptyPort, zeroPort, roomsPort, cardsPort] = await freePorts(6);
+  const state = { boards: "ok", statuses: "ok" };
+  const [httpPort, debugPort, emptyPort, roomsPort, cardsPort] = await freePorts(5);
   const server = await serve(siteDir, dataDir, httpPort, state);
   const emptyServer = await serve(emptySite, emptyData, emptyPort);
-  const zeroServer = await serve(zeroSite, zeroData, zeroPort);
   const roomsServer = await serve(roomsSite, roomsData, roomsPort);
   const cardsServer = await serve(cardsSite, cardsData, cardsPort);
   const cdp = await launchChrome(debugPort, path.join(TMP_ROOT, "chrome"));
   const base = `http://127.0.0.1:${httpPort}/`;
   const emptyBase = `http://127.0.0.1:${emptyPort}/`;
-  const zeroBase = `http://127.0.0.1:${zeroPort}/`;
   const roomsBase = `http://127.0.0.1:${roomsPort}/`;
   const cardsBase = `http://127.0.0.1:${cardsPort}/`;
   const summary = {};
@@ -2963,10 +2879,10 @@ async function main() {
       await setGalleryView(page, "card");
       await waitForPage(
         page,
-        'document.querySelectorAll(".card").length >= 4 && ' +
-          '[...document.querySelectorAll(".card button.card-group")].every(' +
-          '(button) => button.getClientRects().length > 0)',
-        "card row group pickers",
+        `document.querySelectorAll(".card").length >= 4 && ` +
+          `[...document.querySelectorAll('.card .status-chip[data-role="status-trigger"]')].every(` +
+          `(button) => button.getClientRects().length > 0)`,
+        "card row status triggers",
       );
       summary[`card-row-${theme}`] = await measureCardRow(page, 1400, theme, CARD_SHOTS);
     }
@@ -2990,6 +2906,11 @@ async function main() {
         await page.goto(fixture.base);
         const view = await setBentoView(page);
         if (view !== "bento") engaged = false;
+        await waitForPage(
+          page,
+          `document.querySelectorAll('#status-chips .chip[data-status]:not([data-status=all])').length > 0`,
+          "statuses before the bento measure",
+        ).catch(() => {});
         await measureBento(page, fixture, viewport);
       }
       check(engaged, `bento view switches on at ${viewport.name}`, "");
@@ -3015,14 +2936,13 @@ async function main() {
     // Both themes on a phone: the panel is clipped by the fold wrapper, so a
     // shadow under it would be a band rather than a soft edge.
     for (const theme of ["light", "dark"]) {
-      await measureGroupBarGap(page, shotFixture.base, 393, theme);
+      await measureFilterBarGap(page, shotFixture.base, 393, theme);
     }
     await page.close();
   } finally {
     cdp.close();
     await new Promise((resolve) => server.close(resolve));
     await new Promise((resolve) => emptyServer.close(resolve));
-    await new Promise((resolve) => zeroServer.close(resolve));
     await new Promise((resolve) => roomsServer.close(resolve));
     await new Promise((resolve) => cardsServer.close(resolve));
     for (const listener of bentoServers) {
@@ -3034,7 +2954,6 @@ async function main() {
     `\n${passed} check(s) passed, ${failures.length} failed · screenshots in ${SHOTS}`,
   );
   console.log(`bento screenshots in ${BENTO_SHOTS}`);
-  console.log(`first-group screenshots in ${FIRST_SHOTS}`);
   await writeFile(
     path.join(SHOTS, "probe.json"),
     JSON.stringify({ passed, failures, shots: summary, folds }, null, 2),

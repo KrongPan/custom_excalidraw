@@ -20,6 +20,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const SERVER_ENV = { ...process.env };
+for (const key of ["AUTH_MODE", "AUTH_REQUIRED", "AUTH_HEADER_ID", "ALLOWED_ORIGINS"]) {
+  delete SERVER_ENV[key];
+}
+
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
 const ROOT = resolve(HERE, "..");
 const SERVER = join(ROOT, "app", "server.mjs");
@@ -146,12 +151,13 @@ const logs = [];
 const server = spawn(process.execPath, [SERVER], {
   cwd: ROOT,
   env: {
-    ...process.env,
+    ...SERVER_ENV,
     PORT: String(port),
     DATA_DIR: dataDir,
     APP_DIR: join(dataDir, "app"),
     GALLERY_DIR: join(dataDir, "gallery"),
     HEARTBEAT_MS: String(HEARTBEAT_MS),
+    AUTH_MODE: "none",
   },
   stdio: ["ignore", "pipe", "pipe"],
 });

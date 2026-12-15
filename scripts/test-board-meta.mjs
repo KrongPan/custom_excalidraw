@@ -21,6 +21,11 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { readBoardMeta } from "./lib/metadata.mjs";
 
+const SERVER_ENV = { ...process.env };
+for (const key of ["AUTH_MODE", "AUTH_REQUIRED", "AUTH_HEADER_ID", "ALLOWED_ORIGINS"]) {
+  delete SERVER_ENV[key];
+}
+
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
 const ROOT = resolve(HERE, "..");
 const SERVER = join(ROOT, "app", "server.mjs");
@@ -80,12 +85,13 @@ const logs = [];
 const server = spawn(process.execPath, [SERVER], {
   cwd: ROOT,
   env: {
-    ...process.env,
+    ...SERVER_ENV,
     PORT: String(port),
     DATA_DIR: dataDir,
     APP_DIR: appDir,
     GALLERY_DIR: galleryDir,
     HISTORY_KEEP: "3",
+    AUTH_MODE: "none",
   },
   stdio: ["ignore", "pipe", "pipe"],
 });

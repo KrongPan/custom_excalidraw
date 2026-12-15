@@ -7,7 +7,7 @@
  *
  * It renders the real catalogue page with gallery/page.mjs, serves it beside a
  * small in-memory stub of the documented status and tag API, and drives headless Chrome
- * over CDP — the same harness style as test-catalog-groups.mjs.
+ * over CDP — the same harness style as test-tags-ui.mjs.
  *
  * Usage: node scripts/test-kanban-ui.mjs
  * Needs: node 22+ (global WebSocket), a local Chrome. Exits non-zero on failure.
