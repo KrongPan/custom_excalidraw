@@ -6,9 +6,9 @@
  *   node scripts/e2e-ui.mjs [baseUrl]
  * default baseUrl: http://127.0.0.1:5792
  *
- * The suite writes boards and groups, so the server it talks to must run on a
+ * The suite writes boards and statuses, so the server it talks to must run on a
  * throwaway DATA_DIR (`DATA_DIR=$(mktemp -d)`). Refused otherwise unless
- * E2E_ALLOW_REAL_DATA=1 is set; groups are dropped in a finally block and on
+ * E2E_ALLOW_REAL_DATA=1 is set; statuses are dropped in a finally block and on
  * SIGINT/SIGTERM so an interrupted run leaves nothing behind.
  *
  * Exits non-zero on the first failing assertion group and prints every failure.
@@ -29,7 +29,7 @@ const results = [];
 let browser;
 let cdp;
 let deleteProbe = null;
-let groupsToDrop = [];
+let statusesToDrop = [];
 
 function check(name, ok, detail = "") {
   results.push({ name, ok: Boolean(ok), detail: String(detail || "") });
@@ -357,18 +357,22 @@ async function deleteBoard(id) {
   }
 }
 
-/* A killed run used to leave its `e2e-a-`/`e2e-b-` groups in the live
+/* A killed run used to leave its `e2e-a-`/`e2e-b-` statuses in the live
  * catalogue. They are dropped here, from the finally block and from the signal
  * handlers, so no exit path keeps them. */
-async function dropGroups() {
-  for (const id of groupsToDrop.splice(0)) {
-    await api(`/api/groups/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+async function dropStatuses() {
+  for (const { roomId, id, moveTo } of statusesToDrop.splice(0)) {
+    await api(`/api/rooms/${encodeURIComponent(roomId)}/statuses/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(moveTo ? { moveTo } : {}),
+    }).catch(() => {});
   }
 }
 
 /*
- * This suite creates and deletes boards, groups and metadata. Against the real
- * store a crashed run leaves junk behind (or, worse, cleanup deletes a group
+ * This suite creates and deletes boards, statuses and metadata. Against the real
+ * store a crashed run leaves junk behind (or, worse, cleanup deletes a status
  * somebody made), so only a DATA_DIR under a temp root is accepted. The server
  * reports its own DATA_DIR, which is the only reliable answer for a base URL
  * that may be a container.
@@ -404,7 +408,7 @@ async function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`\n${signal} — dropping e2e test data before exit`);
-  await dropGroups().catch(() => {});
+  await dropStatuses().catch(() => {});
   try {
     cdp?.ws.close();
   } catch {
@@ -2421,41 +2425,32 @@ async function openEditor(boardId = BOARD) {
     })()`);
     check("catalog search finds the renamed board", search.visible === 1 && search.slugs[0] === BOARD, JSON.stringify(search));
 
-    /* one board, several กลุ่ม: it becomes a card in every section */
-    await cdp.click("#q");
-    // React keeps its own value tracker, so a bare el.value = "" is ignored and
-    // the search would keep filtering everything below (sections look ungrouped)
-    await cdp.evaluate(`(() => {
-      const input = document.getElementById("q");
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
-      setter.call(input, "");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    })()`);
-    await cdp.waitFor(`document.getElementById("q").value === "" && document.querySelectorAll(".card:not([hidden])").length > 1`, {
-      label: "search cleared",
-      timeout: 4000,
-    }).catch(() => null);
-    const groupTag = `${Date.now()}`;
-    const groupOne = (await api("/api/groups", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: `e2e-a-${groupTag}`, color: "violet" }),
-    })).body.group;
-    const groupTwo = (await api("/api/groups", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: `e2e-b-${groupTag}`, color: "teal" }),
-    })).body.group;
-    // a third group stays unfiled: the popover must draw it as an unticked row,
-    // and a throwaway store has no other group to supply one
-    const groupSpare = (await api("/api/groups", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: `e2e-c-${groupTag}`, color: "amber" }),
-    })).body.group;
-    groupsToDrop.push(groupOne.id, groupTwo.id, groupSpare.id);
-    /* the card is painted from the optimistic update, so the PATCH that backs
-       it can still be in flight: read the API until it agrees */
+    /* each board has one status: the status API files it, the catalogue
+       paints one section per status, and the card menu moves it in one PUT */
+    const statusMeta = (await api(`/api/boards/${encodeURIComponent(BOARD)}/meta`)).body;
+    const statusRoom = statusMeta.roomId;
+    const statusTag = `${Date.now()}`;
+    const createStatus = async (suffix, color) => {
+      const created = await api(`/api/rooms/${encodeURIComponent(statusRoom)}/statuses`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: `e2e-${suffix}-${statusTag}`, color }),
+      });
+      if (!created.body || !created.body.status) {
+        throw new Error(`status create failed: ${JSON.stringify(created)}`);
+      }
+      statusesToDrop.push({
+        roomId: statusRoom,
+        id: created.body.status.id,
+        moveTo: statusMeta.statusId,
+      });
+      return created.body.status;
+    };
+    const statusOne = await createStatus("a", "violet");
+    const statusTwo = await createStatus("b", "teal");
+    const statusSpare = await createStatus("c", "amber");
+    /* the card is painted from the optimistic update, so the PUT that backs it
+       can still be in flight: read the API until it agrees */
     const untilMeta = async (predicate, label, timeout = 8000) => {
       const deadline = Date.now() + timeout;
       let last = null;
@@ -2467,121 +2462,107 @@ async function openEditor(boardId = BOARD) {
       throw new Error(`timeout waiting for the API: ${label} (${JSON.stringify(last && last.body)})`);
     };
 
-    const filed = await api(`/api/boards/${encodeURIComponent(BOARD)}/meta`, {
-      method: "PATCH",
+    const filed = await api(`/api/boards/${encodeURIComponent(BOARD)}/status`, {
+      method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ groupId: groupOne.id }),
+      body: JSON.stringify({ statusId: statusOne.id }),
     });
     check(
-      "a board is filed in one group",
-      filed.status === 200 && filed.body.groupId === groupOne.id && JSON.stringify(filed.body.groupIds) === JSON.stringify([groupOne.id]),
+      "a board is filed in one status",
+      filed.status === 200 && filed.body.statusId === statusOne.id,
       JSON.stringify(filed.body),
     );
     await cdp.navigate(`${BASE}/`);
-    await cdp.waitFor(`!!document.querySelector('#group-chips .chip[data-group="${groupOne.id}"]')`, {
-      label: "group chips",
+    await cdp.click('[data-groupby="status"]');
+    await cdp.waitFor(`!!document.querySelector('#status-chips .chip[data-status="${statusOne.id}"]')`, {
+      label: "status chips",
     });
     // the catalogue paints the cards from its cached list first and re-files them
     // once /api/boards answers, so wait for the filed copy instead of racing it
     await cdp
-      .waitFor(`document.querySelectorAll('.card[data-slug="${BOARD}"]').length === 1 && !!document.querySelector('.board-section[data-group="${groupOne.id}"] .card[data-slug="${BOARD}"]')`, {
-        label: "the board filed under its group",
-        timeout: 6000,
-      })
+      .waitFor(
+        `document.querySelectorAll('.card[data-slug="${BOARD}"]').length === 1 && !!document.querySelector('section.board-section[data-section-kind="status"][data-status="${statusOne.id}"] .card[data-slug="${BOARD}"]')`,
+        { label: "the board filed under its status", timeout: 6000 },
+      )
       .catch(() => null);
     const filedCard = await cdp.evaluate(`(() => {
       const copies = [...document.querySelectorAll('.card[data-slug="${BOARD}"]')];
-      const trigger = copies[0]?.querySelector(".card-group");
+      const card = copies[0];
+      const section = card?.closest(".board-section");
+      const chip = card?.querySelector(".status-row .status-name");
+      const trigger = card?.querySelector('.status-chip[data-role="status-trigger"]');
       return {
         copies: copies.length,
-        section: copies[0]?.dataset.section || null,
-        label: trigger?.querySelector(".lbl")?.textContent.trim() || null,
-        expanded: trigger?.getAttribute("aria-expanded") || null,
-        ungrouped: Boolean(document.querySelector('.board-section[data-group="__none__"] .card[data-slug="${BOARD}"]')),
+        section: section?.dataset.status || null,
+        status: card?.dataset.status || null,
+        label: chip?.textContent.trim() || null,
+        trigger: Boolean(trigger),
       };
     })()`);
     check(
-      "the catalogue shows it in its one group and not ungrouped",
-      filedCard.copies === 1 && filedCard.section === groupOne.id && filedCard.ungrouped === false,
+      "the catalogue shows it in its one status section",
+      filedCard.copies === 1 &&
+        filedCard.section === statusOne.id &&
+        filedCard.status === statusOne.id &&
+        filedCard.trigger,
       JSON.stringify(filedCard),
     );
-    check("the card names its group", filedCard.label === `e2e-a-${groupTag}`, filedCard.label);
-    await cdp.screenshot("/tmp/e2e-catalog-one-group.png");
+    check("the card names its status", filedCard.label === statusOne.name, filedCard.label);
+    await cdp.screenshot("/tmp/e2e-catalog-one-status.png");
 
-    /* the popover is a single-choice list: one radio per row, one of them ticked */
-    await cdp.click(`.card[data-slug="${BOARD}"] .card-group`);
+    /* the card menu is a single-choice list: one radio per status, one ticked */
+    await cdp.click(`.card[data-slug="${BOARD}"] .status-chip[data-role="status-trigger"]`);
     await cdp.waitFor(
-      `!document.querySelector('.card[data-slug="${BOARD}"] .group-menu').hidden`,
-      { label: "group menu open" },
+      `(() => { const pick = document.querySelector('.card[data-slug="${BOARD}"] .status-pick'); return !!pick && !pick.hidden && !pick.querySelector('.status-menu').hidden; })()`,
+      { label: "status menu open" },
     );
     const menu = await cdp.evaluate(`(() => {
-      const menu = document.querySelector('.card[data-slug="${BOARD}"] .group-menu');
+      const menu = document.querySelector('.card[data-slug="${BOARD}"] .status-menu');
       return {
         radios: [...menu.querySelectorAll('input[type=radio]')].map((box) => ({ id: box.value, checked: box.checked })),
         boxes: menu.querySelectorAll('input[type=checkbox]').length,
-        create: Boolean(menu.querySelector(".group-create")),
-        clear: Boolean(menu.querySelector(".group-clear")),
+        clear: Boolean(menu.querySelector(".status-clear")),
       };
     })()`);
     check(
-      "the menu is a radio list with exactly the current group ticked",
+      "the menu is a radio list with exactly the current status ticked",
       menu.boxes === 0 &&
         menu.clear === false &&
         menu.radios.filter((row) => row.checked).length === 1 &&
-        menu.radios.some((row) => row.id === groupOne.id && row.checked) &&
-        menu.radios.some((row) => row.id === groupTwo.id && !row.checked) &&
-        menu.radios.some((row) => row.id === groupSpare.id && !row.checked) &&
-        menu.radios.some((row) => row.id === "" && !row.checked),
+        menu.radios.some((row) => row.id === statusOne.id && row.checked) &&
+        menu.radios.some((row) => row.id === statusTwo.id && !row.checked) &&
+        menu.radios.some((row) => row.id === statusSpare.id && !row.checked),
       JSON.stringify(menu),
     );
-    check("the menu offers a way to create another กลุ่ม", menu.create === true, JSON.stringify(menu));
 
-    /* choosing another row replaces the membership in one PATCH and closes it */
+    /* choosing another row replaces the status in one PUT and closes the menu */
     await cdp.evaluate(`(() => {
-      const row = document.querySelector('.card[data-slug="${BOARD}"] .group-menu input[value="${groupTwo.id}"]');
+      const row = document.querySelector('.card[data-slug="${BOARD}"] .status-menu input[value="${statusTwo.id}"]');
       row.click();
     })()`);
     await cdp.waitFor(
-      `!document.querySelector('.card[data-slug="${BOARD}"] .group-menu') || document.querySelector('.card[data-slug="${BOARD}"] .group-menu').hidden`,
+      `!document.querySelector('.card[data-slug="${BOARD}"] .status-menu') || document.querySelector('.card[data-slug="${BOARD}"] .status-menu').hidden`,
       { label: "menu closed after choosing", timeout: 6000 },
     ).catch(() => null);
     await cdp.waitFor(
-      `document.querySelectorAll('.card[data-slug="${BOARD}"]').length === 1 && !!document.querySelector('.board-section[data-group="${groupTwo.id}"] .card[data-slug="${BOARD}"]')`,
-      { label: "the board moved to the chosen group", timeout: 8000 },
+      `!!document.querySelector('section.board-section[data-section-kind="status"][data-status="${statusTwo.id}"] .card[data-slug="${BOARD}"]')`,
+      { label: "the board moved to the chosen status", timeout: 8000 },
     );
-    const afterMove = await untilMeta((body) => body.groupId === groupTwo.id, "groupTwo stored");
-    check(
-      "choosing a group stores exactly that one id",
-      JSON.stringify(afterMove.groupIds) === JSON.stringify([groupTwo.id]),
-      JSON.stringify(afterMove),
-    );
-    const movedLabel = await cdp.evaluate(`document.querySelector('.card[data-slug="${BOARD}"] .card-group .lbl').textContent.trim()`);
-    check("the card names its new group", movedLabel === `e2e-b-${groupTag}`, movedLabel);
-    const menuAfter = await cdp.evaluate(`document.querySelector('.card[data-slug="${BOARD}"] .group-menu').hidden`);
-    check("the popover closes once the choice is saved", menuAfter === true, String(menuAfter));
+    const afterMove = await untilMeta((body) => body.statusId === statusTwo.id, "statusTwo stored");
+    check("choosing a status stores exactly that one id", afterMove.statusId === statusTwo.id, JSON.stringify(afterMove));
+    const movedLabel = await cdp.evaluate(`document.querySelector('.card[data-slug="${BOARD}"] .status-row .status-name').textContent.trim()`);
+    check("the card names its new status", movedLabel === statusTwo.name, movedLabel);
+    const menuAfter = await cdp.evaluate(`document.querySelector('.card[data-slug="${BOARD}"] .status-menu').hidden`);
+    check("the menu closes once the choice is saved", menuAfter === true, String(menuAfter));
 
-    /* ไม่มีกลุ่ม is a row like any other: it sends groupId: null */
-    await cdp.click(`.card[data-slug="${BOARD}"] .card-group`);
-    await cdp.waitFor(
-      `!document.querySelector('.card[data-slug="${BOARD}"] .group-menu').hidden`,
-      { label: "group menu reopened" },
-    );
-    await cdp.evaluate(`(() => {
-      document.querySelector('.card[data-slug="${BOARD}"] .group-menu input[value=""]').click();
-    })()`);
-    await cdp.waitFor(
-      `!!document.querySelector('.board-section[data-group="__none__"] .card[data-slug="${BOARD}"]')`,
-      { label: "the board left its group", timeout: 8000 },
-    );
-    const afterClear = await untilMeta((body) => body.groupId === null, "the group cleared");
-    check(
-      "ไม่มีกลุ่ม clears the membership for good",
-      JSON.stringify(afterClear.groupIds) === JSON.stringify([]),
-      JSON.stringify(afterClear),
-    );
-    const noneLabel = await cdp.evaluate(`document.querySelector('.board-section[data-group="__none__"] .card[data-slug="${BOARD}"] .card-group .lbl').textContent.trim()`);
-    check("the ungrouped card reads ไม่มีกลุ่ม", noneLabel === "ไม่มีกลุ่ม", noneLabel);
-    await dropGroups();
+    // put the board back where the rest of the suite expects it, then retire
+    // the probe statuses; each delete names the status its boards move to
+    await api(`/api/boards/${encodeURIComponent(BOARD)}/status`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ statusId: statusMeta.statusId }),
+    });
+    await dropStatuses();
 
     await cdp.viewport(393, 852, true);
     await cdp.navigate(`${BASE}/`);
@@ -2983,7 +2964,7 @@ async function openEditor(boardId = BOARD) {
   } catch (error) {
     check("e2e harness completed", false, error.stack || error.message);
   } finally {
-    await dropGroups().catch(() => {});
+    await dropStatuses().catch(() => {});
     try {
       await deleteBoard(BOARD);
       await deleteBoard("e2e-rel-probe");
