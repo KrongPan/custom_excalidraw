@@ -34,6 +34,10 @@ test.describe("status view", () => {
       .poll(async () => (await metaOf(api, seeded.boards[0].id)).statusId, { timeout: 10_000 })
       .toBe(target.id);
     await expect(statusSection(page, target.id).locator(`.card[data-slug="${seeded.boards[0].id}"]`)).toBeVisible();
+    // the keyboard/touch way into the same move stays available in this view
+    const menu = await openBoardMenu(page, seeded.boards[0].title);
+    await expect(menu.locator('[data-action="open-status"]')).toBeVisible();
+    await page.keyboard.press("Escape");
   });
 
   test("a card dropped near the bottom of an empty Kanban column still moves", async ({ alicePage: page, api }) => {
@@ -138,10 +142,9 @@ test.describe("status view", () => {
     await expect(page.locator("#filterbar")).toBeVisible();
     await expect(card).toHaveAttribute("draggable", "false");
     expect(await page.locator('section.board-section[data-section-kind="tag"] [draggable="true"]').count()).toBe(0);
-    // the Tag view has no columns to move between, but the board's own status
-    // move stays available to a touch or keyboard user
+    // the Tag view is static: the card menu does not carry a status move either
     const menu = await openBoardMenu(page, board.title);
-    await expect(menu.locator('[data-action="open-status"]')).toBeVisible();
+    await expect(menu.locator('[data-action="open-status"]')).toHaveCount(0);
     await expect(menu.locator('[data-action="commit-status"]')).toHaveCount(0);
     await page.keyboard.press("Escape");
   });

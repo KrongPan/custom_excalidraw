@@ -2135,9 +2135,9 @@ export function boot(CATALOGUE) {
       }
       return;
     }
-    // the menu carries the move in every view: a card in the Tag view or a
-    // narrow screen has no drag to offer, and the status is the same board field
-    if (canManageBoardsHere() && statuses.length) {
+    // moving a board between statuses is the same field the สถานะ columns
+    // group by, so the menu offers it only there; the Tag view is static
+    if (groupBy === "status" && canManageBoardsHere() && statuses.length) {
       cardMenu.appendChild(
         cardMenuRow({
           action: "open-status",
