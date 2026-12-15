@@ -489,6 +489,21 @@ try {
     assert.equal(status.id, doing.id);
   });
 
+  await step("status names are unique in a room, ignoring case", async () => {
+    const upper = await api(base, `/api/rooms/${ROOM}/statuses`, json("POST", { name: "Done" }, OWNER));
+    assert.equal(upper.status, 409, JSON.stringify(upper.body));
+    assert.equal(upper.body.reason, "duplicate-name");
+    const lower = await api(base, `/api/rooms/${ROOM}/statuses`, json("POST", { name: "done" }, OWNER));
+    assert.equal(lower.status, 409, JSON.stringify(lower.body));
+    assert.equal(lower.body.reason, "duplicate-name");
+    const sibling = await api(base, `/api/rooms/${ROOM}/statuses/${done.id}`, json("PATCH", { name: "ToDo" }, OWNER));
+    assert.equal(sibling.status, 409, JSON.stringify(sibling.body));
+    assert.equal(sibling.body.reason, "duplicate-name");
+    const own = await api(base, `/api/rooms/${ROOM}/statuses/${done.id}`, json("PATCH", { name: "Done" }, OWNER));
+    assert.equal(own.status, 200, JSON.stringify(own.body));
+    assert.equal(own.body.status.name, "Done");
+  });
+
   await step("role matrix: a viewer gets 403 before the body is read on every status write", async () => {
     const writes = [
       ["POST", `/api/rooms/${ROOM}/statuses`, { name: 42 }],

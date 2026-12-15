@@ -471,6 +471,9 @@ function statusColor(value) {
   return color;
 }
 
+/** Two status names clash when they read the same, ignoring case and edges. */
+const sameStatusName = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+
 /** Give a room the three starter statuses; a room that already has any status keeps them. */
 export async function seedStarterStatuses(roomId) {
   // inside a transaction the queried client would queue behind the open one and
@@ -524,7 +527,10 @@ export async function createStatus(roomId, input = {}) {
   return transaction(async (tx) => {
     const db = tx || client();
     if (!(await db.room.findUnique({ where: { id: room }, select: { id: true } }))) throw new Error(`unknown room ${room}`);
-    const rows = await db.status.findMany({ where: { roomId: room }, select: { id: true, order: true } });
+    const rows = await db.status.findMany({ where: { roomId: room }, select: { id: true, name: true, order: true } });
+    if (rows.some((row) => sameStatusName(row.name, name))) {
+      throw new StoreError("status name already exists in this room", 409, "duplicate-name");
+    }
     const taken = new Set(rows.map((row) => row.id));
     const order = rows.reduce((max, row) => Math.max(max, row.order + 1), 0);
     const id = newStatusId(room, taken);
@@ -553,6 +559,12 @@ export async function updateStatus(roomId, id, patch = {}) {
     const db = tx || client();
     const row = await db.status.findUnique({ where: { id: status } });
     if (!row || row.roomId !== room) throw new Error(`unknown status ${status}`);
+    if (name !== null) {
+      const siblings = await db.status.findMany({ where: { roomId: room, id: { not: status } }, select: { name: true } });
+      if (siblings.some((entry) => sameStatusName(entry.name, name))) {
+        throw new StoreError("status name already exists in this room", 409, "duplicate-name");
+      }
+    }
     if (order) {
       const siblings = await db.status.findMany({ where: { roomId: room }, select: { id: true } });
       const known = siblings.map((entry) => entry.id);
