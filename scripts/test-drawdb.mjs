@@ -25,6 +25,11 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 
+const SERVER_ENV = { ...process.env };
+for (const key of ["AUTH_MODE", "AUTH_REQUIRED", "AUTH_HEADER_ID", "ALLOWED_ORIGINS"]) {
+  delete SERVER_ENV[key];
+}
+
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
 const ROOT = resolve(HERE, "..");
 const SERVER = join(ROOT, "app", "server.mjs");
@@ -103,13 +108,14 @@ async function startServer(dataDir, galleryDir, extraEnv = {}) {
   const proc = spawn(process.execPath, [SERVER], {
     cwd: ROOT,
     env: {
-      ...process.env,
+      ...SERVER_ENV,
       PORT: String(port),
       DATA_DIR: dataDir,
       GALLERY_DIR: galleryDir,
       APP_DIR: join(ROOT, "app", "dist"),
       DRAWDB_DIR: DRAWDB,
       SKIP_GALLERY: "1",
+      AUTH_MODE: "none",
       ...extraEnv,
     },
     stdio: ["ignore", "pipe", "pipe"],

@@ -18,6 +18,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+const SERVER_ENV = { ...process.env };
+for (const key of ["AUTH_MODE", "AUTH_REQUIRED", "AUTH_HEADER_ID", "ALLOWED_ORIGINS"]) {
+  delete SERVER_ENV[key];
+}
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
 const SERVER = path.join(ROOT, "app", "server.mjs");
@@ -103,13 +108,14 @@ async function bootServer(port) {
   const child = spawn(process.execPath, [SERVER], {
     cwd: ROOT,
     env: {
-      ...process.env,
+      ...SERVER_ENV,
       PORT: String(port),
       DATA_DIR,
       GALLERY_DIR,
       GALLERY_BUILD: BUILD,
       APP_DIR: path.join(ROOT, "app", "dist"),
       DRAWDB_DIR: DRAWDB,
+      AUTH_MODE: "none",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

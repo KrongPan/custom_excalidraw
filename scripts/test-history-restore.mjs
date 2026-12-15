@@ -31,6 +31,11 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import WebSocket from "../app/node_modules/ws/index.js";
 
+const SERVER_ENV = { ...process.env };
+for (const key of ["AUTH_MODE", "AUTH_REQUIRED", "AUTH_HEADER_ID", "ALLOWED_ORIGINS"]) {
+  delete SERVER_ENV[key];
+}
+
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
 const ROOT = resolve(HERE, "..");
 const SERVER = join(ROOT, "app", "server.mjs");
@@ -110,11 +115,12 @@ async function startServer(dataDir, extraEnv = {}) {
   const proc = spawn(process.execPath, [SERVER], {
     cwd: ROOT,
     env: {
-      ...process.env,
+      ...SERVER_ENV,
       PORT: String(port),
       DATA_DIR: dataDir,
       APP_DIR: join(dataDir, "app"),
       GALLERY_DIR: join(dataDir, "gallery"),
+      AUTH_MODE: "none",
       ...extraEnv,
     },
     stdio: ["ignore", "pipe", "pipe"],

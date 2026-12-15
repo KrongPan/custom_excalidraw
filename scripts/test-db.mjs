@@ -2,14 +2,14 @@
 /**
  * scripts/test-db.mjs — the database is the metadata store.
  *
- * The server writes rooms, categories, board metadata and history annotations
+ * The server writes rooms, statuses, tags, board metadata and history annotations
  * to DATA_DIR/boards.db and never to JSON again. This suite pins the module
  * contract directly, without HTTP:
  *
  *   - init() creates the schema in a fresh DATA_DIR and is safe to call twice;
  *   - the legacy import runs exactly once, keeps the JSON bytes untouched, and
  *     survives a second boot without duplicating a row;
- *   - a board's metadata round-trips (title, tags, room, category, actors) and
+ *   - a board's metadata round-trips (title, tags, room, status, actors) and
  *     clearing it keeps the row for history;
  *   - a transaction commits or rolls back as a unit, and nested calls join it;
  *   - concurrent writers on WAL do not lose an update.

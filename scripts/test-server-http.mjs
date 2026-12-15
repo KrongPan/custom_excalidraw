@@ -28,6 +28,11 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, brotliDecompressSync, gunzipSync } from "node:zlib";
 
+const SERVER_ENV = { ...process.env };
+for (const key of ["AUTH_MODE", "AUTH_REQUIRED", "AUTH_HEADER_ID", "ALLOWED_ORIGINS"]) {
+  delete SERVER_ENV[key];
+}
+
 const HERE = resolve(fileURLToPath(import.meta.url), "..");
 const ROOT = resolve(HERE, "..");
 const SERVER = join(ROOT, "app", "server.mjs");
@@ -114,7 +119,7 @@ const logs = [];
 const server = spawn(process.execPath, [SERVER], {
   cwd: ROOT,
   env: {
-    ...process.env,
+    ...SERVER_ENV,
     PORT: String(port),
     DATA_DIR: dataDir,
     APP_DIR: appDir,
@@ -122,6 +127,7 @@ const server = spawn(process.execPath, [SERVER], {
     BUILD_COMMIT: "test1234",
     BUILD_DATE: "2026-11-28",
     GALLERY_BUILD: "",
+    AUTH_MODE: "none",
   },
 });
 server.stdout.on("data", (chunk) => logs.push(String(chunk)));
