@@ -78,7 +78,6 @@ export function boot(CATALOGUE) {
   }
 
   // the same glyphs the built page uses, so cards added at runtime look identical
-  // the same glyphs the built page uses, so cards added at runtime look identical
   const ICONS = CATALOGUE.icons;
   const COLORS = ["violet", "blue", "teal", "amber", "rose", "slate"];
   // same short months the builder uses, so a card added at runtime reads Thai
@@ -90,7 +89,6 @@ export function boot(CATALOGUE) {
   function thaiDate(ms) {
     return thaiDay(ms) + " " + new Date(ms).getFullYear();
   }
-  const NONE_KEY = "__none__";
   // กรองด้วยชิปสถานะ: "all" = ทุกสถานะ, otherwise a status id
   let activeStatus = "all";
   // ชนิดกระดานไม่ขึ้นกับห้อง: ตัวกรองนี้คงอยู่เมื่อสลับห้อง
@@ -405,20 +403,6 @@ export function boot(CATALOGUE) {
     );
   }
 
-  function replaceBoardTagLocal(slug, fromId, toTag) {
-    const list = boardTagsOf(slug);
-    if (list.some((tag) => tag.id === toTag.id)) {
-      removeBoardTagLocal(slug, fromId);
-      return;
-    }
-    boardTags.set(
-      slug,
-      list.map((tag) =>
-        tag.id === fromId ? { id: toTag.id, name: toTag.name, color: toTag.color } : tag,
-      ),
-    );
-  }
-
   function tagCountFor(tagId) {
     let boards = 0;
     for (const list of boardTags.values()) {
@@ -482,55 +466,6 @@ export function boot(CATALOGUE) {
     // status view has columns to drop into; the Tag view is read-only.
     card.draggable = canManageBoardsHere() && groupBy === "status";
     return card;
-  }
-
-  /* The keyboard/touch twin of a drop: one button per other status column.
-     Only the status view can move a board, so neither the Tag view nor its
-     Kanban layout gets this menu. */
-  function kanbanMove(card, sectionKey) {
-    if (groupBy !== "status" || !canManageBoardsHere()) return null;
-    const options = statusColumns().map((column) => ({
-      value: column.id,
-      label: column.name,
-      color: column.none ? "slate" : column.color,
-    }));
-    const others = options.filter((option) => option.value !== sectionKey);
-    if (!others.length) return null;
-    const details = document.createElement("details");
-    details.className = "kanban-move";
-    const summary = document.createElement("summary");
-    summary.textContent = "ย้ายไป…";
-    summary.title = "ย้ายไปคอลัมน์อื่น";
-    summary.setAttribute("aria-label", "ย้าย " + cardTitle(card.dataset.slug) + " ไปคอลัมน์อื่น");
-    details.appendChild(summary);
-    const list = document.createElement("div");
-    list.className = "kanban-move-list";
-    list.hidden = true;
-    for (const option of others) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.dataset.moveKind = "status";
-      btn.dataset.moveTo = option.value;
-      btn.appendChild(dotFor(option.color));
-      btn.appendChild(document.createTextNode(option.label));
-      list.appendChild(btn);
-    }
-    details.appendChild(list);
-    return details;
-  }
-
-  /* Kanban cards carry ย้ายไป… because the column strip has no room header to
-     drop into on a phone. The menu is rebuilt with every layout(). */
-  function showKanbanMoves() {
-    for (const nav of boardsEl.querySelectorAll(".kanban-move")) nav.remove();
-    for (const card of boardsEl.querySelectorAll(".card")) {
-      const section = card.closest(".board-section");
-      if (!section) continue;
-      const nav = kanbanMove(card, section.dataset.frame || "");
-      if (!nav) continue;
-      const foot = card.querySelector(".kanban-foot") || card.querySelector(".body") || card;
-      foot.appendChild(nav);
-    }
   }
 
   /* ---------------------------------------------------------------- rooms */
@@ -1988,8 +1923,6 @@ export function boot(CATALOGUE) {
   /* ---- one overflow menu for every card action ---- */
   const cardMenu = document.getElementById("card-menu");
   let cardMenuState = null;
-  const CARD_MENU_ICON_NEXT =
-    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7"/></svg>';
   const CARD_MENU_ICON_STATUS =
     '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.5"/><path d="M8.2 12.4l2.6 2.6 4.9-5.1"/></svg>';
   const CARD_MENU_ICON_ROOM =
@@ -2001,22 +1934,6 @@ export function boot(CATALOGUE) {
     return rooms.length === 0 || Boolean(CATALOGUE.canManage);
   }
 
-  function cardMenuTriggerFor(slug, section) {
-    if (cardMenuState && cardMenuState.trigger && cardMenuState.trigger.isConnected) {
-      return cardMenuState.trigger;
-    }
-    if (section) {
-      const scoped = boardsEl.querySelector(
-        '.board-section[data-frame="' + safeId(section) + '"] .card[data-slug="' + safeId(slug) + '"] button.card-menu-btn',
-      );
-      if (scoped) return scoped;
-    }
-    return boardsEl.querySelector('.card[data-slug="' + safeId(slug) + '"] button.card-menu-btn');
-  }
-
-  /* The panel's own rows: the close path closes on any click outside the menu,
-     and a fixed-position panel is a sibling of its trigger, not a child. A
-     button inside is still inside for the purpose that matters. */
   /* The panel's own rows: the close path closes on any click outside the menu,
      and a fixed-position panel is a sibling of its trigger, not a child. A
      button inside is still inside for the purpose that matters. */
@@ -2387,17 +2304,6 @@ export function boot(CATALOGUE) {
     }
   });
 
-  /* The in-card menus are fixed, so they keep their anchor while the page
-     scrolls instead of closing under the pointer. */
-  function positionOpenCardMenus() {
-    for (const card of boardsEl.querySelectorAll(".card.menu-open")) {
-      const status = card.querySelector(".status-menu:not([hidden])");
-      if (status) positionFloatingPanel(status, openMenu && openMenu.trigger, { width: 220, maxHeight: 260 });
-      const room = card.querySelector(".room-pick-menu:not([hidden])");
-      if (room) positionFloatingPanel(room, card.querySelector("button.card-room"), { width: 230, maxHeight: 220 });
-    }
-  }
-
   /* Anchor the popover under its trigger, flip it above when the bottom of the
      viewport is too close, and keep it inside the side gutters. */
   function positionTagPopover() {
@@ -2598,31 +2504,6 @@ export function boot(CATALOGUE) {
     return Boolean(dragState && section) && (section.dataset.frame || "") === (dragState.frameKey || "");
   }
 
-  // <details> does not bubble toggle, so the wrapper listens in capture phase.
-  // The list is fixed-positioned: the card never grows when it opens.
-  boardsEl.addEventListener(
-    "toggle",
-    (event) => {
-      const details = event.target.closest && event.target.closest(".kanban-move");
-      if (!details) return;
-      const card = details.closest(".card");
-      const list = details.querySelector(".kanban-move-list");
-      const summary = details.querySelector("summary");
-      if (details.open) {
-        for (const other of boardsEl.querySelectorAll(".kanban-move[open]")) {
-          if (other !== details) other.open = false;
-        }
-        if (list) list.hidden = false;
-        if (card) card.classList.add("kanban-move-open");
-        if (list && summary) positionFloatingPanel(list, summary, { width: 220, maxHeight: 220 });
-      } else {
-        if (list) list.hidden = true;
-        if (card) card.classList.remove("kanban-move-open");
-      }
-    },
-    true,
-  );
-
   boardsEl.addEventListener("dragstart", (event) => {
     hideMenus(false);
     const card = event.target.closest && event.target.closest(".card");
@@ -2705,33 +2586,6 @@ export function boot(CATALOGUE) {
     dragState = null;
     clearDropTargets();
   });
-
-  /* The "ย้ายไป…" disclosure is the drop without a pointer drag. It reuses the
-     same commit path, so the optimistic move, the toast and the rollback are
-     exactly the ones a drag gets. */
-  boardsEl.addEventListener("click", (event) => {
-    const item = event.target.closest && event.target.closest(".kanban-move-list button");
-    if (!item) return;
-    const card = item.closest(".card");
-    const details = item.closest(".kanban-move");
-    if (details) details.open = false;
-    if (!card || groupBy !== "status" || !canManageBoardsHere()) return;
-    const to = item.dataset.moveTo || "";
-    if ((statusOf(card.dataset.slug) || "") === to) return;
-    commitStatus(card.dataset.slug, to);
-  });
-  // one disclosure at a time, like the other popovers
-  boardsEl.addEventListener(
-    "toggle",
-    (event) => {
-      const open = event.target.closest && event.target.closest(".kanban-move");
-      if (!open || !open.open) return;
-      for (const other of boardsEl.querySelectorAll(".kanban-move[open]")) {
-        if (other !== open) other.open = false;
-      }
-    },
-    true,
-  );
 
   /* Choosing a row (or dropping a card) is the board's whole status: one PUT
      with statusId, the popover closes at once, and the card moves to its new
