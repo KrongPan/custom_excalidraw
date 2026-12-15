@@ -114,6 +114,7 @@ async function makeLiveShapedDb(file) {
     ["b4", A, "อยู่ในกลุ่ม"],
     ["b5", A, "tag ที่ผู้ใช้สร้าง"],
     ["b6", B, "ห้องบี"],
+    ["b7", A, "InProgress และ ToDo"],
   ];
   for (const [id, roomId, title] of boards) {
     run(
@@ -132,6 +133,8 @@ async function makeLiveShapedDb(file) {
   link("b1", `tag_${suffix(A)}_done`);
   link("b1", `tag_${suffix(A)}_todo`);
   link("b2", `tag_${suffix(A)}_todo`);
+  link("b7", `tag_${suffix(A)}_in_progress`);
+  link("b7", `tag_${suffix(A)}_todo`);
   link("b5", "tag_custom1");
   run("INSERT INTO BoardCategory (boardId,categoryId) VALUES (?,?)", "b4", "cat_junk");
   run("INSERT INTO BoardCategory (boardId,categoryId) VALUES (?,?)", "b5", "cat_junk");
@@ -434,6 +437,7 @@ try {
     assert.equal(byId.get("b4"), status(A, "in_progress"), "a board from a dropped group starts InProgress");
     assert.equal(byId.get("b5"), status(A, "in_progress"), "a custom tag is not a status");
     assert.equal(byId.get("b6"), status(B, "in_progress"));
+    assert.equal(byId.get("b7"), status(A, "in_progress"), "InProgress beats ToDo");
     assert.equal(got.length, boards.length, "no board is lost");
     const columns = db.prepare("PRAGMA table_info(Board)").all();
     assert.equal(columns.find((column) => column.name === "statusId").notnull, 1, "Board.statusId is NOT NULL");
@@ -489,6 +493,34 @@ try {
     assert.equal(status.id, doing.id);
   });
 
+  await step("a room without InProgress starts a board at its first remaining status", async () => {
+    const created = await api(base, "/api/rooms", json("POST", { name: "ห้องไม่มี InProgress", color: "blue" }, OWNER));
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const room = created.body.room;
+    const before = await api(base, `/api/rooms/${room.id}/statuses`, { headers: OWNER });
+    assert.equal(before.status, 200, JSON.stringify(before.body));
+    const inProgress = before.body.statuses.find((status) => status.name === "InProgress");
+    const first = before.body.statuses.find((status) => status.id !== inProgress.id);
+    assert.ok(inProgress && first);
+    const removed = await api(
+      base,
+      `/api/rooms/${room.id}/statuses/${inProgress.id}`,
+      json("DELETE", { moveTo: first.id }, OWNER),
+    );
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    assert.deepEqual(
+      removed.body.statuses.map((status) => status.name),
+      ["ToDo", "Done"],
+      "InProgress is deleted, not re-created",
+    );
+    assert.equal(removed.body.defaultStatusId, first.id);
+    const made = await api(base, "/api/boards", json("POST", { name: "กระดานไม่มี InProgress", roomId: room.id }, OWNER));
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    assert.equal((await boardStatus(base, made.body.id)).id, first.id);
+    const after = await api(base, `/api/rooms/${room.id}/statuses`, { headers: OWNER });
+    assert.equal(after.body.statuses.some((status) => status.name === "InProgress"), false);
+  });
+
   await step("status names are unique in a room, ignoring case", async () => {
     const upper = await api(base, `/api/rooms/${ROOM}/statuses`, json("POST", { name: "Done" }, OWNER));
     assert.equal(upper.status, 409, JSON.stringify(upper.body));
@@ -539,6 +571,10 @@ try {
       (await api(base, `/api/rooms/${ROOM}/statuses/${review.id}`, json("PATCH", { order: ids }, EDITOR))).status,
       200,
     );
+    const deleted = await api(base, `/api/rooms/${ROOM}/statuses/${review.id}`, json("DELETE", { moveTo: todo.id }, EDITOR));
+    assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+    assert.equal(deleted.body.deleted, review.id);
+    assert.equal(deleted.body.statuses.some((status) => status.id === review.id), false);
   });
 
   await step("a board's status can be set by an editor, and never cleared", async () => {
