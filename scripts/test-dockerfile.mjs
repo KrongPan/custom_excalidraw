@@ -346,6 +346,14 @@ async function main() {
           ? `${pageContainer} holds ${runtimeMap.get(pageContainer)}`
           : `app/Dockerfile does not copy gallery/page.mjs to ${pageContainer}`,
       );
+      const bootContainer = posix.join(posix.dirname(pageContainer), "boot.js");
+      record(
+        runtimeMap.get(bootContainer) === "gallery/boot.js",
+        `${stageLabel(runtime)}: page script ${bootContainer} is gallery/boot.js`,
+        runtimeMap.has(bootContainer)
+          ? `${bootContainer} holds ${runtimeMap.get(bootContainer)}`
+          : `app/Dockerfile does not copy gallery/boot.js to ${bootContainer}`,
+      );
     }
   }
 
