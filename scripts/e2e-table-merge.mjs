@@ -92,7 +92,11 @@ class CDP {
       clickCount: type === "mouseMoved" ? 0 : 1, ...extra,
     });
   }
-  async move(x, y) { await this.mouse("mouseMoved", x, y); }
+  async move(x, y) {
+    await this.send("Page.bringToFront");
+    await this.waitFor(`document.visibilityState === "visible"`, { timeout: 3000, label: "tab visible before hover" });
+    await this.mouse("mouseMoved", x, y);
+  }
   async click(x, y, modifiers = 0) {
     await this.mouse("mouseMoved", x, y, { modifiers });
     await this.mouse("mousePressed", x, y, { modifiers });
