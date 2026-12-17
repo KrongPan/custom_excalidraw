@@ -646,6 +646,7 @@ WebSocket: `/ws/board/<id>?name=<ชื่อผู้ใช้>&sid=<รหั�
 ```bash
 node scripts/test-board-storage.mjs    # โฟลเดอร์ต่อกระดาน, history (changes/daily), meta, DELETE
 node scripts/test-db.mjs               # import จาก JSON + idempotent, CRUD ห้อง/สถานะ/แท็ก, ย้ายห้อง, ลบห้องที่มีกระดาน, restart
+node scripts/test-migrate-upgrade.mjs  # ฐานข้อมูลที่ยังขาด migration ล่าสุดยังบูตขึ้นและ migrate เองได้
 node scripts/test-history.mjs          # history 2 ชั้น: ทุก 30 เซฟ, daily ต่อวัน, prune, counter, migrate ไฟล์เก่า, traversal
 node scripts/test-history-restore.mjs  # กู้คืน: เขียนทับด้วย snapshot ที่เลือก, เก็บ scene เดิมก่อนเสมอ (undo ได้), 400/404, broadcast, save ที่ค้างใน debounce ถูกเขียนก่อน
 node scripts/test-board-meta.mjs       # เปลี่ยนชื่อ/คำอธิบาย + broadcast

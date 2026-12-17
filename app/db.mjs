@@ -72,12 +72,16 @@ async function ensureSchema() {
   const here = dirname(fileURLToPath(import.meta.url));
   const cli = join(here, "node_modules", "prisma", "build", "index.js");
   if (!existsSync(cli)) throw new Error(`prisma CLI not found at ${cli}; run "prisma migrate deploy" first`);
+  // the schema engine needs the database to itself; a live client holds it open
+  await prisma.$disconnect();
+  prisma = null;
   execFileSync(process.execPath, [cli, "migrate", "deploy"], {
     cwd: here,
     env: { ...process.env, DATABASE_URL: databaseUrl, PRISMA_HIDE_UPDATE_MESSAGE: "1" },
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
   });
+  open();
 }
 
 /** Connect, put SQLite in the mode the volume needs, and prove it answers. */
