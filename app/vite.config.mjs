@@ -6,6 +6,20 @@ import react from "@vitejs/plugin-react";
 const apiPort = Number(process.env.DEV_API_PORT) || 5002;
 const api = `http://127.0.0.1:${apiPort}`;
 
+/* Everything an editor page needs on first paint (React and Excalidraw's eager
+   code) goes into one `vendor` chunk, so a deploy that only touches app/src
+   leaves its hashed filename alone. Excalidraw also lazy-loads its locales,
+   CodeMirror and the font subsetter; those stay out because only modules
+   reachable from an entry through static imports qualify. */
+function loadedUpFront(id, getModuleInfo, seen = new Map()) {
+  if (seen.has(id)) return seen.get(id);
+  seen.set(id, false); // cuts import cycles
+  const info = getModuleInfo(id);
+  const up = Boolean(info) && (info.isEntry || info.importers.some((parent) => loadedUpFront(parent, getModuleInfo, seen)));
+  seen.set(id, up);
+  return up;
+}
+
 export default defineConfig({
   plugins: [react()],
   // @excalidraw/excalidraw reads this at build time.
@@ -14,6 +28,14 @@ export default defineConfig({
     outDir: "dist",
     sourcemap: false,
     chunkSizeWarningLimit: 6000,
+    rollupOptions: {
+      output: {
+        manualChunks(id, { getModuleInfo }) {
+          if (!id.includes("/node_modules/") || /\.css(\?|$)/.test(id)) return undefined;
+          return loadedUpFront(id, getModuleInfo) ? "vendor" : undefined;
+        },
+      },
+    },
   },
   server: {
     port: 5173,
